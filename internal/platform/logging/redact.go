@@ -17,7 +17,9 @@ import (
 const redacted = "[redacted]"
 
 // IPMode selects how client addresses are written. Raw addresses are never
-// an option: the requirement only allows removal or masking.
+// a configuration option: the requirement only allows removal or masking.
+// Only an effective developer mode relax_public_ip_hiding toggle writes them
+// unmasked (Router.SetDeveloperClientIP).
 type IPMode string
 
 const (
@@ -50,6 +52,9 @@ type redactor struct {
 	// dev holds the developer mode switches; nil refuses every developer
 	// mode field (see devlog.go).
 	dev atomic.Pointer[devSwitches]
+	// rawIP, when set and true, writes clientIp unmasked: the developer
+	// mode relax_public_ip_hiding toggle (G45.4). Nil keeps ipMode.
+	rawIP atomic.Pointer[func() bool]
 }
 
 func newRedactor(ip IPMode, path PathMode, roots []string) *redactor {
@@ -278,6 +283,11 @@ func (r *redactor) replace(groups []string, a slog.Attr) slog.Attr {
 			}
 		}
 	default:
+		if ipKeys[a.Key] && a.Value.Kind() == slog.KindString && r.rawIPOn() {
+			if raw, ok := canonicalIP(a.Value.String()); ok {
+				return slog.String(a.Key, raw)
+			}
+		}
 		if ipKeys[a.Key] && r.ipMode == IPMask && a.Value.Kind() == slog.KindString {
 			if masked, ok := maskIP(a.Value.String()); ok {
 				return slog.String(a.Key, masked)
@@ -290,6 +300,25 @@ func (r *redactor) replace(groups []string, a slog.Attr) slog.Attr {
 		}
 	}
 	return slog.String(a.Key, redacted)
+}
+
+func (r *redactor) rawIPOn() bool {
+	on := r.rawIP.Load()
+	return on != nil && *on != nil && (*on)()
+}
+
+// canonicalIP parses an address (optionally with a port) and returns it
+// without port or zone, so only a well-formed address is ever written raw.
+func canonicalIP(value string) (string, bool) {
+	addr, err := netip.ParseAddr(value)
+	if err != nil {
+		ap, perr := netip.ParseAddrPort(value)
+		if perr != nil {
+			return "", false
+		}
+		addr = ap.Addr()
+	}
+	return addr.Unmap().WithZone("").String(), true
 }
 
 // maskIP keeps the IPv4 /24 or IPv6 /48 network so operators can correlate

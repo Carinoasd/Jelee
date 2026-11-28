@@ -50,6 +50,10 @@ type requestRecord struct {
 	clientID string
 	deviceID string
 	code     string
+	// Developer mode debug_error_stacks (devdebug.go): the toggle was
+	// effective when the request started, the caller is on loopback, the
+	// authenticated principal is an administrator.
+	devStacks, devLoopback, admin bool
 }
 
 type requestRecordKey struct{}
@@ -126,6 +130,7 @@ func routeFields(r *http.Request) domain.LogFields {
 func identityContext(ctx context.Context, r *http.Request, p access.Principal, deviceID string) context.Context {
 	identity := identityFields(p, deviceID)
 	requestRecordFrom(ctx).setIdentity(identity)
+	requestRecordFrom(ctx).noteAdministrator(p.Admin)
 	route := routeFields(r)
 	identity.ItemID, identity.LibraryID, identity.TaskID = route.ItemID, route.LibraryID, route.TaskID
 	return domain.WithLogFields(ctx, identity)
@@ -136,6 +141,7 @@ func identityContext(ctx context.Context, r *http.Request, p access.Principal, d
 func recordIdentity(ctx context.Context, p access.Principal) {
 	if p.UserID != "" {
 		requestRecordFrom(ctx).setIdentity(identityFields(p, ""))
+		requestRecordFrom(ctx).noteAdministrator(p.Admin)
 	}
 }
 
@@ -305,7 +311,7 @@ func (s *Server) logRequest(ctx context.Context, r *http.Request, w *accessWrite
 
 // logPanic archives a recovered panic: the value's type and the masked
 // stack, never the value itself (it may hold request data).
-func (s *Server) logPanic(ctx context.Context, w http.ResponseWriter, recovered any) {
+func (s *Server) logPanic(ctx context.Context, w http.ResponseWriter, recovered any) []byte {
 	route := "unmatched"
 	if rctx := chi.RouteContext(ctx); rctx != nil && rctx.RoutePattern() != "" {
 		route = rctx.RoutePattern()
@@ -319,4 +325,5 @@ func (s *Server) logPanic(ctx context.Context, w http.ResponseWriter, recovered 
 		attrs = append(attrs, "crashFile", name)
 	}
 	s.logger.ErrorContext(ctx, "request panic", attrs...)
+	return stack
 }

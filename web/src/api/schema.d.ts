@@ -35845,7 +35845,7 @@ export type components = {
              * @enum {string}
              */
             mode: "enforced" | "exempt" | "observe" | "shadow" | "default";
-            /** @description Client address masked to its /24 (IPv4) or /48 (IPv6) network. */
+            /** @description Client address masked to its /24 (IPv4) or /48 (IPv6) network; the full address (/32 or /128) only while developer mode relax_public_ip_hiding is on. */
             network?: string;
             /**
              * Format: uuid
@@ -36191,7 +36191,7 @@ export type components = {
         Error: {
             error: {
                 code: components["schemas"]["ErrorCode"];
-                /** @description Structured details. Empty except for setup_validation_failed, which carries step (wizard step name) and issues (array of {field, code}: a fixed input path and a stable machine code; input values are never echoed). */
+                /** @description Structured details. Empty except for setup_validation_failed, which carries step (wizard step name) and issues (array of {field, code}: a fixed input path and a stable machine code; input values are never echoed). On a developer mode instance with debug_error_stacks on, internal_error also carries developer (error, errorTypes, stack; masked) for loopback callers and administrators; production never sends it. */
                 details: Record<string, never>;
                 /** @description Human-readable message localized from Accept-Language or the authenticated user's locale; see Content-Language. */
                 message: string;

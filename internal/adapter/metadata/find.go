@@ -18,6 +18,9 @@ type externalCache = candidateCache[externalKey, domain.ExternalIDMatches]
 // total deadline, cache lifetime and miss coalescing of the detail lookups.
 // An empty result is a valid answer and is cached like any other.
 func (t *TMDB) FindByExternalID(ctx context.Context, source, id, language string) (domain.ExternalIDMatches, error) {
+	if m := t.mocked(); m != nil {
+		return m.FindByExternalID(ctx, source, id, language)
+	}
 	if err := ctx.Err(); err != nil {
 		return domain.ExternalIDMatches{}, err
 	}

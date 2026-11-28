@@ -215,6 +215,26 @@ func TestDevModeRuntimePostgres(t *testing.T) {
 	if out := flushed(); strings.Contains(out, "wrong-devmode-password-77") || !strings.Contains(out, `\"name\":\"dev-admin\"`) || !strings.Contains(out, `"route":"/api/v1/auth/login"`) {
 		t.Fatalf("developer logs: %s", out)
 	}
+	// The toggles this configuration wires (G45.4, G45.5); the rest stay
+	// refused instead of pretending to work.
+	for _, toggle := range []devmode.Toggle{devmode.DebugErrorStacks, devmode.DebugSimulatedClients, devmode.RelaxPublicIPHiding} {
+		if !life.dev.Available(toggle) {
+			t.Errorf("%s not wired", toggle)
+		}
+	}
+	for _, toggle := range []devmode.Toggle{devmode.RelaxImageLock, devmode.DebugMockExternal, devmode.RelaxIgnoreRules, devmode.RelaxNFOReadOnly,
+		devmode.DebugSeedData, devmode.DebugForceJobs, devmode.DebugOpenAPIInternal, devmode.DebugTranscode} {
+		if life.dev.Available(toggle) {
+			t.Errorf("%s available without its subsystem or on purpose unwired", toggle)
+		}
+	}
+	// relax_public_ip_hiding reaches the production router: clientIp is
+	// written in full while it is on.
+	if _, err = life.dev.SetToggle(ctx, devmode.Actor{}, devmode.RelaxPublicIPHiding, true, devmode.Confirmation{IUnderstand: true}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	logger.Warn("setup token rejected", "component", "setup", "clientIp", "203.0.113.5")
+	waitFor("the unmasked client address", func() bool { return strings.Contains(flushed(), `"clientIp":"203.0.113.5"`) })
 	if err = cli.Disable(ctx, devmode.Actor{}, "cli", "test"); err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +245,11 @@ func TestDevModeRuntimePostgres(t *testing.T) {
 	mark, plainMark := len(flushed()), len(plain.String())
 	resp = request("POST", "/api/v1/auth/login", `{"name":"dev-admin","password":"wrong-devmode-password-78"}`)
 	_ = resp.Body.Close()
+	logger.Warn("setup token rejected", "component", "setup", "clientIp", "203.0.113.6")
 	out, written := flushed()[mark:], plain.String()[plainMark:]
+	if strings.Contains(out, "203.0.113.6") {
+		t.Fatalf("client address unmasked after disable: %s", out)
+	}
 	if strings.Contains(out, "devmode_sql_log") || strings.Contains(out, "devmode_body_log") || strings.Contains(out, `"statement"`) || strings.Contains(out, "requestBody") ||
 		strings.Contains(written, "developer mode SQL log") || strings.Contains(written, "developer mode body log") {
 		t.Fatalf("developer logs after disable: %s", out)

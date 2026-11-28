@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"sync/atomic"
 	"time"
 
 	"github.com/MoYuanCN/Jelee/internal/app"
@@ -34,6 +35,8 @@ type TMDB struct {
 	episodes episodeCache
 	images   imageCache
 	external externalCache
+	// mock is the developer mode debug_mock_external instance (devmock.go).
+	mock atomic.Pointer[devMock]
 
 	movieFlights    flightGroup[candidateKey, domain.MovieCandidate]
 	seriesFlights   flightGroup[candidateKey, domain.SeriesCandidate]
@@ -99,6 +102,9 @@ func ValidTMDBKey(key string) bool {
 // ValidateCredentials calls the documented key validation endpoint. A 429
 // blocks startup; it is not evidence of the account's remaining quota.
 func (t *TMDB) ValidateCredentials(ctx context.Context) error {
+	if m := t.mocked(); m != nil {
+		return m.ValidateCredentials(ctx)
+	}
 	budget, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	q := url.Values{"api_key": []string{t.key}}

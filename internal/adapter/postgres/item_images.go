@@ -10,6 +10,7 @@ import (
 
 	"github.com/MoYuanCN/Jelee/internal/app"
 	"github.com/MoYuanCN/Jelee/internal/domain"
+	"github.com/MoYuanCN/Jelee/internal/platform/devmode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -27,6 +28,14 @@ const itemImageColumns = `g.id::text,g.item_id::text,g.library_id::text,g.image_
 
 // G40.10: a user lock wins, then local > nfo > remote > embedded > upload.
 const itemImagePriority = `g.locked DESC,CASE g.source_kind WHEN 'local' THEN 0 WHEN 'nfo' THEN 1 WHEN 'remote' THEN 2 WHEN 'embedded' THEN 3 ELSE 4 END`
+
+// itemImageServePriority is the order reads that select the served image
+// use. While developer mode relax_image_lock is effective (G45.4), a lock no
+// longer wins and the slot is chosen by source kind alone; nothing is
+// written, so the lock decides again from the next read after the toggle or
+// the session ends. Writes (refresh, scan ingest, uploads, lock changes)
+// keep honouring locks with itemImagePriority.
+var itemImageServePriority = `(g.locked AND NOT ` + devToggleSQL(devmode.RelaxImageLock) + `) DESC,CASE g.source_kind WHEN 'local' THEN 0 WHEN 'nfo' THEN 1 WHEN 'remote' THEN 2 WHEN 'embedded' THEN 3 ELSE 4 END`
 
 // Reads bind the live web or native session and the library grant in the
 // same statement as the image rows (G48.2/G48.8). An invisible item and a
@@ -175,7 +184,7 @@ func (s *Store) ResolveItemImage(parent context.Context, actor domain.Actor, ite
   AND (g.root_id IS NOT NULL OR g.content_sha256 IS NOT NULL)
  LEFT JOIN library_roots r ON r.id=g.root_id AND r.library_id=g.library_id
  WHERE `+itemImageVisibleWhere("$6")+`
- ORDER BY `+itemImagePriority+` LIMIT 1`, actor.UserID, actor.SessionID, item, imageType, index, requestScopeArg(ctx)))
+ ORDER BY `+itemImageServePriority+` LIMIT 1`, actor.UserID, actor.SessionID, item, imageType, index, requestScopeArg(ctx)))
 	if err != nil {
 		return domain.ItemImage{}, storageError(err)
 	}
@@ -202,7 +211,7 @@ func (s *Store) ResolveItemImageSources(parent context.Context, actor domain.Act
   AND (g.root_id IS NOT NULL OR g.content_sha256 IS NOT NULL)
  LEFT JOIN library_roots r ON r.id=g.root_id AND r.library_id=g.library_id
  WHERE `+itemImageVisibleWhere("$6")+`
- ORDER BY `+itemImagePriority+` LIMIT `+strconv.Itoa(domain.ItemImageSourceKinds), actor.UserID, actor.SessionID, item, imageType, index, requestScopeArg(ctx))
+ ORDER BY `+itemImageServePriority+` LIMIT `+strconv.Itoa(domain.ItemImageSourceKinds), actor.UserID, actor.SessionID, item, imageType, index, requestScopeArg(ctx))
 	if err != nil {
 		return nil, storageError(err)
 	}
@@ -254,7 +263,7 @@ SELECT DISTINCT ON (g.item_id,g.image_type,g.image_index) g.item_id::text,g.imag
  JOIN item_images g ON g.item_id=i.id AND g.library_id=i.library_id AND g.image_type<>'Chapter' AND g.image_index<@gallery
   AND (g.root_id IS NOT NULL OR g.content_sha256 IS NOT NULL)
  WHERE `+itemVisibleSQL("@rq", "i.library_id", "i.id")+`
- ORDER BY g.item_id,g.image_type,g.image_index,`+itemImagePriority, pgx.NamedArgs{"user": userID, "ids": itemIDs, "gallery": galleryMax, "rq": requestScopeArg(ctx)})
+ ORDER BY g.item_id,g.image_type,g.image_index,`+itemImageServePriority, pgx.NamedArgs{"user": userID, "ids": itemIDs, "gallery": galleryMax, "rq": requestScopeArg(ctx)})
 	if err != nil {
 		return nil, storageError(err)
 	}

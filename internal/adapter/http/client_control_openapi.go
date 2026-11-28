@@ -72,7 +72,7 @@ func clientControlSpecification(paths, schemas map[string]any) {
 		"action":    enum("Action applied or, for observe and shadow, intended.", "allow", "deny", "read_only", "rate_limit", "force_relogin", "restrict_libraries", "pending_approval"),
 		"surface":   enum("API that received the requests.", "native", "compat"),
 		"userId":    uuid,
-		"network":   map[string]any{"type": "string", "description": "Client address masked to its /24 (IPv4) or /48 (IPv6) network."},
+		"network":   map[string]any{"type": "string", "description": "Client address masked to its /24 (IPv4) or /48 (IPv6) network; the full address (/32 or /128) only while developer mode relax_public_ip_hiding is on."},
 		"userAgent": map[string]any{"type": "string", "maxLength": 256, "description": "Truncated user agent; no path, query or credential is recorded."},
 		"appName":   map[string]any{"type": "string", "maxLength": 256},
 		"hits":      map[string]any{"type": "integer", "minimum": 1},
