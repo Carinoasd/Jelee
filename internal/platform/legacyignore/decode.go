@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 )
 
+// MaxRawSourceBytes bounds the undecoded bytes DecodeSource accepts.
 const MaxRawSourceBytes = 256 << 10
 
 // DecodeSource follows the pinned wrapper's ReadAllText BOM detection and

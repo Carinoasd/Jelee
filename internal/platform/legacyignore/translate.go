@@ -11,9 +11,15 @@ import (
 	"unicode/utf8"
 )
 
+// TranslationVersion identifies the pinned upstream Ignore release and
+// revision whose translation this package reproduces.
 const TranslationVersion = "ignore-0.2.1-f7c6f07"
+
+// MaxPatternBytes bounds one rule's text accepted by Translate.
 const MaxPatternBytes = 4096
 
+// ErrInvalid reports a rule that Translate refuses, such as one over
+// MaxPatternBytes.
 var ErrInvalid = errors.New("legacy_ignore_invalid_pattern")
 
 // Expression is the upstream regex text, not a compiled or authorized matcher.
