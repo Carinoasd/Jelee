@@ -15,6 +15,7 @@ import sys
 import stat
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -427,15 +428,43 @@ def fetch(project, item, offline=False, limit=MAX_ARCHIVE):
         # Pinned alternates serve the same file: every candidate must pass the
         # same SHA256 and size, so a mirror only adds availability.
         candidates = [item["url"]] + list(item.get("mirrorURLs", []))
-    for index, uri in enumerate(candidates):
-        try:
-            return download_one(project, item, archive, uri, limit)
-        except (OSError, Rejected) as error:
-            if index == len(candidates) - 1:
-                raise
-            print("runtime-tools: " + cache_name(uri) + " unavailable from " + urllib.parse.urlsplit(uri).hostname
-                  + " (" + type(error).__name__ + "); trying the next pinned source", file=sys.stderr, flush=True)
+    # Every pinned source is tried once in order; only when every failure of a
+    # round was transient does the whole round repeat after a delay.
+    for attempt in range(len(RETRY_DELAYS) + 1):
+        retryable = True
+        for index, uri in enumerate(candidates):
+            try:
+                return download_one(project, item, archive, uri, limit)
+            except (OSError, Rejected) as error:
+                retryable = retryable and transient(error)
+                final = index == len(candidates) - 1
+                again = final and retryable and attempt < len(RETRY_DELAYS)
+                status = getattr(error, "code", None)
+                # Name, host, error class and HTTP status only: never a path
+                # or an error message that could carry one.
+                print("runtime-tools: " + cache_name(uri) + " unavailable from " + urllib.parse.urlsplit(uri).hostname
+                      + " (" + type(error).__name__ + (" " + str(status) if isinstance(status, int) else "") + "); "
+                      + ("trying the next pinned source" if not final else "retrying the pinned sources" if again
+                         else "no pinned source left"), file=sys.stderr, flush=True)
+                if final and not again:
+                    raise
+        time.sleep(RETRY_DELAYS[attempt])
     raise Rejected("download_unavailable")
+
+
+# Transient download failures (rate limits, gateway errors, resets) are retried
+# against the same pinned source after these delays; every attempt still has to
+# pass the same SHA256 and size. Hash, size and policy rejections never retry.
+RETRY_DELAYS = (5, 20)
+TRANSIENT_HTTP = frozenset((408, 425, 429, 500, 502, 503, 504))
+
+
+def transient(error):
+    if isinstance(error, Rejected):
+        return False
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in TRANSIENT_HTTP
+    return isinstance(error, (urllib.error.URLError, TimeoutError, ConnectionError, http.client.HTTPException))
 
 
 def download_one(project, item, archive, uri, limit):
@@ -598,8 +627,12 @@ def main():
                 install_files(ROOT, manifest, files)
             verify_install(ROOT, manifest, files)
             print("Verified Linux amd64 runtime: 8 ELF files, package notices and licenses; no executable run.")
-    except (Rejected, OSError, ValueError, KeyError, TypeError):
-        parser.exit(1, "runtime-tools: rejected input or unavailable dependency; no executable was run\n")
+    except (Rejected, OSError, ValueError, KeyError, TypeError) as error:
+        # Rejected carries a fixed code; other errors report only their class,
+        # never a path or a message that could contain one.
+        reason = str(error) if isinstance(error, Rejected) else type(error).__name__
+        parser.exit(1, "runtime-tools: rejected input or unavailable dependency (" + reason
+                    + "); no executable was run\n")
 
 
 def read_verified_manifest(path):
