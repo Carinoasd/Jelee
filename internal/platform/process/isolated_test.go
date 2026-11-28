@@ -15,7 +15,7 @@ import (
 	"github.com/MoYuanCN/Jelee/internal/platform/sandbox"
 )
 
-func TestIsolatedProcessHelper(t *testing.T) {
+func TestIsolatedProcessHelper(_ *testing.T) {
 	for index, arg := range os.Args {
 		if arg != "--isolated-process-test" || index+1 >= len(os.Args) {
 			continue
@@ -42,8 +42,10 @@ func TestIsolatedProcessHelper(t *testing.T) {
 			if err != nil {
 				os.Exit(1)
 			}
-			fmt.Fprint(os.Stdout, "private metadata must be discarded")
-			fmt.Fprint(os.Stderr, "private diagnostic must be discarded")
+			// Helper child output: a failed write only shortens what the
+			// parent must discard anyway; the exit code is the signal.
+			_, _ = fmt.Fprint(os.Stdout, "private metadata must be discarded")
+			_, _ = fmt.Fprint(os.Stderr, "private diagnostic must be discarded")
 			os.Exit(code)
 		}
 		os.Exit(0)
@@ -70,7 +72,11 @@ func isolatedFixture(t *testing.T, mode string, timeout time.Duration) (*Isolate
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { file.Close() })
+	t.Cleanup(func() {
+		if err := file.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 	return &IsolatedRunner{runner: core, operations: map[string]bool{"metadata": true}}, file
 }
 
@@ -108,7 +114,8 @@ func TestIsolatedRequestsRequireSourceAndExactOperation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer writable.Close()
+	// Opened only to be rejected; nothing is written through it.
+	defer func() { _ = writable.Close() }()
 	if _, err := runner.Run(context.Background(), Request{Tool: "ffprobe", Operation: "metadata", Stdin: writable}); err != ErrInvalid {
 		t.Fatal("writable source accepted")
 	}

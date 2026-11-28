@@ -17,6 +17,8 @@ import (
 	"github.com/MoYuanCN/Jelee/internal/platform/sandbox"
 )
 
+// Errors returned by Runner. Each is a fixed code without paths, argv or
+// output, so callers may log and compare them directly.
 var (
 	ErrInvalid     = errors.New("process_invalid")
 	ErrBusy        = errors.New("process_busy")
@@ -29,6 +31,9 @@ var (
 	ErrUnsupported = errors.New("process_platform_unsupported")
 )
 
+// Config bounds one Runner: concurrent children, wall-clock timeout per run,
+// retained stdout and counted stderr bytes, and the private temp root under
+// which each run gets its own working directory.
 type Config struct {
 	MaxConcurrent  int
 	Timeout        time.Duration
@@ -47,6 +52,7 @@ type Tool struct {
 	Operations map[string][]string
 }
 
+// Request selects one registered tool operation and optional borrowed stdin.
 type Request struct {
 	Tool      string
 	Operation string
@@ -55,6 +61,7 @@ type Request struct {
 	Stdin *os.File
 }
 
+// Result is the bounded output of one successful run.
 type Result struct {
 	// Stdout is untrusted internal parser input, never a public response/log.
 	// No raw output is returned after any error; stderr is never retained.
@@ -64,9 +71,14 @@ type Result struct {
 	StderrBytes int64  `json:"-"`
 }
 
-func (Result) String() string   { return "process result (output redacted)" }
+// String redacts the result so formatting never prints untrusted output.
+func (Result) String() string { return "process result (output redacted)" }
+
+// GoString redacts the result for %#v as well.
 func (Result) GoString() string { return "process result (output redacted)" }
 
+// Runner starts registered tools with bounded concurrency, time and output.
+// It is safe for concurrent use.
 type Runner struct {
 	config    Config
 	tools     map[string]Tool
@@ -96,6 +108,8 @@ type Stats struct {
 	TimedOut  uint64
 }
 
+// Stats returns the current aggregate lifecycle counts; a nil Runner reports
+// zero values.
 func (r *Runner) Stats() Stats {
 	if r == nil {
 		return Stats{}
@@ -115,6 +129,9 @@ func validName(value string) bool {
 	return true
 }
 
+// New validates config and copies the registered tools. Production
+// registration accepts only an ffprobe tool whose binary passes the
+// executable checks; any violation returns ErrInvalid.
 func New(config Config, tools []Tool) (*Runner, error) {
 	return newRunner(config, tools, false)
 }
@@ -221,6 +238,9 @@ func contextError(ctx context.Context) error {
 	return ErrCancelled
 }
 
+// Run executes one registered operation and returns its stdout only when the
+// child exited zero within every limit; otherwise it returns one of the
+// package errors and no output.
 func (r *Runner) Run(ctx context.Context, request Request) (result Result, resultErr error) {
 	return r.run(ctx, request, nil)
 }
@@ -291,20 +311,25 @@ func (r *Runner) runWith(ctx context.Context, request Request, arguments []strin
 		if err != nil {
 			return Result{}, ErrStart
 		}
-		defer stdin.Close()
+		// Read-only os.DevNull handle: closing it cannot lose data, and the
+		// run result is already decided by then.
+		defer func() { _ = stdin.Close() }()
 	}
 	stdout, stdoutWrite, err := os.Pipe()
 	if err != nil {
 		return Result{}, ErrStart
 	}
-	defer stdout.Close()
-	defer stdoutWrite.Close()
+	// Pipe ends are closed explicitly below once the child holds its copies;
+	// these deferred closes only release them on early returns, where a
+	// close error (including the expected os.ErrClosed) changes nothing.
+	defer func() { _ = stdout.Close() }()
+	defer func() { _ = stdoutWrite.Close() }()
 	stderr, stderrWrite, err := os.Pipe()
 	if err != nil {
 		return Result{}, ErrStart
 	}
-	defer stderr.Close()
-	defer stderrWrite.Close()
+	defer func() { _ = stderr.Close() }()
+	defer func() { _ = stderrWrite.Close() }()
 	if ctx.Err() != nil {
 		return Result{}, contextError(ctx)
 	}

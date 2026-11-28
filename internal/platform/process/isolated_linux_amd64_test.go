@@ -31,7 +31,9 @@ func TestIsolatedFactoryAcceptsOnlyTheSealedLauncherRegistration(t *testing.T) {
 	}
 	hash := sha256.New()
 	_, err = io.Copy(hash, file)
-	file.Close()
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
