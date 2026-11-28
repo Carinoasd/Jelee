@@ -7,7 +7,8 @@
       "policy": "預設策略",
       "rules": "規則",
       "known": "已知客戶端",
-      "hits": "命中統計"
+      "hits": "命中統計",
+      "groups": "使用者群組"
     },
     "policy": {
       "title": "未知客戶端",
@@ -53,7 +54,6 @@
       "never": "從未命中",
       "header": "標頭 {name}",
       "caseFold": "不分大小寫",
-      "scoped": "有範圍或時間窗",
       "intent": "攔截時：{action}",
       "rate": "每 {seconds} 秒 {requests} 次",
       "enforce": "開始攔截",
@@ -67,13 +67,13 @@
       "deleted": "已刪除規則。",
       "created": "已新增規則。",
       "updated": "已儲存規則。",
-      "libraries": "可見 {count} 個媒體庫"
+      "libraries": "可見 {count} 個媒體庫",
+      "scope": "{scope}：{count}",
+      "windowed": "時間窗"
     },
     "ruleForm": {
       "createTitle": "新增規則",
       "editTitle": "編輯規則",
-      "scopeGlobal": "此規則套用於所有使用者，不限時間。",
-      "scopeKept": "此規則的使用者範圍或時間窗無法在此編輯，儲存時會保留原設定。",
       "dimension": "比對欄位",
       "dimensionHint": "只有 IP 位址與 API 金鑰指紋無法被客戶端偽造。",
       "header": "標頭名稱",
@@ -100,7 +100,16 @@
       "invalid": "伺服器無法使用此規則。請檢查樣式（正規表示式或 CIDR）與欄位組合。",
       "limit": "已達規則數量上限（10,000 條規則或 1,000 條啟用中的正規表示式）。",
       "submitCreate": "建立規則",
-      "submitUpdate": "儲存規則"
+      "submitUpdate": "儲存規則",
+      "windowKept": "此規則的生效時間窗無法在這裡編輯，會原樣保留。",
+      "scope": "作用範圍",
+      "scopeHint": "按使用者與群組的範圍不適用於登入（登入時還沒有工作階段）。",
+      "scopeRequired": "至少勾選一項。",
+      "libraryScopeDeny": "按媒體庫的範圍只能搭配「拒絕」，或攔截時為「拒絕」的觀察／影子規則。",
+      "scopeLibraryHint": "命中的請求不會被拒絕：勾選的媒體庫對這些請求視同不存在（清單不顯示，直接存取回應找不到）。其他媒體庫不受影響。",
+      "scopeGroupHint": "適用於任一勾選群組的成員。增刪成員在該使用者的下一個請求生效。",
+      "scopeEmpty": "沒有可選項目。",
+      "scopeMoreUsers": "載入更多使用者"
     },
     "dimension": {
       "user_agent": "User-Agent",
@@ -212,6 +221,35 @@
       "surface": "API",
       "defaultPolicy": "未知客戶端策略",
       "deletedRule": "已刪除的規則"
+    },
+    "scope": {
+      "global": "所有人",
+      "user": "使用者",
+      "user_group": "使用者群組",
+      "library": "媒體庫",
+      "client_kind": "客戶端類型"
+    },
+    "groups": {
+      "title": "使用者群組",
+      "hint": "群組把帳號集合起來，讓一條規則對全部成員生效。仍被規則使用的群組不能刪除，請先修改或刪除規則。",
+      "name": "群組名稱",
+      "create": "建立群組",
+      "created": "已建立群組「{name}」。",
+      "empty": "還沒有群組",
+      "members": "{count} 名成員",
+      "showMembers": "成員",
+      "hideMembers": "收合成員",
+      "rename": "重新命名",
+      "renamed": "群組已重新命名為「{name}」。",
+      "deleteConfirm": "刪除群組",
+      "deletePrompt": "刪除「{name}」？成員帳號不受影響，只刪除這個群組。",
+      "deleted": "已刪除群組「{name}」。",
+      "noMembers": "此群組沒有成員。",
+      "removeMember": "移除",
+      "memberRemoved": "已將 {name} 移出群組。",
+      "addMember": "新增帳號",
+      "add": "新增",
+      "memberAdded": "已將 {name} 加入群組。"
     }
   }
 }

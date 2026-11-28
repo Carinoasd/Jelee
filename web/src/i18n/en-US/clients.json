@@ -7,7 +7,8 @@
       "policy": "Default policy",
       "rules": "Rules",
       "known": "Known clients",
-      "hits": "Hits"
+      "hits": "Hits",
+      "groups": "User groups"
     },
     "policy": {
       "title": "Unknown clients",
@@ -53,7 +54,6 @@
       "never": "Never",
       "header": "header {name}",
       "caseFold": "Ignores case",
-      "scoped": "Scope or time window",
       "intent": "Blocks with: {action}",
       "rate": "{requests} requests per {seconds} s",
       "enforce": "Start blocking",
@@ -67,13 +67,13 @@
       "deleted": "Rule deleted.",
       "created": "Rule created.",
       "updated": "Rule saved.",
-      "libraries": "Sees {count} libraries"
+      "libraries": "Sees {count} libraries",
+      "scope": "{scope}: {count}",
+      "windowed": "Time window"
     },
     "ruleForm": {
       "createTitle": "New rule",
       "editTitle": "Edit rule",
-      "scopeGlobal": "The rule applies to every user at all times.",
-      "scopeKept": "This rule's user scope or time window cannot be edited here and is kept as it is.",
       "dimension": "Inspect",
       "dimensionHint": "Only the IP address and API key fingerprint cannot be forged by the client.",
       "header": "Header name",
@@ -100,7 +100,16 @@
       "invalid": "The server cannot use this rule. Check the pattern (regular expression or CIDR) and the combination of fields.",
       "limit": "The rule limit has been reached (10,000 rules or 1,000 enabled regular expressions).",
       "submitCreate": "Create rule",
-      "submitUpdate": "Save rule"
+      "submitUpdate": "Save rule",
+      "windowKept": "This rule's time window cannot be edited here and is kept as it is.",
+      "scope": "Applies to",
+      "scopeHint": "User and group scopes never apply to logins, which have no session yet.",
+      "scopeRequired": "Tick at least one.",
+      "libraryScopeDeny": "A library scope only works with “Deny”, or observe/shadow with “Deny” when blocking.",
+      "scopeLibraryHint": "Matching requests are not refused: the ticked libraries are hidden from them as if they did not exist (lists leave them out, direct links answer not found). Other libraries are not affected.",
+      "scopeGroupHint": "Applies to members of any ticked group. Adding or removing a member takes effect on that user's next request.",
+      "scopeEmpty": "There is nothing to choose from.",
+      "scopeMoreUsers": "Load more users"
     },
     "dimension": {
       "user_agent": "User agent",
@@ -212,6 +221,35 @@
       "surface": "API",
       "defaultPolicy": "Unknown-client policy",
       "deletedRule": "Deleted rule"
+    },
+    "scope": {
+      "global": "Everyone",
+      "user": "Users",
+      "user_group": "User groups",
+      "library": "Libraries",
+      "client_kind": "Client kinds"
+    },
+    "groups": {
+      "title": "User groups",
+      "hint": "Groups collect accounts so a rule can apply to all of them. A group a rule applies to cannot be deleted; change or delete the rule first.",
+      "name": "Group name",
+      "create": "Create group",
+      "created": "Group “{name}” created.",
+      "empty": "No groups yet",
+      "members": "{count} members",
+      "showMembers": "Members",
+      "hideMembers": "Hide members",
+      "rename": "Rename",
+      "renamed": "Group renamed to “{name}”.",
+      "deleteConfirm": "Delete group",
+      "deletePrompt": "Delete “{name}”? Its members stay as they are; only the group is removed.",
+      "deleted": "Group “{name}” deleted.",
+      "noMembers": "This group has no members.",
+      "removeMember": "Remove",
+      "memberRemoved": "{name} removed from the group.",
+      "addMember": "Add an account",
+      "add": "Add",
+      "memberAdded": "{name} added to the group."
     }
   }
 }

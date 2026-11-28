@@ -6,6 +6,7 @@ import ClientHitsPanel from "./ClientHitsPanel.vue";
 import ClientPolicyPanel from "./ClientPolicyPanel.vue";
 import ClientRulesPanel from "./ClientRulesPanel.vue";
 import KnownClientsPanel from "./KnownClientsPanel.vue";
+import UserGroupsPanel from "./UserGroupsPanel.vue";
 import "./clients.css";
 
 // Client control (G47.5) as ARIA tabs: arrow keys, Home and End move between
@@ -18,6 +19,7 @@ const router = useRouter();
 const tabs = [
   { id: "policy", key: "clients.tabs.policy" },
   { id: "rules", key: "clients.tabs.rules" },
+  { id: "groups", key: "clients.tabs.groups" },
   { id: "known", key: "clients.tabs.known" },
   { id: "hits", key: "clients.tabs.hits" },
 ] as const;
@@ -88,6 +90,7 @@ function onKeydown(event: KeyboardEvent) {
     <div :id="`clients-panel-${active}`" role="tabpanel" class="jl-clients__panel" :aria-labelledby="`clients-tab-${active}`" tabindex="0">
       <ClientPolicyPanel v-if="active === 'policy'" />
       <ClientRulesPanel v-else-if="active === 'rules'" />
+      <UserGroupsPanel v-else-if="active === 'groups'" />
       <KnownClientsPanel v-else-if="active === 'known'" />
       <ClientHitsPanel v-else />
     </div>
