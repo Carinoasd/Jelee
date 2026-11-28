@@ -2,6 +2,9 @@ import { flushPromises, type DOMWrapper, type VueWrapper } from "@vue/test-utils
 import { afterEach, describe, expect, it } from "vitest";
 import type { components } from "@/api/schema";
 import en from "@/i18n/en-US/clients.json";
+import ja from "@/i18n/ja-JP/clients.json";
+import zhCN from "@/i18n/zh-CN/clients.json";
+import zhTW from "@/i18n/zh-TW/clients.json";
 import errorsEn from "@/i18n/en-US/errors.json";
 import { useToastStore } from "@/stores/toasts";
 import { captureDownloads } from "@/test/downloads";
@@ -531,6 +534,14 @@ describe("client control: library and user group scopes", () => {
     await flushPromises();
     expect(server.calls("POST", base + "/rules")[0]?.body).toMatchObject({ action: "deny", scopeKind: "library", scopeValues: [libraryA] });
     expect(wrapper.text()).toContain(text.rules.scope.replace("{scope}", text.scope.library).replace("{count}", "1"));
+  });
+
+  it("describes the hidden status of a library scope as configurable in every locale", () => {
+    // Hidden content answers 404 by default or 403 (access.hiddenStatus);
+    // the hint must not promise only one of them.
+    for (const catalog of [en, ja, zhCN, zhTW]) {
+      expect(catalog.clients.ruleForm.scopeLibraryHint).toContain("403");
+    }
   });
 
   it("scopes a rule to a user group", async () => {

@@ -106,7 +106,7 @@
       "scopeHint": "User and group scopes never apply to logins, which have no session yet.",
       "scopeRequired": "Tick at least one.",
       "libraryScopeDeny": "A library scope only works with “Deny”, or observe/shadow with “Deny” when blocking.",
-      "scopeLibraryHint": "Matching requests are not refused: the ticked libraries are hidden from them as if they did not exist (lists leave them out, direct links answer not found). Other libraries are not affected.",
+      "scopeLibraryHint": "Matching requests are not refused: the ticked libraries are hidden from them as if they did not exist. Lists leave them out, and direct links get the same answer as missing content (“not found” by default, or “forbidden” where the server hides content with 403). Other libraries are not affected.",
       "scopeGroupHint": "Applies to members of any ticked group. Adding or removing a member takes effect on that user's next request.",
       "scopeEmpty": "There is nothing to choose from.",
       "scopeMoreUsers": "Load more users"
