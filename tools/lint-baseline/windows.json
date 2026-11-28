@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "goos": "windows",
-  "total": 1747,
+  "total": 1746,
   "entries": [
     {
       "linter": "errcheck",
@@ -785,13 +785,6 @@
       "file": "internal/access/rules.go",
       "text": "exported: exported const MatchExact should have comment (or a comment on this block) or be unexported",
       "source": "3d8c7e53923d",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/access/rules.go",
-      "text": "exported: exported const ScopeGlobal should have comment (or a comment on this block) or be unexported",
-      "source": "9af367312abd",
       "count": 1
     },
     {
