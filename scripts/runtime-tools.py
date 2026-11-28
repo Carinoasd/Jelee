@@ -598,8 +598,12 @@ def main():
                 install_files(ROOT, manifest, files)
             verify_install(ROOT, manifest, files)
             print("Verified Linux amd64 runtime: 8 ELF files, package notices and licenses; no executable run.")
-    except (Rejected, OSError, ValueError, KeyError, TypeError):
-        parser.exit(1, "runtime-tools: rejected input or unavailable dependency; no executable was run\n")
+    except (Rejected, OSError, ValueError, KeyError, TypeError) as error:
+        # Rejected carries a fixed code; other errors report only their class,
+        # never a path or a message that could contain one.
+        reason = str(error) if isinstance(error, Rejected) else type(error).__name__
+        parser.exit(1, "runtime-tools: rejected input or unavailable dependency (" + reason
+                    + "); no executable was run\n")
 
 
 def read_verified_manifest(path):
