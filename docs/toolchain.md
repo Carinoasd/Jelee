@@ -277,7 +277,8 @@ pwsh -NoProfile -File scripts/runtime-tools.ps1 -Command sources -Offline
 | --- | --- |
 | Go / gofmt / vet / coverage | 已固定并提供入口；核心／关键包覆盖率棘轮门禁已接入 CI（[质量门禁](quality-gates.md)），PostgreSQL 包尚未纳入 |
 | golangci-lint（含 errcheck、staticcheck、govet、revive、gosec、bodyclose、contextcheck） | 2.14.0 已固定、引导、校验并接入 Linux／Windows CI；既有问题以只减不增的基线管理 |
-| gofumpt、漏洞扫描（govulncheck 等） | 尚未固定、引导与接入 |
+| 漏洞扫描（govulncheck、npm audit） | govulncheck v1.9.0 以独立模块 `tools/vulncheck/`（`go.mod` 的 `tool` 指令与 `go.sum`）固定，`make vuln-check` 与 `dependency-audit.yml` 接入，见[质量门禁](quality-gates.md#依賴漏洞審計g301g381g351) |
+| gofumpt | 尚未固定、引导与接入 |
 | 外部 migrate/Atlas CLI、sqlc | 尚未加入工具清单；当前项目通过 golang-migrate 库提供迁移命令 |
 | OpenAPI 生成器、buf（如采用 protobuf） | 尚未加入工具清单 |
 | Node LTS、包管理器 | Node 24.21.0（含 npm 11.19.0）已固定、引导（Linux）并接入 CI 前端门禁 |

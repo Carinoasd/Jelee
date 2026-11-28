@@ -8,7 +8,8 @@
 | 覆蓋率棘輪 | `make coverage-check` | foundation（Linux） | 任一受管包低於最低值，或該包沒有覆蓋率資料 |
 | 基準回歸 | `make bench-compare BENCH_BASE_REF=<提交>` | `bench-regression` 獨立 job（Linux） | 中位數 ns/op +25%、allocs/op +20%、B/op +20%，或基準被移除 |
 | 記憶體證據 | `make memory-contract-test`、`make runtime-memory-worker-test` | PR／push：`postgres-integration`（不擋，照常上傳製品）；每日與手動：[`jelee-memory.yml`](../.github/workflows/jelee-memory.yml)（擋） | 記憶體契約或固定 RSS／heap 預算失敗 |
-| 門禁工具自身 | `make quality-gates-test`／`scripts/make.ps1 quality-gates-test` | foundation（Linux、Windows） | lintgate、covergate、benchgate、bench-compare 單元測試失敗 |
+| 依賴漏洞審計 | `make vuln-check`（`vuln-check-go`、`vuln-check-npm`） | [`dependency-audit.yml`](../.github/workflows/dependency-audit.yml)：push、PR、每日 UTC 04:41、手動 | 程式實際呼叫到的 Go 漏洞（govulncheck 符號層級），或正式 npm 依賴的 high／critical，且不在有效的接受清單內；接受條目過期也失敗 |
+| 門禁工具自身 | `make quality-gates-test`／`scripts/make.ps1 quality-gates-test` | foundation（Linux、Windows） | lintgate、covergate、benchgate、bench-compare、vulngate 單元測試失敗（Windows 的 `make.ps1` 不含 vulngate） |
 
 ## golangci-lint
 
@@ -144,6 +145,19 @@
 ## 記憶體證據（不擋 PR，每日嚴格執行）
 
 `postgres-integration` 的兩個記憶體步驟（`scripts/runtime_memory_contracts.py` 與 `make runtime-memory-worker-test`）在每次 push／PR 照常執行並上傳 `runtime-memory-acceptance` 製品，但設為 `continue-on-error`，失敗只留警告註記、不讓 PR 變紅。原因：近期的失敗來自 OOM 探針旗標的競爭（修正在 PR #107，尚待合併），與被審的改動無關，卻讓每個 PR 都卡住。同樣兩個步驟改由 [`jelee-memory.yml`](../.github/workflows/jelee-memory.yml) 每日（UTC 03:17）與手動觸發時嚴格執行，失敗即紅燈並上傳 `runtime-memory-acceptance-strict` 製品；預算與契約本身沒有放寬。PR #107 合併、連續穩定後，可以把 PR 端的 `continue-on-error` 拿掉恢復為擋。
+
+## 依賴漏洞審計（G30.1、G38.1、G35.1）
+
+`scripts/vulngate.py` 包兩個來源，`make vuln-check` 兩個都跑：
+
+- **Go**：固定版本的 govulncheck v1.9.0（BSD-3-Clause，Go Authors）放在獨立模組 `tools/vulncheck/`（`go.mod` 的 `tool` 指令，版本與 `go.sum` 雜湊固定），不會成為 Jelee 模組的依賴，也不進任何執行檔；用 `.bin/go -C tools/vulncheck tool govulncheck` 以原始碼模式掃全部套件。只有**程式實際呼叫到**的漏洞（符號層級的 finding）會擋；只在模組或套件層級出現、程式不會呼叫的照列不擋。
+- **npm**：`npm audit --omit=dev` 讀根目錄 `package-lock.json`（不需要 `node_modules`）。正式依賴（打進前端 bundle 的 Vue、vue-router、Pinia、vue-i18n、openapi-fetch 與其傳遞依賴）的 high／critical 會擋；moderate 以下與只在開發期使用的套件（ESLint、Vitest 等）照列不擋，因為它們不進入交付物。
+
+**接受清單** `tools/vulncheck/accepted.json`：無法在同一個改動裡升級修掉的漏洞，逐條寫明生態、ID（Go 另寫模組：同一個 OSV 可能同時屬於標準庫與 `golang.org/x/net`，接受前者不會放過後者）、理由與到期日。到期即失敗，不再被回報的條目印警告提醒刪除；單元測試要求每條到期日在一年內。目前的條目是 15 個已呼叫到的標準庫漏洞，修正在 go1.27.2–go1.27.4，而固定的工具鏈是 go1.27.1；升級工具鏈牽涉 `tools/manifest.json` 四個平台的壓縮包雜湊與容器建置映像摘要，列為擁有者決定 E22，接受期限到 2027-01-31。
+
+**不誤殺離線與既有流程。** 兩個來源都要連網（`vuln.go.dev`、npm registry），所以不放進 `make lint`，離線開發與既有 CI 作業照舊；連不到時以 `vuln_source_unavailable` 結束碼 2，不會當作通過。CI 用獨立 workflow，除了 push 與 PR，每日也跑一次，因為新的公告不需要本倉庫有任何改動就會出現：某天突然變紅時，先看是不是新公告，再決定升級或加一條有期限的接受。
+
+**第 14 階段 S14-2 的處理。** 首次掃描時 `golang.org/x/net v0.59.0`（間接依賴）有 5 個已呼叫到的漏洞（修正在 v0.60.0），升到 v0.62.0 一併修掉另外兩個未呼叫的；`vue-i18n 11.4.13` 的兩則 high（`escapeParameter`）升到同一 minor 的 11.4.24。`golang.org/x/crypto` 有一則只在模組層級、未被呼叫的公告，修正只在尚未發版的偽版本，照列不擋。
 
 ## 反向驗證（2026-10-04 本機）
 
