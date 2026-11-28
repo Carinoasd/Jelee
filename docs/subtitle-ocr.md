@@ -22,7 +22,7 @@ Tesseract（Apache-2.0）依 G30.6 核准為選用外部工具（[擁有者驗�
 
 - **閉包**：`usr/bin/tesseract` 的 DT_NEEDED 圖在這些套件內解析（readelf），共 57 個檔案：52 個套件函式庫（libtesseract、Leptonica 與其影像函式庫，以及 Debian 版本連結的 libcurl／libarchive 與其 TLS、Kerberos、LDAP 堆疊）、同版 libc6 的 `libresolv.so.2`，加上 mediaRuntime 的 ld.so、libc、libm、libgcc_s。Jelee 從不給 URL 或壓縮檔，沙箱也禁止網路與子行程，但這些函式庫必須能載入。閉包比其他工具大，沙箱因此只對 OCR 模式把上限從 32 放寬到 64（`sandbox.MaxOCRLibraries`），其他模式不變。
 - **語言資料的大小取捨**：用 tessdata_fast（整數 LSTM）：eng 4.1 MB、chi_tra 2.4 MB、chi_sim 2.5 MB、jpn 2.5 MB，合計 11.4 MB。tessdata_best（浮點 LSTM）大數倍、也更慢；舊版 tessdata（eng 23 MB、chi_tra 57 MB）含 legacy 引擎，Jelee 只用 LSTM（`--oem 1`），不需要。字幕是橫書，直書模型（`*_vert`）不收。
-- 套件在 Debian 小版本更新後會離開 pool；`snapshot.debian.org` 仍保留，`JELEE_TOOLS_MIRROR` 可指向檔名相同的 HTTPS 鏡像。
+- 套件在 Debian 小版本更新後會離開 pool（2026-11-28 已有 `libssl3t64`、`libcurl4t64`、`libpng16-16t64`、`zlib1g` 被移除）；每個套件都另釘一個 `snapshot.debian.org` 的 `mirrorURLs`（檔名、大小、SHA256 相同，寫入前實際下載比對），原始來源失敗時自動改用；`JELEE_TOOLS_MIRROR` 仍可指向檔名相同的 HTTPS 鏡像。
 
 ## 安裝與校驗
 
