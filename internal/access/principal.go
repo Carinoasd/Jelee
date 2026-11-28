@@ -35,8 +35,9 @@ type Principal struct {
 }
 
 // RequestScope is the per-request input of the unified authorization
-// filter: the network attributes network rules match (G48.5) and the
-// library set a client control restrict_libraries decision left (G47).
+// filter: the network attributes network rules match (G48.5), the library
+// set a client control restrict_libraries decision left and the libraries
+// library-scoped client control denies hide (G47).
 type RequestScope struct {
 	// IP is the client address as resolved through the trusted proxy
 	// settings, never read from a forwarding header directly.
@@ -46,6 +47,9 @@ type RequestScope struct {
 	// Libraries is nil when the request may see every library it is
 	// granted; otherwise only these library IDs (possibly none).
 	Libraries []string
+	// HiddenLibraries are library IDs the request may not see whatever it
+	// is granted: the libraries of library-scoped client control denies.
+	HiddenLibraries []string
 	// At is when the server took the request; restricted time windows
 	// (G48.4) are decided at this time. Zero leaves it to the database.
 	At time.Time
@@ -82,4 +86,8 @@ type SessionClient struct {
 	DeviceName string
 	// IssuedAt is when the session was created.
 	IssuedAt time.Time
+	// Groups are the IDs of the user groups the session's user belongs to
+	// at the time of the lookup (G47.4), sorted; client control rules with
+	// a user_group scope match them.
+	Groups []string
 }

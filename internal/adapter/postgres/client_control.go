@@ -488,6 +488,9 @@ func (s *Store) GetClientRule(ctx context.Context, actor domain.Actor, id string
 
 // insertClientRule writes a validated rule and enforces the limits.
 func insertClientRule(ctx context.Context, tx pgx.Tx, actor domain.Actor, in domain.ClientRuleInput) (domain.ClientRule, error) {
+	if err := checkClientRuleGroups(ctx, tx, in); err != nil {
+		return domain.ClientRule{}, err
+	}
 	args := append(clientRuleArgs(in), nullableID(actor.UserID))
 	r, err := scanClientRule(tx.QueryRow(ctx, `INSERT INTO client_rules(`+clientRuleWrite+`,created_by) VALUES(`+clientRuleValues+`,$22::uuid) RETURNING `+clientRuleColumns, args...))
 	if err != nil {
@@ -548,6 +551,9 @@ func (s *Store) UpdateClientRule(ctx context.Context, actor domain.Actor, id str
 	}
 	if sameClientRule(old, in) {
 		return old, storageError(tx.Commit(ctx))
+	}
+	if err = checkClientRuleGroups(ctx, tx, in); err != nil {
+		return domain.ClientRule{}, err
 	}
 	args := append(clientRuleArgs(in), id)
 	r, err := scanClientRule(tx.QueryRow(ctx, `UPDATE client_rules SET (`+clientRuleWrite+`,updated_at)=(`+clientRuleValues+`,now()) WHERE id=$22::uuid RETURNING `+clientRuleColumns, args...))

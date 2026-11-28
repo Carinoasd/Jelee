@@ -58,6 +58,8 @@ export function errorMessageKey(error: ApiError): string {
       return "errors.conflict";
     case "last_admin":
       return "errors.lastAdmin";
+    case "user_group_in_use":
+      return "errors.userGroupInUse";
     case "stats_export_limit":
       return "errors.exportLimit";
     case "webhook_target_denied":

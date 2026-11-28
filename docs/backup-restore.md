@@ -145,7 +145,8 @@ $dc up -d jelee
 | 播放進度、已播放、播放次數、音軌／字幕偏好（使用者預設、條目層、版本層）、版本偏好（G20.2，遷移 099） | 播放工作階段與取樣、觀看統計、會話選軌（G20.4，30 天內有效） |
 | 內容存取政策、分級對照表、條目允許／隱藏規則、封鎖標籤、封鎖關鍵字與限制時段（遷移 084） | — |
 | 存取模板與其媒體庫（G48.7，遷移 084；媒體庫沒有一起匯入時只略過該庫） | — |
-| 用戶端管控政策與規則（含 `restrict_libraries` 的媒體庫，匯入時換成目的地的媒體庫） | 命中計數、已知用戶端、命中紀錄 |
+| 用戶端管控政策與規則（含 `restrict_libraries` 的媒體庫與按庫、按使用者作用範圍的 ID，匯入時換成目的地的媒體庫與帳號） | 命中計數、已知用戶端、命中紀錄 |
+| 使用者群組與其成員（G47.4，遷移 115；成員帳號沒有一起匯入時只略過該成員） | — |
 | 媒體庫網路規則（G48.5；媒體庫沒有一起匯入時略過） | 分享連結與其訪客帳號、訪客的進度與規則（G48.6：持權杖即可存取，還原等於讓舊連結復活） |
 | Webhook 端點（密鑰與標頭**保持封存**） | outbox、投遞紀錄 |
 | 掃描排程與監看開關（遷移 000107 起由 `scan_schedules` 與該媒體庫的 `inventory_scan` 排程 `job_schedules` 組合，紀錄形狀不變） | 排程的上次執行與錯誤、監看租約；帶窗口或 `once` 的掃描排程與其他種類的任務排程（自動化開關，還原後重新設定，見[任務排程](job-schedules.md#與既有掃描排程的關係)） |
@@ -248,6 +249,7 @@ $dc run --rm --no-deps -T --entrypoint /jelee-cli jelee metadata import --in - <
 - NFO 來源的欄位、事實與獨立 NFO 欄位鎖帶有來源檔與根的 ID；只有條目與根在目標裡是同一個 ID 時才匯入，否則以 `nfo_origin_not_portable` 略過，交給 NFO 重新整理重建。
 - 目標已經為同一個圖片槽鎖定了別的來源時，保留目標的選擇（`image_slot_locked`）。
 - 限制時段以（帳號、順序）為鍵覆寫；目的地 PostgreSQL 不認得的時區以 `time_zone_unknown` 略過（篩選器會在執行時讀時區，不能留下無法判定的時段）。存取模板保留 ID，名稱（不分大小寫）已被目的地另一個模板使用時以 `template_name_taken` 略過；模板的媒體庫只新增不刪除。
+- 使用者群組保留 ID，名稱（不分大小寫）已被目的地另一個群組使用時以 `user_group_name_taken` 略過；成員只新增不刪除。以群組為作用範圍的用戶端管控規則，若有任一群組不在目的地（例如剛被略過），整條規則以 `unresolved_reference` 略過，不留下對誰都不生效的規則。
 - 用戶端管控規則的命中計數從零開始；規則有變更時會提高版本，所有實例在下一個請求重新編譯。
 - 合集：ID，其次目標裡連結到同一個 NFO 合集名稱（去頭尾空白、不分大小寫）的合集。名稱、簡介與連結名稱以檔案為準；手動成員只新增不刪除；建立者沒有一起匯入時留空。
 - 播放清單：保留 ID，擁有者必須對得上（擁有者被略過時清單以 `unresolved_reference` 略過）。**目標裡已有同一個播放清單時，那是使用者正在用的版本**：名稱、公開與否與項目都保留目標的；檔案裡與目標相同的項目算 `unchanged`，其餘以 `playlist_kept` 略過。新建的清單連同項目與順序一起寫入。
@@ -274,7 +276,7 @@ $dc run --rm --no-deps -T --entrypoint /jelee-cli jelee metadata import --in - <
 | `last_admin`、`watch_limit`、`client_rule_limit` | 套用後沒有可用的管理員、監看媒體庫超過上限、規則數超過上限 |
 | `collection_limit`、`collection_items_limit`、`playlist_limit`、`playlist_entries_limit` | 套用後合集總數、單一合集手動成員、單一帳號的播放清單或單一清單的項目超過 API 的上限 |
 
-略過（不是衝突）：`unresolved_reference`（引用的帳號、條目等被略過）、`source_absent`（目標既有條目沒有這個媒體檔）、`nfo_origin_not_portable`、`image_slot_locked`、`playlist_kept`、`time_zone_unknown`、`template_name_taken`。
+略過（不是衝突）：`unresolved_reference`（引用的帳號、條目等被略過）、`source_absent`（目標既有條目沒有這個媒體檔）、`nfo_origin_not_portable`、`image_slot_locked`、`playlist_kept`、`time_zone_unknown`、`template_name_taken`、`user_group_name_taken`。
 
 ### 典型用法
 

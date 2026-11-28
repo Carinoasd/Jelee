@@ -86,6 +86,8 @@ func (g *gateStore) set(version int64, policy string, rules ...domain.ClientRule
 type gateBackend struct {
 	fakeBackend
 	store *gateStore
+	// groups are the user groups the session lookup reports.
+	groups []string
 }
 
 func (b *gateBackend) AuthenticateClient(ctx context.Context, token, _ string) (access.Principal, access.SessionClient, int64, error) {
@@ -93,7 +95,7 @@ func (b *gateBackend) AuthenticateClient(ctx context.Context, token, _ string) (
 		return access.Principal{}, access.SessionClient{}, 0, domain.ErrUnauthenticated
 	}
 	v, _ := b.store.ClientControlVersion(ctx)
-	return access.Principal{UserID: userID, SessionID: sessionID, Kind: access.ClientNative}, access.SessionClient{IssuedAt: time.Unix(0, 0)}, v, nil
+	return access.Principal{UserID: userID, SessionID: sessionID, Kind: access.ClientNative}, access.SessionClient{IssuedAt: time.Unix(0, 0), Groups: b.groups}, v, nil
 }
 
 // gateClientStub satisfies the application service, which the gate only
@@ -441,5 +443,70 @@ func TestClientGateRestrictLibrariesReachesRequestScope(t *testing.T) {
 	}
 	if err := ValidateClientRule(domain.ClientRuleInput{Dimension: "user_agent", Match: "exact", Pattern: "x", Action: "restrict_libraries", ScopeKind: "global", Enabled: true}); err == nil {
 		t.Fatal("restrict_libraries without libraries compiled")
+	}
+}
+
+// A library-scoped deny (G47.4) does not refuse the request: its libraries
+// reach the request scope as hidden, the hit is recorded as the
+// restriction it is and never counts as a blocked request.
+func TestClientGateLibraryScopeHidesLibraries(t *testing.T) {
+	store := &gateStore{}
+	lib := "55555555-5555-4555-8555-555555555555"
+	rule := gateRule("77777777-7777-4777-8777-777777777777", "deny", "Kiosk/1")
+	rule.ScopeKind, rule.ScopeValues = "library", []string{lib}
+	store.set(1, "allow", rule)
+	gate := newGate(t, store, nil, ClientControlOptions{})
+	var seen *access.RequestScope
+	s := &Server{cfg: validConfig(), backend: &gateBackend{store: store}, logger: slog.New(slog.NewTextHandler(io.Discard, nil)), clients: gate}
+	h := s.boundary(s.authenticate(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p, _ := access.PrincipalFromContext(r.Context())
+		seen = p.Request
+		w.WriteHeader(http.StatusNoContent)
+	})))
+	if w := gateRequest(h, http.MethodGet, "Kiosk/1"); w.Code != http.StatusNoContent || seen == nil || len(seen.HiddenLibraries) != 1 || seen.HiddenLibraries[0] != lib || seen.Libraries != nil {
+		t.Fatalf("library-scoped deny: %d %+v", w.Code, seen)
+	}
+	if w := gateRequest(h, http.MethodGet, "Other/1"); w.Code != http.StatusNoContent || seen == nil || seen.HiddenLibraries != nil {
+		t.Fatalf("other client: %d %+v", w.Code, seen)
+	}
+	if err := gate.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	store.mu.Lock()
+	hits := store.hits
+	store.mu.Unlock()
+	if len(hits) != 1 || hits[0].Action != "restrict_libraries" || hits[0].Mode != "enforced" || hits[0].RuleID != rule.ID {
+		t.Fatalf("hits: %+v", hits)
+	}
+	if gate.BlockedTotal() != 0 {
+		t.Fatalf("library-scoped deny counted as blocked: %d", gate.BlockedTotal())
+	}
+	read := rule
+	read.Action = "read_only"
+	if err := ValidateClientRule(read.ClientRuleInput); err == nil {
+		t.Fatal("library-scoped read_only compiled")
+	}
+}
+
+// A user_group rule (G47.4) applies to members, read with the session.
+func TestClientGateGroupScope(t *testing.T) {
+	store := &gateStore{}
+	group := "88888888-8888-4888-8888-888888888888"
+	rule := gateRule("99999999-9999-4999-8999-999999999999", "deny", "Kiosk/1")
+	rule.ScopeKind, rule.ScopeValues = "user_group", []string{group}
+	store.set(1, "allow", rule)
+	gate := newGate(t, store, nil, ClientControlOptions{})
+	backend := &gateBackend{store: store}
+	s := &Server{cfg: validConfig(), backend: backend, logger: slog.New(slog.NewTextHandler(io.Discard, nil)), clients: gate}
+	h := s.boundary(s.authenticate(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })))
+	if w := gateRequest(h, http.MethodGet, "Kiosk/1"); w.Code != http.StatusNoContent {
+		t.Fatalf("non-member refused: %d", w.Code)
+	}
+	backend.groups = []string{"11111111-1111-4111-8111-111111111111", group}
+	if w := gateRequest(h, http.MethodGet, "Kiosk/1"); w.Code != http.StatusForbidden {
+		t.Fatalf("member not refused: %d", w.Code)
+	}
+	if w := gateRequest(h, http.MethodGet, "Other/1"); w.Code != http.StatusNoContent {
+		t.Fatalf("member with another client refused: %d", w.Code)
 	}
 }
