@@ -33,6 +33,7 @@ make matroska-toolchain-test       # 離線合成歸檔的安裝器測試（Squa
 Windows：`scripts/make.ps1 bootstrap-matroska`、`scripts/make.ps1 matroska-tools-verify`（以 PATH 上的 Python 執行同一安裝器；只處理 zip）；`tools-verify.ps1` 在有 Python 時一併校驗已安裝的可選工具。
 
 - 只接受無憑證 HTTPS；`JELEE_TOOLS_MIRROR` 可換 HTTPS 鏡像，檔名、大小、SHA256 不變；`--offline` 只用快取。快取不符就刪除該檔並失敗。
+- Debian 套件在小版本更新後會離開 pool（2026-11-28 的 13.x 更新就移除了釘選的 `zlib1g`）。每個 Debian 套件另釘一個 `snapshot.debian.org` 的 `mirrorURLs`（檔名相同，2026-11-28 下載後比對 SHA256 與大小一致才寫入）：原始來源失敗就改用鏡像，兩者都必須通過同一個雜湊；整輪都是暫時性錯誤（408、425、429、5xx、連線中斷）才在 5、20 秒後重試，404 與雜湊不符不重試。
 - 只取清單列出的成員；zip 檢查成員大小與 SHA256，未列出的成員（例如 `mkvtoolnix-gui.exe`、MediaInfo 的 `Plugin/` 目錄）不落盤。安裝到 `.tools/matroska/<工具>/<版本>/<平台>/`，先在 staging 寫入再改名發布；記錄寫在 `.tools/matroska-installed/`。
 - `verify` 比對歸檔、記錄、每個檔案的 SHA256 與實際檔案集合（多一個、少一個都拒絕），再以固定 `--version`／`--Version` 確認版本字串。已安裝檔被改動時失敗並保留現場，不自動修復。
 - `.bin/mkvmerge`、`.bin/mkvextract`、`.bin/mkvpropedit`、`.bin/mediainfo` 是開發用包裝，執行前重驗雜湊；不經 shell、不走 PATH。它們不是生產沙箱。
