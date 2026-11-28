@@ -30,8 +30,10 @@ func TestDevMockServesEveryMethodWithoutNetwork(t *testing.T) {
 		t.Fatalf("mock off must use the upstream fetch: %v calls=%d", err, upstream.Load())
 	}
 	on.Store(true)
-	if err := c.ValidateCredentials(ctx); err != nil {
-		t.Fatalf("credentials: %v", err)
+	// The startup key check never trusts the mock: a bad key must still
+	// fail it while the mock is on.
+	if err := c.ValidateCredentials(ctx); err == nil || upstream.Load() != 2 {
+		t.Fatalf("credentials check used the mock: %v calls=%d", err, upstream.Load())
 	}
 	movie, err := c.Movie(ctx, 7, "en-US")
 	if err != nil || movie.ProviderID != 7 || !strings.HasPrefix(movie.Title, "Jelee Mock Movie") {
@@ -70,13 +72,13 @@ func TestDevMockServesEveryMethodWithoutNetwork(t *testing.T) {
 	if _, err := c.Episode(ctx, 9, 1, 0, "en-US"); err == nil {
 		t.Fatal("invalid episode accepted by the mock")
 	}
-	if upstream.Load() != 1 {
+	if upstream.Load() != 2 {
 		t.Fatalf("mock reached the upstream fetch: %d", upstream.Load())
 	}
 	// Off again: the upstream adapter answers, and its cache never saw the
 	// mock's movie.
 	on.Store(false)
-	if _, err := c.Movie(ctx, 7, "en-US"); !errors.Is(err, ErrUnavailable) || upstream.Load() != 2 {
+	if _, err := c.Movie(ctx, 7, "en-US"); !errors.Is(err, ErrUnavailable) || upstream.Load() != 3 {
 		t.Fatalf("mock answer outlived the toggle: %v calls=%d", err, upstream.Load())
 	}
 }
