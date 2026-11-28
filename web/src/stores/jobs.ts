@@ -42,12 +42,37 @@ export const useJobsStore = defineStore("jobs", () => {
   const refreshError = shallowRef<ApiError | null>(null);
   const pending = shallowRef<ReadonlySet<string>>(new Set());
 
-  const request = useRequest(async () => {
-    const loaded = await listJobs(client, { cursor: cursor.value, state: state.value === "" ? undefined : state.value });
+  // Loads (filter or page changes) and refreshes overlap: each request takes
+  // a sequence number and the query it was sent for. An answer is applied
+  // only while it still belongs to the query on screen and nothing newer has
+  // been applied, so a late answer never overwrites a newer page.
+  let issued = 0;
+  let applied = 0;
+  const queryKey = () => state.value + "|" + cursor.value;
+
+  /** Reads the current page; null when a newer request or another query overtook this one. */
+  async function fetchPage(): Promise<JobPage | null> {
+    const sequence = ++issued;
+    const key = queryKey();
+    let loaded: JobPage;
+    try {
+      loaded = await listJobs(client, { cursor: cursor.value, state: state.value === "" ? undefined : state.value });
+    } catch (error: unknown) {
+      if (sequence < applied || key !== queryKey()) {
+        return null;
+      }
+      throw error;
+    }
+    if (sequence < applied || key !== queryKey()) {
+      return null;
+    }
+    applied = sequence;
     page.value = loaded;
     refreshError.value = null;
     return loaded;
-  });
+  }
+
+  const request = useRequest(async () => (await fetchPage()) ?? page.value);
 
   const jobs = computed<readonly Job[]>(() =>
     (page.value?.jobs ?? []).filter((job) => (kind.value === "" || job.kind === kind.value) && (library.value === "" || job.libraryId === library.value)),
@@ -55,12 +80,22 @@ export const useJobsStore = defineStore("jobs", () => {
   const hasActive = computed(() => (page.value?.jobs ?? []).some(isActive));
   const nextCursor = computed(() => page.value?.pagination.nextCursor ?? "");
 
+  let schedulesIssued = 0;
+  let schedulesApplied = 0;
+
   async function loadSchedules(): Promise<void> {
+    const sequence = ++schedulesIssued;
     try {
-      schedules.value = await listSchedules(client);
-      schedulesError.value = null;
+      const loaded = await listSchedules(client);
+      if (sequence > schedulesApplied) {
+        schedulesApplied = sequence;
+        schedules.value = loaded;
+        schedulesError.value = null;
+      }
     } catch (error: unknown) {
-      schedulesError.value = error instanceof ApiError ? error : networkError(error);
+      if (sequence > schedulesApplied) {
+        schedulesError.value = error instanceof ApiError ? error : networkError(error);
+      }
     }
   }
 
@@ -72,9 +107,7 @@ export const useJobsStore = defineStore("jobs", () => {
   /** Re-reads the current page in place; rejects when the jobs could not be read. */
   async function refresh(): Promise<void> {
     try {
-      const loaded = await listJobs(client, { cursor: cursor.value, state: state.value === "" ? undefined : state.value });
-      page.value = loaded;
-      refreshError.value = null;
+      await fetchPage();
     } catch (error: unknown) {
       refreshError.value = error instanceof ApiError ? error : networkError(error);
       throw refreshError.value;
@@ -170,6 +203,9 @@ export const useJobsStore = defineStore("jobs", () => {
     history.value = [];
     cursor.value = "";
     page.value = null;
+    // Answers still on their way belong to the previous user.
+    applied = ++issued;
+    schedulesApplied = ++schedulesIssued;
     schedules.value = [];
     schedulesError.value = null;
     refreshError.value = null;

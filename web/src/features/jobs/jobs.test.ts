@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import en from "@/i18n/en-US/jobs.json";
 import { button, toastKeys } from "@/test/adminViews";
 import { mountView, unmountAll } from "@/test/mountView";
+import { useJobsStore } from "@/stores/jobs";
 import { adminUser, apiError, createRouteFetch, data, expectNoPlaybackMarkup, type RouteFetch } from "@/test/routeFetch";
 import type { Job, JobSchedule } from "./api";
 import { etaMessage, etaParts, timingMessage } from "./labels";
@@ -413,6 +414,68 @@ describe("jobs page", () => {
     await button(wrapper, text.refresh.now).trigger("click");
     await flushPromises();
     expect(server.calls("GET", "/api/v1/jobs")).toHaveLength(before + 1);
+  });
+
+  describe("late answers", () => {
+    /** GET /jobs answers held until the test releases them, keyed by their state filter. */
+    function held() {
+      const pending: { state: string; release: () => void }[] = [];
+      const server = routes();
+      let hold = false;
+      server.on("GET", "/api/v1/jobs", ({ url }) => {
+        const state = url.searchParams.get("state") ?? "";
+        const list = [running, failed, done].filter((entry) => state === "" || entry.state === state);
+        const answer = () => data({ jobs: list, pagination: { limit: 50, nextCursor: "" } });
+        if (!hold) {
+          return answer();
+        }
+        // A held answer for the unfiltered list differs from the first load, so a stale one would show.
+        const late = () => (state === "" ? data({ jobs: [done], pagination: { limit: 50, nextCursor: "" } }) : answer());
+        return new Promise<Response>((resolve) => pending.push({ state, release: () => { resolve(late()); } }));
+      });
+      return { server, pending, holdNext: () => (hold = true) };
+    }
+
+    async function settle(): Promise<void> {
+      for (let i = 0; i < 3; i++) {
+        await flushPromises();
+      }
+    }
+
+    it("drops an old refresh that answers after the new filter's page", async () => {
+      const { server, pending, holdNext } = held();
+      const { wrapper, pinia } = await mountView("/admin/jobs", { fetch: server.fetch, user: adminUser, csrf: "c" });
+      holdNext();
+      const refreshing = useJobsStore(pinia).refresh().catch(() => undefined);
+      await settle();
+      await select(wrapper, text.filters.state).setValue("failed");
+      await settle();
+      pending.find((entry) => entry.state === "failed")!.release();
+      await settle();
+      expect(rows(wrapper)).toEqual([failed.id]);
+      pending.find((entry) => entry.state === "")!.release();
+      await refreshing;
+      await settle();
+      expect(rows(wrapper)).toEqual([failed.id]);
+    });
+
+    it("keeps the new filter's page when the old refresh answers first", async () => {
+      const { server, pending, holdNext } = held();
+      const { wrapper, pinia } = await mountView("/admin/jobs", { fetch: server.fetch, user: adminUser, csrf: "c" });
+      holdNext();
+      const refreshing = useJobsStore(pinia).refresh().catch(() => undefined);
+      await settle();
+      await select(wrapper, text.filters.state).setValue("failed");
+      await settle();
+      pending.find((entry) => entry.state === "")!.release();
+      await refreshing;
+      await settle();
+      // The old answer ([done] only) is not applied while the new page is still loading.
+      expect(useJobsStore(pinia).page).toMatchObject({ jobs: [running, failed, done] });
+      pending.find((entry) => entry.state === "failed")!.release();
+      await settle();
+      expect(rows(wrapper)).toEqual([failed.id]);
+    });
   });
 
   it("polls slowly when nothing is active", async () => {
