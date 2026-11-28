@@ -21,3 +21,7 @@ GitHub支援根層級concurrency與cancel-in-progress，且建議讓不同workfl
 [來源與執行證據](evidence/ci-concurrency.json)。
 
 2026-10-04 起 `jelee.yml` 新增 `bench-regression` job（同機比較基準提交與目前提交的熱路徑基準，見[質量門禁](quality-gates.md)）。它屬於同一份 workflow，沿用上述根層級 concurrency 群組：同一分支的新推送會一併取消舊推送尚在執行的基準比較，被取消的執行不計為通過。
+
+## 工具快取鍵版本（2026-11-28）
+
+`.tools` 的 Actions 快取鍵改為 `jelee-tools-v2-<OS>-<架構>-go1.27.1-<manifest 與 go.sum 雜湊>`。原因：PR #112 在 2026-11-28 重跑時命中一份同鍵的舊快取，`make bootstrap-runtime` 在 0.25 秒內被拒（尚未發出任何下載）；同一份 manifest 在本機與全新快取的 CI（PR #131）都完整引導通過，起初判斷是快取內容的問題而換鍵；換鍵後 CI 印出的原因碼是 `HTTPError`，真正原因是某個只有單一來源的釘選檔間歇性回 HTTP 錯誤。`scripts/runtime-tools.py` 因此改為：每次失敗印出檔名、主機、錯誤類別與 HTTP 狀態（不含路徑）；整輪來源都是暫時性失敗（408、425、429、5xx、連線重置與逾時）時，在 5、20 秒後整輪重試，雜湊與大小檢查照舊。換鍵仍保留，讓 `.tools` 快取從乾淨狀態重建。日後若再遇到「同一份程式碼，只有命中快取時失敗」，把 `v2` 遞增即可；其他工作流程（CodeQL、release，之後的 memory 與 dependency-audit）用同一個前綴。
