@@ -1,6 +1,6 @@
 # 存储布局
 
-本文以当前代码为准（主体于 schema 000069 时整理，2026-10-04；2026-10-30 已把迁移 070–112 新增的表补进下面的迁移表，当前 `SchemaVersion` 为 111；逐表细节见各功能文档与[领域模型](domain-model.md)），列出 Jelee 在本机会读写的全部资产：每一项写明由谁建立、由谁清理、能否删除后重建。G09.1 要求媒体、字幕、音轨、NFO、图片、封面、章节、探测缓存都位于本地卷；本文是这份目录结构的定义。
+本文以当前代码为准（主体于 schema 000069 时整理，2026-10-04；2026-10-30 已把迁移 070–112 新增的表补进下面的迁移表，2026-11-28 再补 113–114，当前 `SchemaVersion` 为 114；逐表细节见各功能文档与[领域模型](domain-model.md)），列出 Jelee 在本机会读写的全部资产：每一项写明由谁建立、由谁清理、能否删除后重建。G09.1 要求媒体、字幕、音轨、NFO、图片、封面、章节、探测缓存都位于本地卷；本文是这份目录结构的定义。
 
 总原则：
 
@@ -32,7 +32,7 @@
 | 诊断包 | `jelee-cli diag export --out` 指定的 `.zip`（0600，不覆盖已有文件） | 运维 | 运维 | 可删；内容已脱敏，分享前仍应检查，见[故障排查](troubleshooting.md#diag-export) |
 | 开发产物 | `.tools/`、`.cache/`、`.bin/`、`.testfixtures/`、`.testdata/` | 开发脚本 | 手动 | 可删可重建，都已被 Git 忽略 |
 
-## 数据库（schema 1–111）
+## 数据库（schema 1–114）
 
 每个二进制只接受一个确切的 clean schema（`SchemaVersion`，见 [ADR 0006](adr/0006-migration-version-policy.md)）；版本较低、较高或 `dirty` 都会拒绝启动，要先执行 `jelee-migrate up`。所有迁移都没有 DROP TABLE。依功能分组：
 
@@ -103,6 +103,8 @@
 | 110 | 容器布局：`media_source_layouts`（目录同步按扫描戳读取 MP4 `moov`／Matroska Cues 位置，文件戳或判定器版本变了就重读，随来源删除而清除；不导出：可重建的衍生状态；降级直接删表）；只读文件头，不改动媒体文件；见[原资源直投](direct-delivery.md#容器布局提示与-faststart-建议g106g1010) |
 | 111 | 收藏（G24.2）：`user_favorites`（每个用户对逻辑条目的收藏，`(item_id, library_id)` 复合外键；随用户或条目删除，软删除用户时一并删除；随元数据备份导出为 `user_favorite`，分享访客的不导出；降级时有收藏即拒绝）；`legacy_import_map` 的种类检查加入 `favorite`（降级时删除这些帐本列）；见[播放会话与进度](playback-progress.md#收藏g242) |
 | 112 | Webhook 会话到期事件（G12.1）：单列表 `session_expiry_watermark`（到期扫描的水位 `through_at`／`through_id`，升级时从当下起算，不为升级前已到期的会话补发；行锁避免多实例重复）与索引 `sessions_expiry_idx(expires_at,id)`；不导出：可重建的派生状态；降级删表与索引；见[Webhook](webhooks.md) |
+| 113 | 无新表：`user_preferences.display`（jsonb，≤1024 字节，网页的配色预设、整体密度、海报比例与尺寸、列表密度、默认视图，成员可个别为 null；未保存时为 NULL；随元数据备份与个人资料导出；降级删栏）；见[前端架构](frontend-adr.md#主題密度與-tokeng331g332g336) |
+| 114 | 无新表：`site_appearance.default_display`（jsonb，≤1024 字节，未自选用户的全站默认显示，成员与 113 相同的允许清单；随全站外观与元数据备份导出；降级删栏）；见[前端架构](frontend-adr.md#主題密度與-tokeng331g332g336) |
 
 数据量上限、回收与降级的细节分别写在 [探测缓存](probe-cache.md)、[NFO 缓存](nfo-cache.md)、[任务](jobs-worker.md)、[ignore 存储](ignore-family-storage.md)、[NFO commit 恢复租约](nfo-commit-recovery-lease.md)。回滚说明在各迁移对应的文档里；降级会丢失该迁移之后的状态，但不会改动媒体目录。
 
@@ -113,14 +115,14 @@
 
 ### NFO 旁车文件
 
-NFO 写回在开启 `JELEE_ENABLE_NFO_WRITE`（`enableNFOWrite`）时由任务 runner 领取 `nfo_write` 任务执行（`internal/platform/runtime/runtime.go`）；未开启时只读。已知限制：写回保留记录只增不减，累积到上限后新写回会被拒，清理协议是擁有者任務一（`docs/owner-dev-tasks.md`）。写回时会在 NFO 所在目录出现下列文件，列出来方便运维辨认：
+NFO 写回在开启 `JELEE_ENABLE_NFO_WRITE`（`enableNFOWrite`）时由任务 runner 领取 `nfo_write` 任务执行（`internal/platform/runtime/runtime.go`）；未开启时只读。收尾后的 token 由清理程序（schema86，[NFO 写回清理](nfo-commit-cleanup.md)）删除自己保留的物件并释放 attempt 容量（全局 256 笔／1 GiB）。写回时会在 NFO 所在目录出现下列文件，列出来方便运维辨认：
 
 | 名称 | 用途 | 清理 | 手动删除 |
 | --- | --- | --- | --- |
 | `.jelee-nfo-<sha256(文件名)>.lock` | 每个 NFO 的 0 字节锁文件（`flock`／`LockFileEx`） | 不删除：为了 inode 一致，刻意保留 | 没有写入在进行时可以删 |
 | `.jelee-nfo-stage-<32hex>` | 简单 replace 路径的暂存、回滚和备份副本 | 成功时 rename 或删除。回滚失败时会刻意保留，因为那时它是原文件的最后一份副本 | 先确认原 NFO 完好，再删 |
-| `.jelee-nfo-commit-<32hex>[-attempt-<1..3>]-{original-pin,output,output-pin,rollback,rollback-pin}` | commit 计划的 hardlink 与见证，名称会先写进 `nfo_write_commit_file_plans`／attempts | 尚无清理协议，过期回收只处理数据库状态 | journal 还引用这个 token 时**不可删** |
-| `…-backup-evicted` | settle 时被轮换出去的最旧备份 | 同上 | 同上 |
+| `.jelee-nfo-commit-<32hex>[-attempt-<1..3>]-{original-pin,output,output-pin,rollback,rollback-pin}` | commit 计划的 hardlink 与见证，名称会先写进 `nfo_write_commit_file_plans`／attempts | 收尾后由 `CleanNFOWriteCommitFiles` 持 NFO 文件锁删除身份与持久记录相同的名称，其他对象保留并计数（[NFO 写回清理](nfo-commit-cleanup.md)） | journal 还引用这个 token 或尚未清理时**不可删** |
+| `…-backup-evicted` | settle 时被轮换出去的最旧备份 | 清理程序只删除身份等于先前已结算计划原目标的这类文件 | 同上 |
 | `<文件名>.jelee.bak`、`.jelee.bak.1`…`.15` | 用户备份，数量由请求的 `Backups`（0–16）决定 | 简单路径会删除超出数量的旧备份；settle 只做 rename | 可删，程序不会再读回 |
 
 ## 图片

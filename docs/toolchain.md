@@ -290,7 +290,7 @@ pwsh -NoProfile -File scripts/runtime-tools.ps1 -Command sources -Offline
 | 链接检查、shellcheck、actionlint | 尚未加入工具清单 |
 | 完整工具链 CI 与 G51.15 全新克隆验收 | 未完成 |
 
-`.github/workflows/jelee.yml` 运行 Windows/Linux 基础编译测试，并使用清单与 go.sum 哈希缓存工具链。独立 PostgreSQL job 使用清单中的固定镜像摘要，设置 `JELEE_REQUIRE_INTEGRATION=true`，运行数据库集成和 race 测试；固定 `ci-only` 密码仅用于该临时隔离服务。完整品牌门禁单独保留且会阻断残留命名，当前不能宣称 CI 全绿。CI已加入fixtures/fixtures-test，远端实际结果待回填；其他尚未固定的工具仍使完整G51.14验收未完成。
+`.github/workflows/jelee.yml` 运行 Windows/Linux 基础编译测试，并使用清单与 go.sum 哈希缓存工具链。独立 PostgreSQL job 使用清单中的固定镜像摘要，设置 `JELEE_REQUIRE_INTEGRATION=true`，运行数据库集成和分四片的 race 测试；固定 `ci-only` 密码仅用于该临时隔离服务。阻断的品牌检查是 foundation job 内的 `brand-scan-incremental`；完整 `brand-scan` 只作信息报告（`Branding report (informational)` job，保留的旧服务端内部命名照常列出、不阻断）。`fixtures`／`fixtures-test` 在 Linux 与 Windows foundation job 中执行。其他尚未固定的工具仍使完整 G51.14 验收未完成。
 
 ## 工具身份诊断（3B2）
 

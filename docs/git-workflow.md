@@ -7,11 +7,11 @@
 | 远程 | 地址 | 用途 |
 | --- | --- | --- |
 | `origin` | `https://github.com/Carinoasd/Jelee.git` | 本项目仓库，默认分支 `master`；工作分支与 PR 都在这里 |
-| `upstream` | `https://github.com/jellyfin/jellyfin.git` | 上游 Jellyfin，只读，用于追踪来源与对照 |
+| `upstream`（可选，克隆后默认不存在） | `https://github.com/jellyfin/jellyfin.git` | 上游 Jellyfin，只读，用于追踪来源与对照；需要时由开发者按下文自行添加 |
 
 仓库已从 `MoYuanCN/Jelee` 转移到 `Carinoasd/Jelee`；Go 模块路径 `github.com/MoYuanCN/Jelee` 暂不改动（改模块路径会改动全部导入，需单独决定）。
 
-全新克隆只有 `origin`。需要对照上游时由开发者自己添加 `upstream`（脚本与 make 目标不会修改远程配置）：
+全新克隆（包括 CI 与云端会话的浅克隆）只有 `origin`，没有 `upstream`，也不会自动取回标签。需要对照上游时由开发者自己添加 `upstream`（脚本与 make 目标不会修改远程配置）：
 
 ```sh
 git remote add upstream https://github.com/jellyfin/jellyfin.git
@@ -19,7 +19,7 @@ git remote set-url --push upstream DISABLED   # 防止误推到上游
 git fetch upstream --tags --no-recurse-submodules
 ```
 
-上游历史完整保留：基线 `52a680c578f1af888ebb74cefcb89b736f9c5738` 可达，标签 `upstream-csharp-final` 标记旧 C# 树移出前的最后一个完整提交，上游 `v10.x` 等标签也在库中（它们不是 Jelee 版本，见下文“发布标签流程”）。
+上游历史完整保留在 `origin`：基线 `52a680c578f1af888ebb74cefcb89b736f9c5738` 可达，标签 `upstream-csharp-final` 标记旧 C# 树移出前的最后一个完整提交，上游 `v10.x` 等标签也在 `origin` 上（它们不是 Jelee 版本，见下文“发布标签流程”）。浅克隆需要先 `git fetch --unshallow --tags origin` 才能看到这些历史与标签。
 
 ### 与上游同步
 
