@@ -37,6 +37,8 @@ const poller = createPoller({
 onMounted(async () => {
   void libraries.ensureAll();
   await store.load();
+  // A page left while the first load was pending was disposed already;
+  // start() then does nothing.
   poller.start(store.hasActive ? "active" : "idle");
 });
 onBeforeUnmount(() => {
@@ -93,13 +95,12 @@ function failed(error: unknown): void {
   toasts.push(jobErrorKey(error instanceof ApiError ? error : networkError(error)), "danger");
 }
 
-async function refreshNow(): Promise<void> {
-  try {
-    await store.refresh();
-  } catch (error: unknown) {
-    failed(error);
-  }
-  // A manual refresh also starts a new automatic series.
+/**
+ * A manual refresh is the poller's next round, so it sends one request and
+ * starts a new automatic series; a failure shows in the alert above the
+ * table and backs off like any other round.
+ */
+function refreshNow(): void {
   poller.resume();
 }
 

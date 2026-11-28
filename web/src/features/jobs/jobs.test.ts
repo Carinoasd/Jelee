@@ -197,6 +197,17 @@ describe("bounded poller", () => {
     poller.dispose();
   });
 
+  it("ignores start and resume after dispose", async () => {
+    const { poller, tick, visibility } = setup(["active"]);
+    poller.dispose();
+    poller.start("active");
+    poller.resume();
+    expect(poller.status.value).toBe("off");
+    expect(visibility.listeners.size).toBe(0);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(tick).not.toHaveBeenCalled();
+  });
+
   it("does nothing after dispose, even when a refresh was in flight", async () => {
     vi.useFakeTimers();
     let release: (value: PollOutcome) => void = () => undefined;
@@ -376,6 +387,32 @@ describe("jobs page", () => {
     unmountAll();
     await vi.advanceTimersByTimeAsync(120_000);
     expect(server.calls("GET", "/api/v1/jobs")).toHaveLength(before + 2);
+  });
+
+  it("stays quiet when the page is left before the first load answers", async () => {
+    vi.useFakeTimers();
+    let release: () => void = () => undefined;
+    const server = routes();
+    server.on("GET", "/api/v1/jobs", () => new Promise<Response>((resolve) => (release = () => { resolve(data({ jobs: [running], pagination: { limit: 50, nextCursor: "" } })); })));
+    const listen = vi.spyOn(document, "addEventListener");
+    const mounting = mountView("/admin/jobs", { fetch: server.fetch, user: adminUser, csrf: "c" });
+    await vi.advanceTimersByTimeAsync(0);
+    await mounting;
+    unmountAll();
+    release();
+    await flushPromises();
+    await vi.advanceTimersByTimeAsync(600_000);
+    expect(server.calls("GET", "/api/v1/jobs")).toHaveLength(1);
+    expect(listen.mock.calls.filter(([type]) => type === "visibilitychange")).toHaveLength(0);
+  });
+
+  it("sends one request for a manual refresh", async () => {
+    const server = routes();
+    const { wrapper } = await mountView("/admin/jobs", { fetch: server.fetch, user: adminUser, csrf: "c" });
+    const before = server.calls("GET", "/api/v1/jobs").length;
+    await button(wrapper, text.refresh.now).trigger("click");
+    await flushPromises();
+    expect(server.calls("GET", "/api/v1/jobs")).toHaveLength(before + 1);
   });
 
   it("polls slowly when nothing is active", async () => {

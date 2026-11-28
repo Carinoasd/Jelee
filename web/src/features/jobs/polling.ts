@@ -9,9 +9,10 @@ import { readonly, shallowRef, type Ref } from "vue";
  *   when it becomes visible again;
  * - stops after maxRounds automatic refreshes in a row ("limit"), so an
  *   unattended tab goes quiet; resume() starts a new series;
- * - backs off after a failed refresh (doubling from activeMs up to
- *   maxBackoffMs) and gives up after maxFailures failures in a row
- *   ("failed").
+ * - backs off after a failed refresh (activeMs doubled per failure, at
+ *   most maxBackoffMs) and gives up after maxFailures failures in a row
+ *   ("failed"): with the defaults 10 s, then 20 s, and the third failure
+ *   stops.
  * At most one refresh is in flight; the timer is armed only after it ends.
  */
 export type PollerStatus = "running" | "paused" | "limit" | "failed" | "off";
@@ -44,7 +45,7 @@ export interface Poller {
   start(outcome: PollOutcome): void;
   /** Starts a new series after "limit" or "failed" (or "off"), refreshing at once. */
   resume(): void;
-  /** Stops for good and removes the visibility listener. */
+  /** Stops for good and removes the visibility listener; later start() and resume() do nothing. */
   dispose(): void;
 }
 
@@ -65,6 +66,9 @@ export function createPoller(options: PollerOptions): Poller {
   let failures = 0;
   let inFlight = false;
   let listening = false;
+  // Once disposed the poller stays off: a start() that comes late (after an
+  // awaited first load, when the page has already gone) does nothing.
+  let disposed = false;
 
   const currentStatus = (): PollerStatus => status.value;
   const hidden = () => visibility?.visibilityState === "hidden";
@@ -121,6 +125,9 @@ export function createPoller(options: PollerOptions): Poller {
   }
 
   function onVisibility(): void {
+    if (disposed) {
+      return;
+    }
     if (hidden()) {
       clear();
       if (status.value === "running") {
@@ -145,6 +152,9 @@ export function createPoller(options: PollerOptions): Poller {
     status: readonly(status),
     interval: readonly(interval),
     start(outcome) {
+      if (disposed) {
+        return;
+      }
       listen();
       rounds = 0;
       failures = 0;
@@ -154,6 +164,9 @@ export function createPoller(options: PollerOptions): Poller {
       }
     },
     resume() {
+      if (disposed) {
+        return;
+      }
       listen();
       clear();
       rounds = 0;
@@ -162,6 +175,7 @@ export function createPoller(options: PollerOptions): Poller {
       void round();
     },
     dispose() {
+      disposed = true;
       clear();
       status.value = "off";
       if (listening && visibility !== undefined) {
