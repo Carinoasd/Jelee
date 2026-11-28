@@ -376,6 +376,44 @@ func TestServiceQueuesRecognizesAndServesAnSRT(t *testing.T) {
 	}
 }
 
+// A lookup that misses the cache just before the job publishes, and queues
+// only after the job has left pending, must not queue the finished revision
+// again: that ran a second, empty job and counted the source as completed
+// twice. The test replays that interleaving of Locate deterministically:
+// its cache miss, then the whole job, then its enqueue.
+func TestServiceDoesNotRequeueARevisionPublishedAfterAMiss(t *testing.T) {
+	e := newEnv(t, Config{})
+	input, err := probe.Open(context.Background(), e.source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := e.service.revision(testSource, input.Metadata())
+	_ = input.Close()
+	if _, err := e.service.cached(testSource, stamp); err == nil {
+		t.Fatal("cached before any job")
+	}
+	late := job{key: testSource + "/" + stamp, sourceID: testSource, dir: testSource, stamp: stamp, source: e.source}
+	e.service.enqueue(late)
+	if _, err := e.locate(t, 3); err != nil {
+		t.Fatal(err)
+	}
+	e.settled(t, 1)
+	// Stop dispatching so a wrongly queued job stays visible in the queue.
+	e.stopLane()
+	e.service.enqueue(late)
+	if stats := e.service.Stats(); stats.Queued != 0 || stats.Completed != 1 || stats.Dropped != 0 || len(e.service.queue) != 0 {
+		t.Fatalf("finished revision queued again: queue %d stats %+v", len(e.service.queue), stats)
+	}
+	if e.extractor.calls.Load() != 1 || e.recognizer.calls.Load() != 2 {
+		t.Fatalf("extract %d recognize %d", e.extractor.calls.Load(), e.recognizer.calls.Load())
+	}
+	// A revision without a result is still queued once.
+	e.service.enqueue(job{key: otherID + "/" + stamp, sourceID: otherID, dir: otherID, stamp: stamp, source: e.source})
+	if stats := e.service.Stats(); stats.Queued != 1 || len(e.service.queue) != 1 {
+		t.Fatalf("new revision not queued: stats %+v", stats)
+	}
+}
+
 func TestServiceRecognizesVobSubWithTrackLanguages(t *testing.T) {
 	e := newEnv(t, Config{Languages: []string{"chi_tra", "eng", "jpn"}})
 	index, sub := sampleVobSub(t)
