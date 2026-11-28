@@ -299,3 +299,46 @@ func TestDevModeDebugTogglesUnreachableInProduction(t *testing.T) {
 		}
 	}
 }
+
+// TestDevModeSimulatedClientsUnreachableInProduction is G45.8 for
+// debug_simulated_clients through the whole server: with a shared session
+// that has the toggle on, the simulation headers change the client control
+// verdict only on a capable instance; production and incomplete
+// configurations evaluate the real client (here exempt as loopback).
+func TestDevModeSimulatedClientsUnreachableInProduction(t *testing.T) {
+	capable := newDevFixture(t, devConfig(true, true, "development"))
+	capable.enable(t)
+	owner := devAllController(t, capable)
+	if err := owner.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.SetToggle(context.Background(), devmode.Actor{}, devmode.DebugSimulatedClients, true, devmode.Confirmation{}, "test"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		cfg     config.Config
+		blocked bool
+	}{
+		{"capable", devConfig(true, true, "development"), true},
+		{"default", devConfig(false, false, ""), false},
+		{"production", devConfig(true, true, "production"), false},
+		{"flag only", devConfig(true, false, ""), false},
+		{"config only", devConfig(false, true, ""), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &gateStore{}
+			store.set(1, "allow", gateRule("22222222-2222-4222-8222-222222222222", "deny", "Bad/1"))
+			gate := newGate(t, store, nil, ClientControlOptions{})
+			ctrl := devAllController(t, capable)
+			if err := ctrl.Refresh(context.Background()); err != nil || !ctrl.Effective(devmode.DebugSimulatedClients) {
+				t.Fatal("shared session not loaded", err)
+			}
+			h := contractRouterWith(t, tc.cfg, &simulateBackend{store: store}, slog.New(slog.DiscardHandler), WithClientControl(gate), WithDevMode(ctrl))
+			w := devRequest(h, "GET", "/api/v1/users/me", "", "n", "127.0.0.1:40000", devClientUserAgent, "Bad/1", devClientIP, "203.0.113.9")
+			if blocked := strings.Contains(w.Body.String(), `"client_blocked"`); blocked != tc.blocked {
+				t.Fatalf("blocked=%v want %v: %d %s", blocked, tc.blocked, w.Code, w.Body)
+			}
+		})
+	}
+}

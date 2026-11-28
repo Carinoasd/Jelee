@@ -73,17 +73,7 @@ func newDevController(c config.Config, store *postgres.Store, l *slog.Logger, li
 	if err != nil {
 		return nil, err
 	}
-	if lifetime.queryLog != nil {
-		lifetime.queryLog.SetEnabled(func() bool { return controller.Effective(devmode.DebugSQLLogging) })
-	}
-	if lifetime.devLogs != nil {
-		lifetime.devLogs.SetDeveloperLogging(func() bool { return controller.Effective(devmode.DebugSQLLogging) },
-			func() bool { return controller.Effective(devmode.DebugBodyLogging) })
-		lifetime.devLogs.SetDeveloperClientIP(func() bool { return controller.Effective(devmode.RelaxPublicIPHiding) })
-	}
-	if lifetime.tmdb != nil {
-		lifetime.tmdb.UseDevMock(func() bool { return controller.Effective(devmode.DebugMockExternal) })
-	}
+	wireDevToggles(controller, lifetime)
 	lifetime.dev = controller
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -104,5 +94,23 @@ func (l *lifetime) devChanged(st devmode.Status) {
 	verbose := st.Active && slices.Contains(st.Toggles, devmode.DebugVerboseLogging)
 	if l.levels.SetDeveloperVerbose(verbose) {
 		l.logger.Warn("developer mode changed the global log level", "component", "devmode", "logLevel", logging.LevelName(l.levels.Level(logging.GlobalComponent)))
+	}
+}
+
+// wireDevToggles connects the process-wide subsystems to the controller. Every
+// switch is the controller's Effective, which is false on an instance that
+// does not meet its own thresholds (production), whatever shared storage
+// holds (G45.8).
+func wireDevToggles(controller *devmode.Controller, lifetime *lifetime) {
+	if lifetime.queryLog != nil {
+		lifetime.queryLog.SetEnabled(func() bool { return controller.Effective(devmode.DebugSQLLogging) })
+	}
+	if lifetime.devLogs != nil {
+		lifetime.devLogs.SetDeveloperLogging(func() bool { return controller.Effective(devmode.DebugSQLLogging) },
+			func() bool { return controller.Effective(devmode.DebugBodyLogging) })
+		lifetime.devLogs.SetDeveloperClientIP(func() bool { return controller.Effective(devmode.RelaxPublicIPHiding) })
+	}
+	if lifetime.tmdb != nil {
+		lifetime.tmdb.UseDevMock(func() bool { return controller.Effective(devmode.DebugMockExternal) })
 	}
 }
