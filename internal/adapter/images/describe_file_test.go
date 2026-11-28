@@ -59,7 +59,9 @@ func TestDescribeItemImageFileReadsInPlace(t *testing.T) {
 	imageScratchEmpty(t, scratch)
 
 	// Another file version than the scan recorded is a conflict, not a
-	// failure: the next scan updates the row.
+	// failure: the next scan updates the row. It is told from the file's
+	// metadata alone: no slot is taken and nothing is staged or decoded.
+	admitted, decodes := p.Stats().Admitted, p.Stats().Decodes
 	stale := row
 	size := *row.SourceSize + 1
 	stale.SourceSize = &size
@@ -71,6 +73,9 @@ func TestDescribeItemImageFileReadsInPlace(t *testing.T) {
 	stale.SourceModifiedUnixNano = &modified
 	if _, err := p.DescribeItemImageFile(context.Background(), stale); !errors.Is(err, domain.ErrConflict) {
 		t.Fatal("stale time", err)
+	}
+	if p.Stats().Admitted != admitted || p.Stats().Decodes != decodes {
+		t.Fatal("a stale row was read before it was found stale")
 	}
 	// A row without the scanned file version, or with an unsafe path, never
 	// reaches the filesystem.
@@ -111,12 +116,17 @@ func TestItemImageFileDescriberFailureReasons(t *testing.T) {
 	outside := filepath.Join(filepath.Dir(source.RootPath), "outside.jpg")
 	assetTestJPEG(t, outside, 16, 16, 1)
 	assetTestJPEG(t, filepath.Join(movie, "real.jpg"), 16, 16, 2)
+	if err := os.WriteFile(filepath.Join(movie, "empty.jpg"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	cases := []struct {
 		path, reason string
 		permanent    bool
 	}{
 		{"movie/missing.jpg", domain.ImageFetchNotFound, true},
 		{"movie/text.jpg", domain.ImageFetchUnsupported, true},
+		// An empty file is not an image, not an oversized one.
+		{"movie/empty.jpg", domain.ImageFetchUnsupported, true},
 	}
 	// Creating a link needs a privilege on Windows; where it cannot be made
 	// there is nothing to follow.

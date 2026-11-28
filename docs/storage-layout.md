@@ -105,7 +105,7 @@
 | 112 | Webhook 会话到期事件（G12.1）：单列表 `session_expiry_watermark`（到期扫描的水位 `through_at`／`through_id`，升级时从当下起算，不为升级前已到期的会话补发；行锁避免多实例重复）与索引 `sessions_expiry_idx(expires_at,id)`；不导出：可重建的派生状态；降级删表与索引；见[Webhook](webhooks.md) |
 | 113 | 无新表：`user_preferences.display`（jsonb，≤1024 字节，网页的配色预设、整体密度、海报比例与尺寸、列表密度、默认视图，成员可个别为 null；未保存时为 NULL；随元数据备份与个人资料导出；降级删栏）；见[前端架构](frontend-adr.md#主題密度與-tokeng331g332g336) |
 | 114 | 无新表：`site_appearance.default_display`（jsonb，≤1024 字节，未自选用户的全站默认显示，成员与 113 相同的允许清单；随全站外观与元数据备份导出；降级删栏）；见[前端架构](frontend-adr.md#主題密度與-tokeng331g332g336) |
-| 116（暂定编号） | 无新表：`item_image_fetch_failures` 增加 `source_size`、`source_mtime_unix_nano`，`remote_url` 改为可空，约束恰有一种钉住（网址或文件版本），记录 `image_refresh` 读取本地／NFO 图片文件的失败（重试延迟，不导出，降级丢弃）；部分索引 `item_images_file_content_idx`（等待内容的文件行）；`item_images.item_images_index_type` 允许 Profile 的序号大于 0（演员头像按演员位置）。不读写新的本地文件、不新增暂存；降级删除扫描写入的序号大于 0 的 Profile 行，有手动或锁定者拒绝；见[图片刷新任务](image-refresh-jobs.md#本地與-nfo-圖片的內容補填g407)、[图片扫描入库](image-ingest.md#演員頭像g401) |
+| 116（暂定编号） | 无新表：`item_image_fetch_failures` 增加 `source_size`、`source_mtime_unix_nano`，`remote_url` 改为可空，约束恰有一种钉住（网址或文件版本），记录 `image_refresh` 读取本地／NFO 图片文件的失败（重试延迟，不导出，降级丢弃）；部分索引 `item_images_file_content_idx`（等待内容的文件行）；`item_images.item_images_index_type` 允许 Profile 的序号大于 0（演员头像按演员位置）。不读写新的本地文件、不新增暂存；降级删除扫描写入（未锁定、非手动）的全部 Profile 行（含序号 0），序号大于 0 的手动或锁定头像存在时拒绝；见[图片刷新任务](image-refresh-jobs.md#本地與-nfo-圖片的內容補填g407)、[图片扫描入库](image-ingest.md#演員頭像g401) |
 
 数据量上限、回收与降级的细节分别写在 [探测缓存](probe-cache.md)、[NFO 缓存](nfo-cache.md)、[任务](jobs-worker.md)、[ignore 存储](ignore-family-storage.md)、[NFO commit 恢复租约](nfo-commit-recovery-lease.md)。回滚说明在各迁移对应的文档里；降级会丢失该迁移之后的状态，但不会改动媒体目录。
 

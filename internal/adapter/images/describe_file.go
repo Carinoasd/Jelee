@@ -28,7 +28,10 @@ var _ app.ItemImageFileReader = (*ItemImageFileDescriber)(nil)
 //
 // The file must still have the size and modification time the scan
 // recorded in the row; otherwise the result is domain.ErrConflict, because
-// the content would describe another version than the row. It runs under
+// the content would describe another version than the row. That is decided
+// from the file's metadata before any byte is read or a slot is taken, so a
+// row the scan has not caught up with costs one lookup per run; an empty
+// file is domain.ErrImageUnsupported the same way. It runs under
 // the processor's admission (a full processor is domain.ErrImageBusy at
 // once), deadline and shared work budget.
 func (p *Processor) DescribeItemImageFile(ctx context.Context, value domain.ItemImage) (content domain.ItemImageContent, err error) {
@@ -40,6 +43,14 @@ func (p *Processor) DescribeItemImageFile(ctx context.Context, value domain.Item
 	}
 	if !validItemImageFile(value) || value.SourceSize == nil || value.SourceModifiedUnixNano == nil {
 		return content, domain.ErrInvalid
+	}
+	if info, ok := itemImageFileInfo(value.RootPath, value.RelativePath); ok {
+		if info.Size() != *value.SourceSize || info.ModTime().UnixNano() != *value.SourceModifiedUnixNano {
+			return content, domain.ErrConflict
+		}
+		if info.Size() == 0 {
+			return content, domain.ErrImageUnsupported
+		}
 	}
 	if err = p.admit(); err != nil {
 		return content, err
@@ -162,13 +173,35 @@ func fileFailure(err error, file domain.ItemImage) *domain.ImageFetchFailure {
 // does not lead, component by component and without symbolic links, to a
 // regular file. It only classifies a failed read; it never opens the file.
 func itemImageFileGone(rootPath, relative string) bool {
+	_, state := lookupItemImageFile(rootPath, relative)
+	return state == itemImageFileMissing
+}
+
+// itemImageFileInfo returns the metadata of the regular file the relative
+// path leads to, component by component and without symbolic links, like
+// the confined open; ok is false when there is none or it cannot be told.
+func itemImageFileInfo(rootPath, relative string) (os.FileInfo, bool) {
+	info, state := lookupItemImageFile(rootPath, relative)
+	return info, state == itemImageFileFound
+}
+
+const (
+	itemImageFileUnknown = iota
+	itemImageFileFound
+	itemImageFileMissing
+)
+
+// lookupItemImageFile walks relative below rootPath with Lstat only. A root
+// that cannot be opened is unknown, so an unmounted disk never reads as a
+// missing file.
+func lookupItemImageFile(rootPath, relative string) (os.FileInfo, int) {
 	info, err := os.Lstat(filepath.Clean(rootPath))
 	if err != nil || info.Mode().Type() != os.ModeDir {
-		return false
+		return nil, itemImageFileUnknown
 	}
 	root, err := os.OpenRoot(filepath.Clean(rootPath) + string(os.PathSeparator) + ".")
 	if err != nil {
-		return false
+		return nil, itemImageFileUnknown
 	}
 	defer func() { _ = root.Close() }()
 	components := strings.Split(relative, "/")
@@ -178,20 +211,20 @@ func itemImageFileGone(rootPath, relative string) bool {
 			prefix += "/"
 		}
 		prefix += component
-		info, err := root.Lstat(filepath.FromSlash(prefix))
+		info, err = root.Lstat(filepath.FromSlash(prefix))
 		if errors.Is(err, fs.ErrNotExist) {
-			return true
+			return nil, itemImageFileMissing
 		}
 		if err != nil {
-			return false
+			return nil, itemImageFileUnknown
 		}
 		want := os.ModeDir
 		if index == len(components)-1 {
 			want = 0
 		}
 		if info.Mode().Type() != want {
-			return true
+			return nil, itemImageFileMissing
 		}
 	}
-	return false
+	return info, itemImageFileFound
 }

@@ -70,7 +70,7 @@ Content-Type: application/json
 
 **讀取。** 每列透過 `images.ItemImageFileDescriber` 呼叫處理器的 `DescribeItemImageFile`：
 - 以與 `/images` 取圖相同的受限開檔（`os.OpenRoot`，每一層以 `Lstat` 檢查，不跟隨任何符號連結，不能離開 root）把檔案複製到私有暫存，大小上限同上傳（`JELEE_IMAGE_MAX_SOURCE_BYTES`，且不超過單圖處理預算）。
-- 檔案大小或 mtime 不是該列記錄的版本時不寫內容，計為 skipped（下一次掃描會更新該列並清掉舊內容，之後的刷新再讀）。
+- 開檔前先以同樣逐層 `Lstat` 的方式取檔案屬性：大小或 mtime 不是該列記錄的版本時不讀檔、不占處理槽，直接計為 skipped（下一次掃描會更新該列並清掉舊內容，之後的刷新再讀），所以掃描尚未跟上的列每次執行只多一次屬性查詢；空檔直接記為 `unsupported`。暫存後再比對一次版本，防止查詢與開檔之間檔案被換掉。
 - 用與上傳相同的檢查：魔數識別、頭部尺寸預檢、記憶體估算、完整解碼一次；平均色與主色調用同一個取樣函式（`imageColors`），所以同一張圖不論來自上傳、抓取或本地檔，顏色都相同。解碼後再次重開檔案比對雜湊，檔案在讀取途中被改寫就不採用。
 - 內容 SHA-256 是檔案位元組的雜湊（與 `/images` 回應的原圖 tag 相同）；**不複製到持久存放區**，不需要 `JELEE_IMAGE_STORE_ROOT`；暫存檔用完即刪。使用者的檔案從不寫入、移動或刪除。
 - 在處理器的准入與共享工作預算內執行；處理槽被觀看請求占滿時每 250ms 重試，單檔最多等 2 分鐘，之後記為 `busy`。
@@ -82,7 +82,7 @@ Content-Type: application/json
 | 情形 | 原因 | 種類 |
 | --- | --- | --- |
 | 檔案不存在、不是一般檔案、路徑中有符號連結 | `not_found` | 永久性 |
-| 不是可解碼的圖片（含 AVIF） | `unsupported` | 永久性 |
+| 不是可解碼的圖片（含 AVIF）、空檔 | `unsupported` | 永久性 |
 | 超過大小上限或單圖記憶體預算 | `too_large` | 永久性 |
 | 處理槽一直被占滿 | `busy` | 暫時性 |
 | 單檔逾時 | `timeout` | 暫時性 |
@@ -122,7 +122,7 @@ Content-Type: application/json
 - `item_image_fetch_failures.remote_url` 改為可空，新增 `source_size`、`source_mtime_unix_nano`；CHECK `item_image_fetch_failures_pin` 要求網址與檔案版本恰有一種。
 - 部分索引 `item_images_file_content_idx (library_id,id) WHERE root_id IS NOT NULL AND source_kind IN ('local','nfo') AND content_sha256 IS NULL`。
 - 同一遷移也讓 Profile 成為圖庫類型（演員頭像，見[圖片掃描入庫](image-ingest.md#演員頭像g401)）。
-- 降級：丟棄本地檔的失敗紀錄（只是重試延遲），保留已讀到的內容；刪除掃描寫入、序號大於 0 的 Profile 列，有手動或鎖定者拒絕降級。
+- 降級：丟棄本地檔的失敗紀錄（只是重試延遲），保留已讀到的內容；刪除掃描寫入（未鎖定、非手動的 local／nfo／remote）的所有 Profile 列，序號 0 也刪（舊版會把殘留的 Profile/0 當成條目本身的圖，遠端列還會被抓取）；序號大於 0 的手動或鎖定頭像存在時拒絕降級，手動或鎖定的 Profile/0 在本遷移之前就合法，保留。
 
 ## 驗證
 
@@ -134,8 +134,9 @@ Content-Type: application/json
 - `TestImageRefreshJobAdmission`：重播、同 key 改優先級 409、庫忙碌、庫不存在、初始狀態、稽核、取消排隊中的任務。
 - 遷移：`TestImageRefreshMigrationRoundTrip`（降級移除兩張表、拒絕新種類，升級後可送件）、`TestImageRefreshMigrationRefusesRetainedJobs`。
 - 單元：`internal/app/image_refresh_worker_test.go`（失敗隔離、延遲計算、每抓一列一個檢查點、取消後續跑不重抓、非單列錯誤停止、未設定抓取時失敗）、`internal/adapter/images/refresh_test.go`（驗證後存放、TMDB 與 NFO 規則、各失敗原因與永久／暫時分類、錯誤不含網址、處理槽滿時等待、未設存放區與僅本地模式）、`internal/domain/image_refresh_jobs_test.go`。
-- 本地補填（G40.7，真 PG，處理器為正式實作、讀真實檔案）：`TestImageRefreshJobReadsLibraryFiles`——僅本地模式（沒有抓取器）下讀 local、NFO 與 Profile 列，內容 SHA-256 等於檔案雜湊、寬高格式位元組數正確、平均色與主色調與上傳路徑對同一位元組的取樣相同、來源欄不變、存放區沒有複本；不是圖片的檔記 `unsupported`（永久、1 天、釘住檔案版本），不存在的檔記 `not_found`，掃描版本不符的檔計為 skipped 且不記失敗；鎖定、手動與遠端列整列不變、沒有發出任何請求、所有圖片檔雜湊不變；第二次執行不讀任何檔（2 deferred、1 skipped）；掃描看到新版本後兩列立即被讀、失敗紀錄刪除；有抓取器時同一任務也抓遠端列。`TestImageRefreshFileResultLosesToConcurrentChange`：讀取期間鎖定、改成手動或檔案版本改變，三列都不寫入、計為 skipped；空範圍被拒、遠端範圍不回傳檔案列。`TestItemImageFilesAndProfilesMigrationRoundTrip`：釘住約束、降級與升級往返、有手動頭像時拒絕降級。
+- 本地補填（G40.7，真 PG，處理器為正式實作、讀真實檔案）：`TestImageRefreshJobReadsLibraryFiles`——僅本地模式（沒有抓取器）下讀 local、NFO 與 Profile 列，內容 SHA-256 等於檔案雜湊、寬高格式位元組數正確、平均色與主色調與上傳路徑對同一位元組的取樣相同、來源欄不變、存放區沒有複本；不是圖片的檔記 `unsupported`（永久、1 天、釘住檔案版本），不存在的檔記 `not_found`，掃描版本不符的檔計為 skipped 且不記失敗；鎖定且手動、只鎖定不手動（`SetItemImageLock` 對掃描列的效果）、只手動與遠端列整列不變、沒有發出任何請求、所有圖片檔雜湊不變；第二次執行不讀任何檔（2 deferred、版本不符的列只憑屬性判定、計 1 skipped，`TestDescribeItemImageFileReadsInPlace` 驗證這種判定不占處理槽、不解碼）；掃描看到新版本後兩列立即被讀、失敗紀錄刪除；有抓取器時同一任務也抓遠端列。`TestImageRefreshFileResultLosesToConcurrentChange`：讀取期間鎖定並改成手動、只鎖定（非手動）、只改成手動或檔案版本改變，四列都不寫入、計為 skipped；空範圍被拒、遠端範圍不回傳檔案列。`TestItemImageFilesAndProfilesMigrationRoundTrip`：釘住約束、降級與升級往返（序號 0 與非零的掃描頭像都刪除，手動 NFO 與上傳的 Profile/0 保留）、有序號非零的手動頭像時拒絕降級。
 - 單元：`TestImageRefreshWorkerReadsLibraryFiles`（檔案列交給讀取器、遠端列交給抓取器、`Changed` 計為 skipped、單檔失敗不中斷、非單檔錯誤停止、只依能力要求候選）、`TestDescribeItemImageFileReadsInPlace`、`TestItemImageFileDescriberFailureReasons`、`TestItemImageFileDescriberWaitsForASlot`、`TestValidImageRefreshFileCandidate`。
+- 反向驗證（本地補填）：檔案候選條件只拿掉 `NOT g.locked`，`TestImageRefreshJobReadsLibraryFiles` 與 `TestImageRefreshFileResultLosesToConcurrentChange` 都失敗；寫入條件拿掉檔案大小與 mtime，後者失敗；開檔前不比對屬性，`TestDescribeItemImageFileReadsInPlace`（占了處理槽）與空檔案例（記成 `too_large`）失敗；降級只刪序號大於 0 的列，遷移往返測試失敗。
 - 反向驗證：拿掉候選條件中的 `NOT g.locked AND NOT g.manual`，`TestImageRefreshJobFetchesOnlyUnlockedRemoteRows`（鎖定與手動列被抓、被改寫）與 `TestImageRefreshJobLockWinsDuringFetch` 失敗。
 
 ## 限制

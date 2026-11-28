@@ -120,6 +120,7 @@ func TestImageRefreshJobReadsLibraryFiles(t *testing.T) {
 	w.writeLibraryImage(t, "Movie E/poster.png", refreshPNG("changed"))
 	w.writeLibraryImage(t, "Movie F/poster.png", refreshPNG("locked"))
 	w.writeLibraryImage(t, "Movie G/poster.png", refreshPNG("manual"))
+	w.writeLibraryImage(t, "Movie I/poster.png", refreshPNG("scan-locked"))
 	_, posterRow := w.fileRow(t, domain.ImageSourceLocal, "Primary", 0, "Movie A/poster.png", false, false)
 	_, fanartRow := w.fileRow(t, domain.ImageSourceLocal, "Backdrop", 2, "Movie B/fanart.png", false, false)
 	_, actorRow := w.fileRow(t, domain.ImageSourceNFO, "Profile", 3, "Movie C/.actors/Jane_Doe.png", false, false)
@@ -128,6 +129,9 @@ func TestImageRefreshJobReadsLibraryFiles(t *testing.T) {
 	_, changedRow := w.fileRow(t, domain.ImageSourceLocal, "Primary", 0, "Movie E/poster.png", false, false)
 	_, lockedRow := w.fileRow(t, domain.ImageSourceLocal, "Primary", 0, "Movie F/poster.png", true, true)
 	_, manualRow := w.fileRow(t, domain.ImageSourceLocal, "Primary", 0, "Movie G/poster.png", false, true)
+	// A scan row a person locked (SetItemImageLock sets only locked): the
+	// lock alone keeps it out.
+	_, scanLockedRow := w.fileRow(t, domain.ImageSourceNFO, "Primary", 0, "Movie I/poster.png", true, false)
 	_, remoteRow := w.remote(t, "ok-remote.png", false, false)
 	// The scan recorded another version of Movie E than the one on disk.
 	if _, err := w.s.Pool.Exec(w.ctx, `UPDATE item_images SET source_size=source_size+1 WHERE id=$1::uuid`, changedRow); err != nil {
@@ -190,7 +194,7 @@ func TestImageRefreshJobReadsLibraryFiles(t *testing.T) {
 		t.Fatal("a changed file was recorded as a failure")
 	}
 	after := w.rows(t)
-	for _, image := range []string{textRow, missingRow, changedRow, lockedRow, manualRow, remoteRow} {
+	for _, image := range []string{textRow, missingRow, changedRow, lockedRow, manualRow, scanLockedRow, remoteRow} {
 		if after[image] != before[image] {
 			t.Fatal("refresh rewrote a row it must not change", image)
 		}
@@ -208,8 +212,9 @@ func TestImageRefreshJobReadsLibraryFiles(t *testing.T) {
 		}
 	}
 
-	// A second run reads nothing again: failures wait for their retry time,
-	// the changed file is skipped again until a scan updates its row.
+	// A second run tries nothing again: failures wait for their retry time,
+	// and the changed file is skipped again, from its metadata alone, until a
+	// scan updates its row.
 	job = w.wait(t, w.submit(t, "files-2").ID)
 	if state = w.state(t, job.ID); state.Fetched != 0 || state.Failed != 0 || state.Deferred != 2 || state.Skipped != 1 {
 		t.Fatalf("second run: %+v", state)
@@ -262,16 +267,18 @@ func TestImageRefreshFileResultLosesToConcurrentChange(t *testing.T) {
 	w.writeLibraryImage(t, "A/poster.png", refreshPNG("a"))
 	w.writeLibraryImage(t, "B/poster.png", refreshPNG("b"))
 	w.writeLibraryImage(t, "C/poster.png", refreshPNG("c"))
+	w.writeLibraryImage(t, "D/poster.png", refreshPNG("d"))
 	_, a := w.fileRow(t, domain.ImageSourceLocal, "Primary", 0, "A/poster.png", false, false)
 	_, b := w.fileRow(t, domain.ImageSourceLocal, "Primary", 0, "B/poster.png", false, false)
 	_, c := w.fileRow(t, domain.ImageSourceNFO, "Primary", 0, "C/poster.png", false, false)
+	_, d := w.fileRow(t, domain.ImageSourceLocal, "Primary", 0, "D/poster.png", false, false)
 	job := w.submit(t, "files-race")
 	lease, err := w.s.ClaimJobWithCapabilities(w.ctx, "files-worker", false, time.Minute, domain.ScanCapabilities{ImageRefresh: true})
 	if err != nil || lease.Job.ID != job.ID {
 		t.Fatal("claim", err)
 	}
 	batch, err := w.s.NextImageRefreshBatch(w.ctx, lease, 10, domain.ImageRefreshScope{Local: true})
-	if err != nil || len(batch) != 3 {
+	if err != nil || len(batch) != 4 {
 		t.Fatal("batch", len(batch), err)
 	}
 	if remote, err := w.s.NextImageRefreshBatch(w.ctx, lease, 10, domain.ImageRefreshScope{Remote: true}); err != nil || len(remote) != 0 {
@@ -295,8 +302,9 @@ func TestImageRefreshFileResultLosesToConcurrentChange(t *testing.T) {
 		}
 		results[i] = domain.ImageRefreshResult{Candidate: candidate, Content: &content}
 	}
-	// Meanwhile: a person locks A, the scan sees a new version of B and C
-	// becomes a manual row.
+	// Meanwhile: a person locks A and makes it manual, the scan sees a new
+	// version of B, C becomes a manual row and D is locked as a scan row
+	// (lock only, as SetItemImageLock does).
 	if _, err := w.s.Pool.Exec(w.ctx, `UPDATE item_images SET locked=true,manual=true WHERE id=$1::uuid`, a); err != nil {
 		t.Fatal(err)
 	}
@@ -306,14 +314,17 @@ func TestImageRefreshFileResultLosesToConcurrentChange(t *testing.T) {
 	if _, err := w.s.Pool.Exec(w.ctx, `UPDATE item_images SET manual=true WHERE id=$1::uuid`, c); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := w.s.Pool.Exec(w.ctx, `UPDATE item_images SET locked=true WHERE id=$1::uuid`, d); err != nil {
+		t.Fatal(err)
+	}
 	if err := w.s.RecordImageRefresh(w.ctx, lease, results); err != nil {
 		t.Fatal(err)
 	}
 	state := w.state(t, job.ID)
-	if state.Fetched != 0 || state.Skipped != 3 {
+	if state.Fetched != 0 || state.Skipped != 4 {
 		t.Fatalf("concurrent changes: %+v", state)
 	}
-	for _, image := range []string{a, b, c} {
+	for _, image := range []string{a, b, c, d} {
 		if w.content(t, image) != nil {
 			t.Fatal("content written over a concurrent change", image)
 		}
@@ -368,8 +379,29 @@ func TestItemImageFilesAndProfilesMigrationRoundTrip(t *testing.T) {
 		t.Fatal("a single type accepted an index", err)
 	}
 
+	// Position 0: the scan writes headshots there too (local and remote),
+	// while a manual or uploaded Profile/0 was legal before this schema.
+	other, third := metadataItem(t, f), metadataItem(t, f)
+	first := headshot
+	first.ItemID, first.Index = other, 0
+	itemImageUpsert(t, f, first)
+	itemImageUpsert(t, f, domain.ItemImageInput{ItemID: other, Type: "Profile", SourceKind: domain.ImageSourceRemote, RemoteURL: "https://art.example/p0.png"})
+	itemImageUpsert(t, f, domain.ItemImageInput{ItemID: other, Type: "Profile", SourceKind: domain.ImageSourceUpload, Content: itemImageContent("upload-0"), Manual: true, Locked: true})
+	itemImageUpsert(t, f, domain.ItemImageInput{ItemID: third, Type: "Profile", SourceKind: domain.ImageSourceNFO, RootID: f.registration.RootID,
+		RelativePath: "movie/profile.jpg", Manual: true})
+
 	version := downgradeAboveMigration(t, f, "item_image_files_and_profiles")
 	jobMetricMigration(t, f, "down", previousMigration(t, version))
+	var kept string
+	if err := f.s.Pool.QueryRow(f.ctx, `SELECT string_agg(source_kind||'/'||image_index||'/'||manual||'/'||locked,',' ORDER BY source_kind) FROM item_images WHERE image_type='Profile'`).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if kept != "nfo/0/true/false,upload/0/true/true" {
+		t.Fatal("downgrade kept or dropped the wrong headshots:", kept)
+	}
+	if _, err := f.s.Pool.Exec(f.ctx, `DELETE FROM item_images WHERE image_type='Profile'`); err != nil {
+		t.Fatal(err)
+	}
 	var headshots, fileFailures, remoteFailures int
 	var content []byte
 	if err := f.s.Pool.QueryRow(f.ctx, `SELECT (SELECT count(*) FROM item_images WHERE image_type='Profile'),

@@ -73,7 +73,8 @@ func TestCatalogSyncIngestsCastHeadshots(t *testing.T) {
 		writeSidecarFile(t, root, name, []byte{byte(i), 'x'})
 	}
 	for _, name := range []string{
-		"Heat (1995)/.actors/Al_Pacino.jpg", "Heat (1995)/.actors/Robert De Niro.png",
+		// Two formats of one actor: the .jpg wins over the .png.
+		"Heat (1995)/.actors/Al_Pacino.jpg", "Heat (1995)/.actors/Al Pacino.png", "Heat (1995)/.actors/Robert De Niro.png",
 		"Heat (1995)/.actors/val_kilmer.jpg", "Heat (1995)/.actors/Val Kilmer.JPG", "Heat (1995)/actors/judd.jpg",
 		"Show/.actors/Jane_Doe.jpg", "Show/Season 01/.actors/Guest_Star.jpg",
 	} {
