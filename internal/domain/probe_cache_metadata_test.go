@@ -129,9 +129,9 @@ func TestProbeMetadataDenseNormalizedPayloadFitsByteBudget(t *testing.T) {
 	s.Video.AverageFrameRate = r
 	v.Streams = nil
 	for i := 0; i < 64; i++ {
-		copy := s
-		copy.Index = i
-		v.Streams = append(v.Streams, copy)
+		stream := s
+		stream.Index = i
+		v.Streams = append(v.Streams, stream)
 	}
 	v.Format.DurationMicros = metadataPtr(int64(math.MaxInt64))
 	v.Chapters = nil

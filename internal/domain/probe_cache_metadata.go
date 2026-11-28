@@ -49,18 +49,20 @@ func MarshalProbeMetadata(v MediaMetadata) ([]byte, error) {
 	return encoded, nil
 }
 
-func metadataInt(v *int64, min, max int64) bool { return v == nil || *v >= min && *v <= max }
+func metadataInt(v *int64, lowest, highest int64) bool {
+	return v == nil || *v >= lowest && *v <= highest
+}
 func metadataEnum(v *string, allowed map[string]bool) bool {
 	return v == nil || len(*v) <= 128 && allowed[*v]
 }
-func metadataRational(v *MediaRational, positive bool, max int64) bool {
+func metadataRational(v *MediaRational, positive bool, limit int64) bool {
 	if v == nil {
 		return true
 	}
 	if v.Numerator < 0 || v.Denominator < 1 || positive && v.Numerator == 0 {
 		return false
 	}
-	if new(big.Int).SetInt64(v.Numerator).Cmp(new(big.Int).Mul(big.NewInt(max), big.NewInt(v.Denominator))) > 0 {
+	if new(big.Int).SetInt64(v.Numerator).Cmp(new(big.Int).Mul(big.NewInt(limit), big.NewInt(v.Denominator))) > 0 {
 		return false
 	}
 	// The parser reduces fractions; reject alternative encodings at this boundary.

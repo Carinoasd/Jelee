@@ -5,6 +5,7 @@ import (
 	"time"
 )
 
+// Probe cache errors. Each is a fixed code safe to log and compare.
 var (
 	ErrProbeBusy             = errors.New("probe_busy")
 	ErrProbeCacheCapacity    = errors.New("probe_cache_capacity")
@@ -31,6 +32,8 @@ var (
 // metadata schema stays 2 because every new field is optional.
 const probeParserVersionStage10 = "media-metadata-v5"
 
+// Probe cache versions, limits and the fixed string values of scopes, phase
+// states, lookup kinds and completion kinds.
 const (
 	ProbeFingerprintVersion    = "edge-sha256-v1"
 	ProbeParserVersion         = probeParserVersionStage10
@@ -73,6 +76,8 @@ type ProbeCachePolicy struct {
 	LeaseDuration   time.Duration
 }
 
+// DefaultProbeCachePolicy returns the policy a new database is initialized
+// with; it satisfies ValidateProbeCachePolicy.
 func DefaultProbeCachePolicy() ProbeCachePolicy {
 	return ProbeCachePolicy{MaxRows: 100000, MaxBytes: 1 << 30, LibraryMaxRows: 50000, LibraryMaxBytes: 256 << 20, MaxLibraries: 1024, MaxToolVersions: 16, MaxLeases: 2, PositiveTTL: 30 * 24 * time.Hour, NegativeTTL: 15 * time.Minute, LeaseDuration: 30 * time.Second}
 }
@@ -93,6 +98,8 @@ type ProbeIdentity struct {
 	FingerprintVersion    string
 }
 
+// ProbeIdentityRef names a registered ProbeIdentity by its row ID and its
+// ProbeIdentityDigest.
 type ProbeIdentityRef struct{ ID, Digest string }
 
 // ProbeStamp describes a bounded observation, not an immutable content snapshot.
@@ -109,20 +116,28 @@ type ProbeSource struct {
 	RelativePath string `json:"-"`
 }
 
-func (ProbeSource) String() string   { return "probe source (path redacted)" }
+// String redacts the source paths.
+func (ProbeSource) String() string { return "probe source (path redacted)" }
+
+// GoString redacts the source paths for %#v as well.
 func (ProbeSource) GoString() string { return "probe source (path redacted)" }
 
+// ProbePhaseStart begins a probe phase for one tool identity: an incremental
+// or library rebuild scope, or an item rebuild of TargetItemID.
 type ProbePhaseStart struct {
 	Identity     ProbeIdentityRef
 	Scope        string
 	TargetItemID string
 }
 
+// ProbePageToken resumes a phase's inventory walk after AfterID at the
+// given phase Revision.
 type ProbePageToken struct {
 	Revision int64
 	AfterID  string
 }
 
+// ProbeProgress counts a phase's processed candidates by outcome.
 type ProbeProgress struct {
 	Processed    int64
 	Hits         int64
@@ -133,8 +148,10 @@ type ProbeProgress struct {
 	Unavailable  int64
 }
 
+// ProbePhaseError is the fixed reason recorded when a phase aborts.
 type ProbePhaseError string
 
+// Phase abort reasons; ValidProbePhaseError accepts exactly these.
 const (
 	ProbePhaseRuntimeUnavailable ProbePhaseError = "probe_runtime_unavailable"
 	ProbePhaseCapacity           ProbePhaseError = "probe_cache_capacity"
@@ -142,6 +159,7 @@ const (
 	ProbePhaseIdentityMismatch   ProbePhaseError = "probe_identity_mismatch"
 )
 
+// ProbePhase is the persisted state of one job's probe phase for a library.
 type ProbePhase struct {
 	JobID                string
 	LibraryID            string
@@ -154,26 +172,32 @@ type ProbePhase struct {
 	ErrorCode            ProbePhaseError
 }
 
+// ProbeEntry is one inventory entry of a page with its private source paths.
 type ProbeEntry struct {
 	Inventory InventoryEntry
 	Source    ProbeSource
 }
+
+// ProbePage is one page of a phase's walk and the token of the next page.
 type ProbePage struct {
 	Token   ProbePageToken
 	Entries []ProbeEntry
 }
+
+// ProbeCandidate is an inventory entry with the stamp observed for it.
 type ProbeCandidate struct {
 	InventoryID string
 	Stamp       ProbeStamp
 }
 
-// Lookup carries no metadata body: a worker only needs to know whether it can
+// ProbeLookup is the cache verdict for one candidate. It carries no metadata body: a worker only needs to know whether it can
 // checkpoint a hit. Commit rechecks the full key and TTL under the same fence.
 type ProbeLookup struct {
 	InventoryID string
 	Kind        string
 }
 
+// ProbeLease grants one worker the right to probe and complete one candidate.
 // All fields are internal worker data. Generation comes from a NO CYCLE DB
 // sequence so eviction/reinsertion cannot revive an old lease (ABA).
 type ProbeLease struct {
@@ -194,8 +218,10 @@ type ProbeLease struct {
 	ExpiresAt         time.Time
 }
 
+// ProbeFailureCode is the media failure cached as a negative result.
 type ProbeFailureCode string
 
+// Media failure codes; ValidProbeFailureCode accepts exactly these.
 const (
 	ProbeFailureMedia           ProbeFailureCode = "probe_failed"
 	ProbeFailureMetadataInvalid ProbeFailureCode = "probe_metadata_invalid"
@@ -204,7 +230,7 @@ const (
 	ProbeFailureTimeout         ProbeFailureCode = "probe_timeout"
 )
 
-// Completion is either a hit prefix (up to 16), or one terminal miss. Success
+// ProbeCompletion reports one candidate's outcome. A completion batch is either a hit prefix (up to 16), or one terminal miss. Success
 // requires Lease and Metadata; failed requires Lease and a media FailureCode.
 // Runtime errors, cancellation and database failures are never media failures.
 type ProbeCompletion struct {
@@ -215,6 +241,7 @@ type ProbeCompletion struct {
 	FailureCode ProbeFailureCode
 }
 
+// ProbeSweepResult counts what one expiry sweep removed or released.
 type ProbeSweepResult struct {
 	Deleted        int64
 	ReleasedLeases int64
