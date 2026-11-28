@@ -47,6 +47,11 @@ export interface UserSettingsSnapshot {
   versionDefaults: VersionPreference;
 }
 
+/** The members that are set; the server answers unset members as null. */
+function setMembers<T extends object>(value: T): T {
+  return Object.fromEntries(Object.entries(value).filter(([, member]) => member !== null && member !== undefined)) as T;
+}
+
 export function buildUserSettings(current: UserSettingsSnapshot, exportedAt: string): UserSettingsDocument {
   return {
     format: userSettingsFormat,
@@ -54,8 +59,8 @@ export function buildUserSettings(current: UserSettingsSnapshot, exportedAt: str
     exportedAt,
     locale: current.locale,
     preferences: current.preferences,
-    trackDefaults: current.trackDefaults,
-    versionDefaults: current.versionDefaults,
+    trackDefaults: current.trackDefaults === null ? null : setMembers(current.trackDefaults),
+    versionDefaults: setMembers(current.versionDefaults),
   };
 }
 
@@ -296,8 +301,15 @@ function checkTrack(check: Checker, raw: Json | undefined): TrackPreference | nu
   if (value === null) {
     return null;
   }
-  // audioTrack and subtitleTrack name a track of one version and are refused here.
-  check.members(value, path, ["audioLanguage", "audioCommentary", "subtitleMode", "subtitleLanguage", "subtitleSdh"]);
+  // The server answers every member, null when unset (domain.TrackPreference
+  // has no omitempty), so audioTrack and subtitleTrack appear as null in an
+  // export. They name a track of one version, so only null is accepted here.
+  check.members(value, path, ["audioLanguage", "audioCommentary", "audioTrack", "subtitleMode", "subtitleLanguage", "subtitleSdh", "subtitleTrack"]);
+  for (const key of ["audioTrack", "subtitleTrack"] as const) {
+    if (value[key] !== undefined && value[key] !== null) {
+      check.add(join(path, key), "value");
+    }
+  }
   const preference: TrackPreference = {};
   for (const key of ["audioLanguage", "subtitleLanguage"] as const) {
     const member = value[key];

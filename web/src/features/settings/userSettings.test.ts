@@ -16,6 +16,10 @@ const layout = {
   presets: [{ id: "custom-1", name: "Mine", layout: { home: [], detail: [] } }],
 };
 const storedPreferences: UserPreferences = { theme: "system", density: "comfortable", layout: null, display: null };
+// The answers of GET /users/me/track-preferences and /version-preferences as
+// the server encodes them: every member, null when unset (no omitempty).
+const serverTrack = { audioLanguage: "ja", audioCommentary: null, audioTrack: null, subtitleMode: "always", subtitleLanguage: null, subtitleSdh: true, subtitleTrack: null };
+const serverVersion = { maxHeight: 1080, dynamicRange: null, preferSmaller: null, maxBitrate: null };
 const snapshot: UserSettingsSnapshot = { locale: "en-US", preferences: storedPreferences, trackDefaults: null, versionDefaults: {} };
 
 /** A complete, valid file. */
@@ -59,6 +63,21 @@ describe("user settings file", () => {
     const exported = buildUserSettings({ ...snapshot, preferences: { ...storedPreferences, layout } }, "2026-11-01T00:00:00Z");
     const parsed = parseUserSettings(JSON.stringify(exported));
     expect(parsed).toEqual({ ok: true, document: { ...exported, exportedAt: undefined } });
+  });
+
+  it("round-trips the full shape the server answers", () => {
+    const current = { ...snapshot, trackDefaults: serverTrack as UserSettingsSnapshot["trackDefaults"], versionDefaults: serverVersion as UserSettingsSnapshot["versionDefaults"] };
+    const exported = buildUserSettings(current, "2026-11-01T00:00:00Z");
+    // Unset members are left out of the file.
+    expect(exported.trackDefaults).toEqual({ audioLanguage: "ja", subtitleMode: "always", subtitleSdh: true });
+    expect(exported.versionDefaults).toEqual({ maxHeight: 1080 });
+    const parsed = parseUserSettings(JSON.stringify(exported));
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(previewChanges(current, parsed.document)).toEqual([]);
+    }
+    // A file holding the server's nulls verbatim is read as well.
+    expect(parseUserSettings(JSON.stringify(file({ trackDefaults: serverTrack, versionDefaults: serverVersion }))).ok).toBe(true);
   });
 
   it("accepts the optional sections left out and fills unset display members", () => {
@@ -110,8 +129,9 @@ describe("user settings file", () => {
   });
 
   it("refuses version-level tracks and values outside the playback whitelists", () => {
-    expect(codes(file({ trackDefaults: { audioTrack: "e:1", subtitleMode: "sometimes", audioLanguage: "x" } }))).toEqual([
-      "trackDefaults.audioTrack:unknown",
+    expect(codes(file({ trackDefaults: { audioTrack: "e:1", subtitleMode: "sometimes", audioLanguage: "x", glow: true } }))).toEqual([
+      "trackDefaults.glow:unknown",
+      "trackDefaults.audioTrack:value",
       "trackDefaults.audioLanguage:value",
       "trackDefaults.subtitleMode:value",
     ]);
@@ -159,9 +179,9 @@ describe("settings file on the settings page", () => {
         return data(preferences);
       })
       .on("PUT", "/api/v1/users/me/profile", ({ body }) => data({ ...regularUser, ...(body as object) }))
-      .on("GET", "/api/v1/users/me/track-preferences", () => data({ preference: null }))
+      .on("GET", "/api/v1/users/me/track-preferences", () => data({ preference: serverTrack }))
       .on("PUT", "/api/v1/users/me/track-preferences", ({ body }) => data({ preference: body }))
-      .on("GET", "/api/v1/users/me/version-preferences", () => data({ preference: {} }))
+      .on("GET", "/api/v1/users/me/version-preferences", () => data({ preference: serverVersion }))
       .on("PUT", "/api/v1/users/me/version-preferences", ({ body }) => data({ preference: body }))
       .on("GET", "/api/v1/setup/status", () => data({ required: false }));
   }
@@ -196,8 +216,20 @@ describe("settings file on the settings page", () => {
       await flushPromises();
       expect(captured.downloads.map((download) => download.fileName)).toEqual(["jelee-user-settings.json"]);
       const exported = JSON.parse(await captured.downloads[0]!.blob.text()) as Record<string, unknown>;
-      expect(exported).toMatchObject({ format: "jelee.user-settings", version: 1, locale: "en-US", preferences: storedPreferences, trackDefaults: null, versionDefaults: {} });
-      expect(parseUserSettings(JSON.stringify(exported)).ok).toBe(true);
+      expect(exported).toMatchObject({
+        format: "jelee.user-settings",
+        version: 1,
+        locale: "en-US",
+        preferences: storedPreferences,
+        trackDefaults: { audioLanguage: "ja", subtitleMode: "always", subtitleSdh: true },
+        versionDefaults: { maxHeight: 1080 },
+      });
+
+      // The exported file imports again and changes nothing.
+      await choose(wrapper, await captured.downloads[0]!.blob.text());
+      expect(wrapper.text()).not.toContain(text.rejected);
+      expect(wrapper.text()).toContain(text.preview.same);
+      expect(writes(server)).toEqual([]);
     } finally {
       captured.restore();
     }
