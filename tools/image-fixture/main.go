@@ -188,9 +188,10 @@ func generate(path string, count int) (manifest, error) {
 	if err != nil {
 		return manifest{}, errFixture
 	}
-	// The root only holds the directory identity for the checks below; the
-	// directory handle's own close error is checked, and closing the root
-	// afterwards cannot change the result.
+	// Every directory and file below is created through this root, and each
+	// handle opened from it (the listing and every fixture writer) has its
+	// own Close checked; a failure to close the root itself cannot affect
+	// the integrity of files already written and closed.
 	defer func() { _ = root.Close() }()
 	directory, err := root.Open(".")
 	if err != nil {

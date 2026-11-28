@@ -23,8 +23,10 @@ import (
 )
 
 // Helper protocol constants. HelperCommand is the argv[1] that selects the
-// helper entry point, MaxDescriptor bounds the encoded descriptor, and the
-// Exit codes are the helper's sysexits-style failure statuses.
+// helper entry point. MaxDescriptor bounds the descriptor's JSON bytes before
+// base64 encoding; the encoded argv is therefore at most
+// base64.RawURLEncoding.EncodedLen(MaxDescriptor) bytes. The Exit codes are
+// the helper's sysexits-style failure statuses.
 const (
 	HelperCommand   = "--internal-probe-helper"
 	MaxDescriptor   = 32 << 10
