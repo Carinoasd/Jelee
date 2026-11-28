@@ -69,7 +69,7 @@ web/
 ### 國際化（G03）
 
 - 只有 `zh-CN`（預設）、`zh-TW`、`ja-JP`、`en-US`（回退）。瀏覽器未表明語言時用 zh-CN；不支援的語言靜默回退 en-US；登入後以使用者帳號的 locale 覆蓋瀏覽器偏好。協商規則與伺服器 `internal/platform/i18n` 相同（zh-Hant／TW／HK／MO → zh-TW，其餘 zh → zh-CN）。API 請求帶 `Accept-Language` 為目前介面語言。
-- 命名空間預設隨入口一次載入；只在單一懶載入頁面使用的命名空間（目前 `clients`、`shares`、`networkRules`）列在 `i18n/index.ts` 的 `lazyNamespaces`，由路由的 `lazyView(namespace, import)` 在進入頁面時與元件一起載入，不計入首屏預算。
+- 命名空間預設隨入口一次載入；只在懶載入頁面或元件使用的命名空間（例如 `clients`、`shares`、`networkRules`，第 14 階段 S14-6 加 `jobs`、`libraryAdmin`、`userSettings`）列在 `i18n/index.ts` 的 `lazyNamespaces`，由路由的 `lazyView(namespace, import)` 在進入頁面時與元件一起載入，不計入首屏預算。
 - 每個檔案 `web/src/i18n/<locale>/<namespace>.json` 只有一個與檔名相同的頂層鍵。**`core.json` 保留**給即將由伺服器端 UI 資源移入的字串：允許平面結構（載入時包在 `core` 命名空間下），並暫時豁免「未使用鍵」檢查。
 - 目錄預設隨入口一次載入；**例外 `twoFactor.json`**（G07.8）：入口 bundle 預算（G35.4）只剩約 3 KB，雙因素畫面的訊息改由 `i18n/twoFactor.ts` 的 `useTwoFactorI18n()` 在登入第二步、設定頁、管理員使用者頁懶載入並合併（每個 i18n 實例一次），`index.ts` 的 eager glob 排除它，測試確認入口目錄不含這些鍵。這些畫面以外不應引用 `twoFactor.*` 鍵（四個雙因素錯誤碼只會出現在這些畫面）。
 - `check-i18n.mjs`：四語目錄完全一致、命名空間檔案一致、嚴格 JSON（拒絕重複鍵）、非空字串、缺鍵／多餘鍵、`{name}`／`{0}`／`@:key` 佔位符一致、簡繁混用偵測（語言自稱 `common.localeNames.*` 除外）、原始碼引用的鍵必須存在、目錄中的鍵必須被使用。ESLint 另以 `@intlify/vue-i18n/no-raw-text` 禁止模板硬編碼文字，`no-missing-keys` 檢查模板引用的鍵。
@@ -196,6 +196,35 @@ web/
 - **設定頁**：「外觀」卡片用 `UiChoiceGroup`（原生 radio 畫成方塊，方向鍵切換）：主題方塊畫出該預設自己的背景、卡片、文字與主色，海報比例方塊畫出形狀，沒有說明文字；原本的主題說明小字移除。主題與密度存入帳號時顯示「已儲存」通知，其餘顯示選擇立即套用並存入帳號、不另提示（儲存失敗才顯示錯誤通知）。
 - **對比度測試**（`theme/tokens.test.ts`，以 `theme/contrast.ts` 自算 WCAG 相對亮度，不用 axe）：每個預設的正文與次要文字對背景、卡片、徽章、資訊／錯誤／成功底色，主色對背景與卡片，主色上的文字，錯誤與成功文字對各自底色都要 ≥4.5:1，焦點色對背景與卡片 ≥3:1；海報懸停資訊在最壞情況（白色海報上疊遮罩）也要 ≥4.5:1。另檢查每個 `.vue`／`.css` 用到的 `var(--jl-*)` 與 SDK 可覆寫的 token 名稱都在 `tokens.ts` 有定義。反向驗證：把復古紙張的文字色改成背景色，6 項對比測試失敗。
 
+## 任務頁、媒體庫元資料設定與使用者設定檔（第 14 階段 S14-6：G13.1、G13.3、G14.1、G14.5、G14.6、G33.3）
+
+全部只接後端既有 API，沒有新增路由、錯誤碼或遷移；三組訊息都是懶載入命名空間，頁面與元件各自一個 chunk，首屏只多了路由表、`i18n/index.ts` 的懶載入清單與管理頁導覽兩個連結（入口 JS gzip 實測約 +0.6 KB，仍在預算內）。
+
+| 路由／位置 | 內容 | API |
+| --- | --- | --- |
+| `/admin/jobs` | 任務列表：種類、狀態（含已請求取消、需要確認）、媒體庫名稱、完成數／總數與百分比條、ETA 或不給 ETA 的原因（`etaBasis`）、錯誤碼、建立時間；狀態篩選走伺服器 `state`，種類與媒體庫只篩目前這一頁；游標分頁（上一頁由前端保存的游標堆疊提供）；取消（兩段確認）、重試（每次新的 `Idempotency-Key`）。排程區：種類、媒體庫或整台伺服器、時機與時段窗、下次／上次執行、`lastError` 說明、立即執行、啟用／停用。背景工作沒有 HTTP 狀態 API，頁面只說明看 `jelee_jobs_background_*` 指標 | `GET /jobs`、`POST /jobs/{id}/cancel`、`POST /jobs/{id}/retry`、`GET /schedules`、`PUT /schedules/{id}`、`POST /schedules/{id}/run`、`GET /libraries` |
+| `/admin/libraries`、`/admin/libraries/:libraryId` | 媒體庫清單與單一媒體庫的兩張卡片：「元資料語言」（TMDB 文字語言、可排序可勾選的圖片語言，同一版本號一起存，409 重新讀取，沒有 TMDB 金鑰時顯示說明）；「元資料來源」（自動刮削、套用門檻、`nfo`／`tmdb` 的順序與勾選，至少保留一個外部來源）。備用源只有伺服器登記後才會出現在清單裡 | `GET/PUT /libraries/{id}/metadata-preferences`、`GET/PUT /libraries/{id}/metadata/refresh/settings` |
+| 條目詳情最下方（管理員） | 「編輯元資料」：按下才讀取；九個文字欄位、每欄的鎖定與來源；只送有變更的欄位與 `expectedRevision`，前端先擋空白標題、位元組上限、非真實日期；409 重新讀取 | `GET/PUT /items/{id}/metadata` |
+| `/settings` 最下方 | 「設定檔」：匯出、匯入（先驗證、預覽變更、確認後才送） | 見下 |
+
+**有上限的自動刷新**（`features/jobs/polling.ts`，純 TypeScript，計時器與可見度來源可注入以便測試）：最後一次讀到排隊或執行中的任務時每 5 秒，否則每 30 秒；`document.visibilityState` 為 `hidden` 時清掉計時器、不發任何請求，回到前台立刻刷新一次並重新計輪；連續 120 輪自動刷新後停在「已停止」，需要使用者按「重新整理並繼續」；失敗時 10、20、40 秒退避（上限 60 秒），連續 3 次失敗停止；同時最多一個請求在途，計時器在請求結束後才排下一次；離開頁面（unmount）即 `dispose()`。
+
+**使用者設定檔 `jelee.user-settings` v1**（`features/settings/userSettingsFile.ts`，純前端，對應管理員的 `jelee.site-settings` v1）：
+
+```json
+{"format":"jelee.user-settings","version":1,"exportedAt":"…","locale":"zh-TW",
+ "preferences":{"theme":"dark","density":"compact","display":{…},"layout":{…}},
+ "trackDefaults":{"audioLanguage":"ja","subtitleMode":"always"},
+ "versionDefaults":{"maxHeight":1080}}
+```
+
+- `preferences` 必填，四個成員皆必填（同 `PUT /users/me/preferences`）；`display` 六個成員各自白名單、可為 `null` 或省略（省略＝未設定）；`layout` 依伺服器規則檢查（區塊 ID 樣式與唯一、每區 ≤32、預設 ≤10、`custom-<數字>` ID、名稱 1–40 字元無前後空白與控制字元、編碼後 ≤16 KiB）。`locale`、`trackDefaults`（使用者層級，不接受只屬版本的 `audioTrack`／`subtitleTrack`）、`versionDefaults` 可省略，省略就不動。`exportedAt` 只供參考。
+- 驗證整份嚴格：未知成員、型別錯、白名單外的值、重複、過多、過大（檔案 64 KiB）都列出路徑與本地化原因（最多 20 條），整份不套用；`format` 不是本格式（例如誤選全站設定檔）或 `version` 不是 1（較新版本另有訊息）時直接停止。
+- 匯入流程：選檔 → 驗證 → 以伺服器目前值計算「會變更的項目」表（只列有差異的項目；版面只顯示是否自訂與預設數）→ 確認才依序 `PUT /users/me/preferences`（經 `stores/preferences.ts` 的 `replace()`，套用到畫面與版面 store）→ 語言不同時 `PUT /users/me/profile` 並切換介面語言 → `PUT /users/me/track-preferences` → `PUT /users/me/version-preferences`。四個端點各自獨立，沒有跨端點交易：中途失敗時顯示失敗的部分、伺服器錯誤訊息與已存好的部分（以 `Intl.ListFormat` 列出），不回滾。
+- 不包含插件：插件清單與插件設定是全站設定（`/site/plugins`），一般使用者自己的插件覆蓋只在本瀏覽器（`stores/persist.ts`），伺服器沒有使用者層級的插件設定可匯出。
+
+**視覺基線**：管理頁導覽多了「媒體庫設定」「任務」兩個連結，所有管理頁（6 頁 × 亮暗 × 桌面手機）的截圖頂部都會不同；條目詳情（管理員）與設定頁的新區塊在頁面最下方。依「端對端與視覺回歸」的規則，基線只能由 CI 構件取得並經人工確認後更新，本階段沒有改動 `web/e2e/__screenshots__/`。`fixtures/api.ts` 為任務頁加了 `GET /jobs`、`GET /schedules` 與取消的假回答，`flows.spec.ts` 新增任務頁（列表、可及性與對比掃描、兩段確認取消）與設定檔（拒絕其他格式、不送任何寫入）兩個流程；任務頁未加入 `fixtures/pages.ts`，以免需要新基線。
+
 ## 搜尋、虛擬列表與請求快取（G34.3、G35.3、G34.2）
 
 - **分組而不是混排**：伺服器沒有「跨類型相關度」排序，`GET /items` 只能依名稱或日期排序；混排加「載入更多」時，各類型數量不明。改為每個類型各發一個 `limit=12` 的請求，標題顯示該類型的 `total`，點標題就是只看該類型的完整清單。代價是一次搜尋 4 個請求，靠去抖與下方快取壓低。
@@ -281,6 +310,7 @@ base-uri 'none'; form-action 'self'; frame-ancestors 'none'
 
 - G33／G34：顯示選擇存到伺服器（上表後端缺口）、管理員設定全站的預設主題預設與密度、更多 UI 元件、響應式斷點、axe 掃描（需核准新相依）、條目詳情載入後的焦點；視覺基線的人工確認紀錄（D14；基線已改為 CI 實際圖，擁有者仍需看過）。
 - G27.4：E2E 全點擊遍歷。
+- 第 14 階段 S14-6 的後續：管理頁導覽變更後的視覺基線（CI 構件）；任務列表的種類／媒體庫伺服器端篩選與依時間排序（`GET /jobs` 目前只依 UUID 順序、只篩 `state`）；排程的新增與編輯表單；背景工作狀態 API；條目 `facts` 與識別修正的編輯介面；使用者設定檔跨端點的原子套用（需要後端批次端點）。
 - G35.4：預算門禁已上線；評估 vue-i18n 預編譯訊息以縮小首屏 JS；首屏可交互 P95 需要真實瀏覽器量測。
 - G32／G33：上表的後端缺口；命令面板 UI 與 Webhook 頁使用插件標籤；第三方插件的真正隔離（iframe／獨立來源）。
 - 伺服器為 `GET /api/v1/items` 加上媒體庫篩選與排序後，移除前端逐頁篩選；網頁可用的檔案資訊 API。
