@@ -190,6 +190,72 @@ func (s *Server) clientControlRoutes(r chi.Router) {
 	})
 }
 
+// userGroupRoutes registers the administrator user group API (G47.4):
+// groups client control rules can be scoped to, and their members. Every
+// change is audited; membership changes apply to the member's next request.
+func (s *Server) userGroupRoutes(r chi.Router) {
+	r.Group(func(r chi.Router) {
+		r.Use(s.accountBudget, s.authenticate)
+		const base = "/api/v1/user-groups"
+		type nameBody struct {
+			Name *string `json:"name"`
+		}
+		decodeName := func(w http.ResponseWriter, r *http.Request) (string, error) {
+			var b nameBody
+			if err := DecodeJSON(w, r, &b, accountBodyLimit); err != nil {
+				return "", err
+			}
+			if b.Name == nil {
+				return "", domain.ErrInvalid
+			}
+			return *b.Name, nil
+		}
+		r.Get(base, s.clientEndpoint(true, func(_ http.ResponseWriter, r *http.Request, a domain.Actor, svc *app.ClientControl) (any, int, error) {
+			return memoryList(r, base, func() (any, error) { return svc.UserGroups(r.Context(), a) })
+		}))
+		r.Post(base, s.clientEndpoint(false, func(w http.ResponseWriter, r *http.Request, a domain.Actor, svc *app.ClientControl) (any, int, error) {
+			name, err := decodeName(w, r)
+			if err != nil {
+				return nil, 0, err
+			}
+			g, err := svc.CreateUserGroup(r.Context(), a, name)
+			return g, 201, err
+		}))
+		r.Get(base+"/{id}", s.clientEndpoint(false, func(_ http.ResponseWriter, r *http.Request, a domain.Actor, svc *app.ClientControl) (any, int, error) {
+			g, err := svc.UserGroup(r.Context(), a, chi.URLParam(r, "id"))
+			return g, 200, err
+		}))
+		r.Patch(base+"/{id}", s.clientEndpoint(false, func(w http.ResponseWriter, r *http.Request, a domain.Actor, svc *app.ClientControl) (any, int, error) {
+			name, err := decodeName(w, r)
+			if err != nil {
+				return nil, 0, err
+			}
+			g, err := svc.RenameUserGroup(r.Context(), a, chi.URLParam(r, "id"), name)
+			return g, 200, err
+		}))
+		r.Delete(base+"/{id}", s.clientEndpoint(false, func(w http.ResponseWriter, r *http.Request, a domain.Actor, svc *app.ClientControl) (any, int, error) {
+			if err := emptyAccountInput(w, r); err != nil {
+				return nil, 0, err
+			}
+			return nil, 204, svc.DeleteUserGroup(r.Context(), a, chi.URLParam(r, "id"))
+		}))
+		r.Put(base+"/{id}/members/{userId}", s.clientEndpoint(false, func(w http.ResponseWriter, r *http.Request, a domain.Actor, svc *app.ClientControl) (any, int, error) {
+			if err := emptyAccountInput(w, r); err != nil {
+				return nil, 0, err
+			}
+			g, err := svc.AddUserGroupMember(r.Context(), a, chi.URLParam(r, "id"), chi.URLParam(r, "userId"))
+			return g, 200, err
+		}))
+		r.Delete(base+"/{id}/members/{userId}", s.clientEndpoint(false, func(w http.ResponseWriter, r *http.Request, a domain.Actor, svc *app.ClientControl) (any, int, error) {
+			if err := emptyAccountInput(w, r); err != nil {
+				return nil, 0, err
+			}
+			g, err := svc.RemoveUserGroupMember(r.Context(), a, chi.URLParam(r, "id"), chi.URLParam(r, "userId"))
+			return g, 200, err
+		}))
+	})
+}
+
 // clientRuleBody is the wire form of a rule; enabled is required so an
 // omitted member never silently disables a rule.
 type clientRuleBody struct {

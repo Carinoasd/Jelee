@@ -24,8 +24,8 @@ const (
 	// added collections, playlists, user interface preferences, the site
 	// settings and the audit retention; a version 1 document is a version 2
 	// document without those kinds and is still read. Later kinds of the
-	// same version (version preferences, favourites) are simply absent from
-	// documents written before them.
+	// same version (version preferences, favourites, user groups) are
+	// simply absent from documents written before them.
 	MetadataBackupFormatVersion = 2
 	// MetadataBackupMinFormatVersion is the oldest format readers accept.
 	MetadataBackupMinFormatVersion = 1
@@ -58,7 +58,7 @@ var MetadataBackupKinds = []string{
 	"user_item_data", "user_favorite", "user_track_preference",
 	"access_policy", "parental_rating", "user_item_access_rule", "user_blocked_tag",
 	"user_blocked_keyword", "user_access_window", "access_template",
-	"client_control_policy", "client_rule", "library_network_rule",
+	"client_control_policy", "user_group", "client_rule", "library_network_rule",
 	"webhook", "scan_schedule",
 	"collection", "collection_item", "playlist", "playlist_item", "user_preference", "user_version_preference",
 	"site_appearance", "site_plugins", "audit_retention",

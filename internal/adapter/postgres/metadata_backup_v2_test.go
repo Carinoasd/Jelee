@@ -227,6 +227,38 @@ func TestMetadataBackupPlaylistLimitPostgres(t *testing.T) {
 	}
 }
 
+// Imports cannot grow user groups past the bounds the API enforces
+// (G47.4): neither the number of groups nor the members of one group.
+func TestMetadataBackupUserGroupLimitsPostgres(t *testing.T) {
+	ctx, source, _ := accountTestStoreWithTimeout(t, 2*time.Minute)
+	seedMetadataBackup(t, ctx, source, 0)
+	doc, _ := exportMetadataDoc(t, ctx, source, false)
+
+	_, target, _ := accountTestStoreWithTimeout(t, 2*time.Minute)
+	bkExec(t, ctx, target, "groups", `INSERT INTO user_groups(name) SELECT 'g'||g FROM generate_series(1,$1) g`, domain.UserGroupsMax)
+	report, err := importMetadataDoc(ctx, target, doc, domain.MetadataImportOptions{})
+	if !errors.Is(err, domain.ErrMetadataBackupConflict) || report.Committed || report.ConflictTotals["user_group:user_group_limit"] != 1 {
+		t.Fatalf("group limit: %v %v", err, report.ConflictTotals)
+	}
+	if n := bkCount(t, ctx, target, `SELECT count(*) FROM user_groups`); n != int64(domain.UserGroupsMax) {
+		t.Fatalf("groups after refused import: %d", n)
+	}
+
+	_, full, _ := accountTestStoreWithTimeout(t, 2*time.Minute)
+	// The exported group already holds the most members the API allows;
+	// the import adds its member on top.
+	bkExec(t, ctx, full, "group", `INSERT INTO user_groups(id,name) VALUES ($1,'Kids')`, bkGroup)
+	bkExec(t, ctx, full, "users", `INSERT INTO users(name) SELECT 'member'||g FROM generate_series(1,$1) g`, domain.UserGroupMembersMax)
+	bkExec(t, ctx, full, "members", `INSERT INTO user_group_members(user_id,group_id) SELECT id,$1 FROM users`, bkGroup)
+	report, err = importMetadataDoc(ctx, full, doc, domain.MetadataImportOptions{})
+	if !errors.Is(err, domain.ErrMetadataBackupConflict) || report.Committed || report.ConflictTotals["user_group:user_group_members_limit"] != 1 {
+		t.Fatalf("member limit: %v %v", err, report.ConflictTotals)
+	}
+	if n := bkCount(t, ctx, full, `SELECT count(*) FROM user_group_members`); n != int64(domain.UserGroupMembersMax) {
+		t.Fatalf("members after refused import: %d", n)
+	}
+}
+
 // Display choices travel with the preference record: they restore as saved,
 // and a value outside the allow-lists is a conflict instead of a row that
 // the API could not read back.

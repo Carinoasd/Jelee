@@ -1,7 +1,4 @@
 BEGIN;
--- Number 116: 115 is reserved for another branch; the numbers are ordered
--- when the branches merge (ADR 0006).
---
 -- G40.7: image_refresh also reads the library file of local and NFO rows
 -- that have no content yet, in place, and fills their content columns. A
 -- failed read is remembered like a failed fetch, pinned to the file version

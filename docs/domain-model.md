@@ -23,6 +23,7 @@ PostgreSQL 是唯一的持久状态（见 [ADR 0005](adr/0005-postgresql-only-st
 | Favorite（收藏） | `user_favorites` | 每个用户标记为收藏的**逻辑条目**（G24.2）：同一条目的所有版本共用一个收藏，复合外键 `(item_id, library_id)` 让收藏留在条目所属的媒体库；看不到的条目不列出也不报告为收藏 | [播放会话与进度](playback-progress.md#收藏g242) |
 | PlaybackProgress（播放进度） | `playback_sessions`、`playback_samples` | 一次播放会话，以及会话中保留的进度样本。统计由这两张表汇总 | [播放会话与进度](playback-progress.md)、[观看统计](watch-statistics.md) |
 | 用户与权限 | `users`、`sessions`、`library_acl`、`user_item_access_rules`、`share_links` | 账号、会话（只存令牌的 SHA-256 摘要）、媒体库授权、条目级允许/拒绝规则、分享链接。分享访客是一个隐藏的用户（`users.share_id`） | [访问控制](access-control.md)、[权限矩阵](permission-matrix.md)、[安全模型](security-model.md) |
+| 用户组 | `user_groups`、`user_group_members` | 管理员维护的具名用户集合（G47.4），名称不分大小写唯一；客户端管控规则可以 `user_group` 为作用范围，闸门随会话查询读取用户所属的组 | [客户端管控](client-control.md#使用者群組g474) |
 
 条目类型在不同功能中的适用范围由代码固定：合集成员类型见 `domain.CollectionKinds`，播放清单成员类型见 `domain.PlaylistKinds`（`internal/domain/collections.go`），浏览接口接受的类型见 `internal/domain/catalog_browse.go`。
 
@@ -183,6 +184,15 @@ erDiagram
         integer seq
         text kind
     }
+    user_groups {
+        uuid id PK
+        text name
+        uuid created_by FK
+    }
+    user_group_members {
+        uuid user_id PK
+        uuid group_id PK
+    }
     share_links {
         uuid id PK
         uuid library_id FK
@@ -235,6 +245,9 @@ erDiagram
     users |o--o{ share_links : "created_by"
     users |o--o{ share_links : "revoked_by"
     share_links |o--o| users : "share_id"
+    users |o--o{ user_groups : "created_by"
+    users ||--o{ user_group_members : "user_id"
+    user_groups ||--o{ user_group_members : "group_id"
 ```
 
 ## 关键约束与删除语义
@@ -242,7 +255,8 @@ erDiagram
 - **媒体库内一致**：`media_sources`、`media_sidecar_tracks`、`item_images`、`item_parent_links`、`playback_sessions`、`share_links`、`user_favorites` 都用 `(…, library_id)` 复合外键引用条目或根目录，数据库层面保证子行与父行属于同一个媒体库。目录查询的权限过滤器依赖这一点，按 `library_id` 做 SQL 下推（见 [ADR 0003](adr/0003-unified-access-filter-in-sql.md)）。
 - **层级类型**：`item_parent_links` 的外键包含 `item_kind`、`parent_kind`，引用 `items(id, library_id, kind)` 上的唯一约束；CHECK 约束限定只允许 Season→Series、Episode→Series/Season 两种父子组合。
 - **删除媒体库或条目**：媒体库下的根目录、条目、媒体源、外挂轨、图片、元数据、合集成员、播放清单项目、用户数据、收藏、播放会话都随之级联删除。媒体源被删除时，`user_item_data.last_source_id`、`playback_sessions.source_id` 改为 NULL，进度仍保留在条目上。
-- **删除用户**：会话、播放清单、媒体库授权、条目规则、用户数据、收藏、播放会话级联删除；合集和分享链接的 `created_by`、`revoked_by` 改为 NULL。永久删除账号的完整范围见[用户数据权利](user-data-rights.md)。
+- **删除用户**：会话、播放清单、媒体库授权、条目规则、用户数据、收藏、播放会话、用户组成员关系级联删除；合集、分享链接与用户组的 `created_by`、`revoked_by` 改为 NULL。软删除（`deleted_at`）在同一交易删除该用户的用户组成员关系，恢复账号不会恢复。
+- **删除用户组**：成员关系级联删除；仍有客户端管控规则（不论是否启用）以该组为作用范围时拒绝删除（409 `user_group_in_use`）。永久删除账号的完整范围见[用户数据权利](user-data-rights.md)。
 - **分享访客**：`users.share_id` 指向分享链接，链接被删除时访客账号一起删除；访客能看到的内容由统一权限过滤器限制在链接范围内。
 
 ## 修改本文
