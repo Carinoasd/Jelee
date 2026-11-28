@@ -1,6 +1,6 @@
 ## 2026-11-28 Claude 接續：第 14 階段（S0 收尾 PR 鏈與 S14-1～S14-7）
 
-**PR 鏈（S0）。** #112 先前 CI 失敗的 `test-race-postgres-shard SHARD=2/4` 在雲端 PG 16 連跑兩次都通過（s13 鏈尾 224 測試 1335 秒、#112 精確 head 220 測試 2202 秒），10/31 的失敗沒有重現，未找到真 bug。2026-11-28 重跑時 CI 在 `bootstrap-runtime`／`bootstrap-matroska` 失敗，根因是 Debian 13 當天的點版本把釘選的 zlib1g、libssl3t64、libcurl4t64、libpng16-16t64 從 deb.debian.org pool 移除（CDN 節點逐步同步，所以先是間歇性 HTTPError、之後 404）。修法都推到 #112：`runtime-tools` 失敗時印原因碼、對暫時性錯誤整輪重試；`matroska-tools`、`ocr-tools` 支援 `mirrorURLs`；全部 63 個 Debian 釘選檔加上實際下載比對過 SHA-256 的 snapshot.debian.org 鏡像；`.tools` 快取鍵改 `jelee-tools-v2-` 前綴（見[CI 並行控制](ci-concurrency.md)）。A5 視覺基線取自 #112 CI run 46185749679 的產物（只含四頁、14 張更新）後 CI 全綠，#112 以 merge commit 合入 master（`c449ded146`）。master 合回鏈尾 `feat/s13-wrapup` 時另修兩個在 CI 負載下才出現的失敗：字幕 OCR 在快取未命中與排入之間的真競態（`17a0db75de`，重複計入完成）、訪客語句數測試跨分鐘邊界時重測（`7f1752655d`，產品行為符合 G48.6）。#113～#129 仍待依序合併（見下方「接續」）。
+**PR 鏈（S0）。** #112 先前 CI 失敗的 `test-race-postgres-shard SHARD=2/4` 在雲端 PG 16 連跑兩次都通過（s13 鏈尾 224 測試 1335 秒、#112 精確 head 220 測試 2202 秒），10/31 的失敗沒有重現，未找到真 bug。2026-11-28 重跑時 CI 在 `bootstrap-runtime`／`bootstrap-matroska` 失敗，根因是 Debian 13 當天的點版本把釘選的 zlib1g、libssl3t64、libcurl4t64、libpng16-16t64 從 deb.debian.org pool 移除（CDN 節點逐步同步，所以先是間歇性 HTTPError、之後 404）。修法都推到 #112：`runtime-tools` 失敗時印原因碼、對暫時性錯誤整輪重試；`matroska-tools`、`ocr-tools` 支援 `mirrorURLs`；全部 63 個 Debian 釘選檔加上實際下載比對過 SHA-256 的 snapshot.debian.org 鏡像；`.tools` 快取鍵改 `jelee-tools-v2-` 前綴（見[CI 並行控制](ci-concurrency.md)）。A5 視覺基線取自 #112 CI run 46185749679 的產物（只含四頁、14 張更新）後 CI 全綠，#112 以 merge commit 合入 master（`c449ded146`）。master 合回鏈尾 `feat/s13-wrapup` 時另修兩個在 CI 負載下才出現的失敗：字幕 OCR 在快取未命中與排入之間的真競態（`17a0db75de`，重複計入完成）、訪客語句數測試跨分鐘邊界時重測（`7f1752655d`，產品行為符合 G48.6）。鏈尾 #129 CI（run 46197099045，head `17a0db75de`）全綠後，#113～#129 依序以 merge commit 合入 master（#113 `4c79567322` … #129 `571167d9c2`）。中間分支因各自缺 #112 的修正，合併前由前一個分支依序 merge 進來（只有 `CHANGELOG.md` 同位置新增條目與 `feat/s13-guards` 的 `Makefile` `.PHONY` 行衝突，前者兩邊條目都保留、後者兩個目標都保留）；最後的 `feat/s13-wrapup` 與 `17a0db75de` 的樹逐位元相同（`git diff` 為空），master 現在的樹即 CI 全綠的那棵。中間分支這些 merge 觸發的重跑在合併後取消，未逐一等完。
 
 **第 14 階段（疊接 PR #130 ← #131 ← #133 ← #136 ← #132 ← #134 ← #135 ← 收尾 PR）。**
 - S14-1 #130：過時文件（deployment 探索埠、storage-layout、toolchain、git-workflow、verification-report）。
@@ -12,7 +12,7 @@
 - S14-7 #135：lint 基線 linux 2,037→1,753、windows 1,997→1,746，補 naming table 用例。
 每個分支都經過獨立審查工作流程（每項發現兩位懷疑者驗證），確認的問題都用新提交修正並做反向驗證。追溯矩陣狀態不變（24 完成、312 部分完成），因為都還缺實機或真實環境驗收；新驗證項 B32–B35、C55–C57、D58–D62、E22。
 
-**接續。** (1) 確認 #129（鏈尾）CI 全綠後，依 #113→#129 順序把 base 改為 master 並以 `--merge` 合併；(2) 管理頁（#133、#134 改了 `/admin/clients` 與管理頁導覽）的視覺基線只能取自各 PR CI 的 `web-e2e-*` 產物並逐張確認；(3) 第 14 階段 PR 依疊接順序合併；(4) 擁有者：A1、A2、B、C、D 系列與 E22。
+**接續。** (1) #113～#129 已合入 master（見上）；#130 的 base 已改為 master；(2) 管理頁（#133、#134 改了 `/admin/clients` 與管理頁導覽）的視覺基線只能取自各 PR CI 的 `web-e2e-*` 產物並逐張確認；(3) 第 14 階段 PR 依疊接順序合併；(4) 擁有者：A1、A2、B、C、D 系列與 E22。
 
 ---
 
