@@ -183,6 +183,64 @@ class ZipInstallTest(unittest.TestCase):
         with self.assertRaises(matroska.Rejected):
             matroska.download(self.spec, True)
 
+    def test_missing_origin_falls_back_to_pinned_mirror_with_same_hash(self):
+        archive = self.root / ".tools/downloads/test-kit.zip"
+        archive.unlink()
+        spec = copy.deepcopy(self.spec)
+        spec["mirrorURLs"] = ["https://snapshot.example.test/pool/test-kit.zip"]
+        opened = []
+
+        def open_uri(payload):
+            def handler(uri, timeout):
+                opened.append(uri)
+                if uri == spec["url"]:
+                    raise matroska.urllib.error.HTTPError(uri, 404, "gone", None, None)
+                return io.BytesIO(payload)
+            return handler
+        with mock.patch.object(matroska.urllib.request, "build_opener") as opener, mock.patch.object(matroska, "print"):
+            opener.return_value.open.side_effect = open_uri(self.archive)
+            matroska.download(spec, False)
+        self.assertEqual(opened, [spec["url"], spec["mirrorURLs"][0]])
+        self.assertEqual(archive.read_bytes(), self.archive)
+        # A mirror with other bytes is refused like the origin would be, and a
+        # permanent 404 is not retried.
+        archive.unlink()
+        opened.clear()
+        with mock.patch.object(matroska.urllib.request, "build_opener") as opener, mock.patch.object(matroska, "print"):
+            opener.return_value.open.side_effect = open_uri(b"x" * len(self.archive))
+            with self.assertRaises((matroska.Rejected, matroska.runtime_tools.Rejected)):
+                matroska.download(spec, False)
+        self.assertEqual(opened, [spec["url"], spec["mirrorURLs"][0]])
+        self.assertFalse(archive.exists())
+        self.assertEqual(list(archive.parent.glob("*.partial")), [])
+        for bad in (["http://snapshot.example.test/pool/test-kit.zip"], ["https://snapshot.example.test/other.zip"],
+                    [spec["url"]], ["https://a.test/test-kit.zip"] * 2):
+            broken = dict(spec, mirrorURLs=bad)
+            with self.assertRaises(matroska.Rejected):
+                matroska.download(broken, False)
+
+    def test_committed_debian_packages_all_have_verified_mirrors(self):
+        manifest = json.loads((Path(__file__).resolve().parent.parent / "tools/manifest.json").read_text(encoding="utf-8"))
+        found = []
+
+        def walk(value):
+            if isinstance(value, dict):
+                if str(value.get("url", "")).startswith("https://deb.debian.org/debian/pool/"):
+                    found.append(value)
+                for child in value.values():
+                    walk(child)
+            elif isinstance(value, list):
+                for child in value:
+                    walk(child)
+        walk(manifest)
+        self.assertGreater(len(found), 0)
+        for item in found:
+            name = item["url"].rsplit("/", 1)[1]
+            self.assertEqual(len(item.get("mirrorURLs", [])), 1, name)
+            mirror = item["mirrorURLs"][0]
+            self.assertTrue(mirror.startswith("https://snapshot.debian.org/archive/debian/"), name)
+            self.assertEqual(mirror.rsplit("/", 1)[1], name)
+
     def test_member_size_or_hash_differences_are_refused(self):
         spec = copy.deepcopy(self.spec)
         spec["executables"]["mkvmerge"]["sha256"] = "0" * 64

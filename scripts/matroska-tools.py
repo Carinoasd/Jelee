@@ -13,6 +13,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import time
 from pathlib import Path, PurePosixPath
 import platform
 import re
@@ -137,6 +138,43 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+
+def mirror_uris(item, archive):
+    """Pinned origin first, then its pinned mirrors (same SHA256 and size)."""
+    mirror = os.environ.get("JELEE_TOOLS_MIRROR")
+    if mirror:
+        return [mirror.rstrip("/") + "/" + archive.name]
+    mirrors = item.get("mirrorURLs", [])
+    need(isinstance(mirrors, list) and len(mirrors) <= 3 and len(set(mirrors)) == len(mirrors)
+         and item["url"] not in mirrors
+         and all(isinstance(u, str) and https(u) and PurePosixPath(urlparse(u).path).name == archive.name
+                 for u in mirrors), "manifest_mirror")
+    return [item["url"]] + mirrors
+
+
+def download_from(item, archive, limit):
+    """Try every pinned source in order; repeat the round after a delay only
+    when every failure was transient. Each copy must pass the same identity."""
+    uris = mirror_uris(item, archive)
+    for attempt in range(len(runtime_tools.RETRY_DELAYS) + 1):
+        retryable = True
+        for index, uri in enumerate(uris):
+            need(https(uri), "sources and mirrors must use credential-free HTTPS")
+            try:
+                return download_one(item, archive, uri, limit)
+            except (OSError, Rejected, runtime_tools.Rejected) as error:
+                retryable = retryable and runtime_tools.transient(error)
+                final = index == len(uris) - 1
+                again = final and retryable and attempt < len(runtime_tools.RETRY_DELAYS)
+                status = getattr(error, "code", None)
+                print("matroska-tools" + ": " + archive.name + " unavailable from " + urlparse(uri).hostname + " ("
+                      + type(error).__name__ + (" " + str(status) if isinstance(status, int) else "") + "); "
+                      + ("trying the next pinned source" if not final else "retrying the pinned sources" if again
+                         else "no pinned source left"), file=sys.stderr, flush=True)
+                if final and not again:
+                    raise
+        time.sleep(runtime_tools.RETRY_DELAYS[attempt])
+
 def download(item, offline, limit=MAX_ARCHIVE):
     runtime_tools.safe_mkdir(runtime_tools.local(ROOT, ROOT / ".tools/downloads"))
     archive = cache_path(item["url"], item.get("cacheName"))
@@ -149,11 +187,10 @@ def download(item, offline, limit=MAX_ARCHIVE):
             raise Rejected("cached archive differs from manifest; removed, bootstrap again") from None
         return archive
     need(not offline, "offline archive is missing: " + archive.name)
-    uri = item["url"]
-    mirror = os.environ.get("JELEE_TOOLS_MIRROR")
-    if mirror:
-        uri = mirror.rstrip("/") + "/" + archive.name
-    need(https(uri), "sources and mirrors must use credential-free HTTPS")
+    return download_from(item, archive, limit)
+
+
+def download_one(item, archive, uri, limit):
     partial = runtime_tools.local(ROOT, archive.with_name(archive.name + "." + uuid.uuid4().hex + ".partial"))
     try:
         print("Downloading " + archive.name, flush=True)
