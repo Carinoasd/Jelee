@@ -53,8 +53,8 @@ func seedActors(t *testing.T, f jobFixture, item, source string, actors []domain
 }
 
 // G40.1: the catalog sync records the headshot of the actor at position N
-// of an item's actors fact as Profile/N: a .actors/<name>.<ext> file (Kodi
-// and Jellyfin naming, spaces as underscores, any letter case) next to the
+// of an item's actors fact as Profile/N: a .actors/<name>.<ext> file (Kodi-style
+// naming, spaces as underscores, any letter case) next to the
 // movie, in the episode, season or series folder, and the actor's NFO
 // <thumb> (a root file or an https URL, never fetched). A cast change moves
 // the rows with the positions and drops the ones no actor names any more.
