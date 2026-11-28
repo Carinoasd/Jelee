@@ -150,7 +150,12 @@ func planSummary(plan map[string]any) string {
 // list and one detail request (G48.8): the request parameter rides on the
 // same statements, so a network-restricted request costs exactly what an
 // unrestricted one does, from inside or outside the LAN. A guest request
-// adds one audit statement for its first use of a route in a minute.
+// adds one audit statement for its first use of a route in a wall-clock
+// minute (shareAccessLog.due buckets by time.Now().Truncate(time.Minute)),
+// so the warm-up pays those and the measured requests must not; an attempt
+// whose warm-up and measurement straddle a minute boundary legitimately
+// pays them again for every route first used in the new minute, and is
+// measured again instead of being asserted.
 func TestNetworkAccessStatementCountPostgres(t *testing.T) {
 	f := newContentAccessFixture(t)
 	if _, err := f.s.CreateNetworkRule(f.ctx, f.a, domain.NetworkRuleInput{LibraryID: f.other.Library.ID, Network: "lan", CIDRs: []string{}, ClientKinds: []string{}, Enabled: true}); err != nil {
@@ -211,26 +216,46 @@ func TestNetworkAccessStatementCountPostgres(t *testing.T) {
 		handler.ServeHTTP(w, r)
 		return w.Code, counter.n.Load() - before, w.Body.String()
 	}
-	// Warm the sessions' last-use records and the guest's access records.
-	for _, probe := range []string{"/api/v1/items?limit=1", "/api/v1/items/" + f.items["movie-g"], "/api/v1/items/" + f.items["movie-g"] + "/details"} {
-		request(probe, token, lanAddress)
-		request(probe, guest.Token, lanAddress)
+	probes := []string{"/api/v1/items?limit=50", "/api/v1/items?limit=50&q=movie&type=Movie", "/api/v1/items/" + f.items["movie-g"] + "/details", "/api/v1/items/" + f.items["movie-g"]}
+	measure := func() [][]int64 {
+		t.Helper()
+		// Warm the sessions' last-use records and the guest's access records.
+		for _, probe := range []string{"/api/v1/items?limit=1", "/api/v1/items/" + f.items["movie-g"], "/api/v1/items/" + f.items["movie-g"] + "/details"} {
+			request(probe, token, lanAddress)
+			request(probe, guest.Token, lanAddress)
+		}
+		out := make([][]int64, 0, len(probes))
+		for _, probe := range probes {
+			var counts []int64
+			for _, c := range []struct{ token, address string }{{token, lanAddress}, {token, wanAddress}, {guest.Token, lanAddress}} {
+				status, n, body := request(probe, c.token, c.address)
+				if status != 200 {
+					t.Fatalf("%s from %s: status %d %s", probe, c.address, status, body)
+				}
+				if c.address == wanAddress && strings.Contains(body, f.items["movie-other"]) {
+					t.Fatalf("%s: WAN response shows the LAN-only library", probe)
+				}
+				counts = append(counts, n)
+			}
+			out = append(out, counts)
+		}
+		return out
 	}
-	for _, probe := range []string{"/api/v1/items?limit=50", "/api/v1/items?limit=50&q=movie&type=Movie", "/api/v1/items/" + f.items["movie-g"] + "/details", "/api/v1/items/" + f.items["movie-g"]} {
-		var counts []int64
-		for _, c := range []struct{ token, address string }{{token, lanAddress}, {token, wanAddress}, {guest.Token, lanAddress}} {
-			status, n, body := request(probe, c.token, c.address)
-			if status != 200 {
-				t.Fatalf("%s from %s: status %d %s", probe, c.address, status, body)
-			}
-			if c.address == wanAddress && strings.Contains(body, f.items["movie-other"]) {
-				t.Fatalf("%s: WAN response shows the LAN-only library", probe)
-			}
-			counts = append(counts, n)
+	var counts [][]int64
+	for attempt := 1; ; attempt++ {
+		minute := time.Now().Truncate(time.Minute)
+		counts = measure()
+		// The attempt right after a boundary starts a fresh minute and takes
+		// seconds, so a third attempt only runs on a pathologically slow host.
+		if crossed := !time.Now().Truncate(time.Minute).Equal(minute); !crossed || attempt == 3 {
+			break
 		}
-		if counts[0] != 2 || counts[1] != 2 || counts[2] != 2 {
-			t.Errorf("%s: statements LAN %d, WAN %d, guest %d; want 2 each", probe, counts[0], counts[1], counts[2])
+		t.Logf("attempt %d straddled the minute boundary after %s; measuring again", attempt, minute.Format(time.TimeOnly))
+	}
+	for i, probe := range probes {
+		if c := counts[i]; c[0] != 2 || c[1] != 2 || c[2] != 2 {
+			t.Errorf("%s: statements LAN %d, WAN %d, guest %d; want 2 each", probe, c[0], c[1], c[2])
 		}
-		t.Logf("%s: %v SQL statements per request (LAN, WAN, guest)", probe, counts)
+		t.Logf("%s: %v SQL statements per request (LAN, WAN, guest)", probe, counts[i])
 	}
 }
