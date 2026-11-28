@@ -30,18 +30,19 @@ func clientControlSpecification(paths, schemas map[string]any) {
 		"timeZone":   map[string]any{"type": "string", "maxLength": 64, "description": "IANA name; empty means UTC. Only with a daily window."},
 	})
 	input := map[string]any{
-		"dimension":   dimension,
-		"header":      map[string]any{"type": "string", "maxLength": 256, "description": "Header name; required for and only valid with the header dimension."},
-		"match":       match,
-		"pattern":     map[string]any{"type": "string", "maxLength": 1024},
-		"caseFold":    map[string]any{"type": "boolean", "description": "Compare case-insensitively."},
-		"priority":    map[string]any{"type": "integer", "minimum": -1000000, "maximum": 1000000, "description": "Larger wins. Within one priority a deny beats an allow; an allow stops lower priorities; restrictions of the same or higher priority still apply."},
-		"action":      action,
-		"intent":      intent,
-		"rateLimit":   rate,
-		"libraries":   map[string]any{"type": "array", "maxItems": 1000, "uniqueItems": true, "items": uuid, "description": "Required for and only valid with restrict_libraries (as action or intent): the library IDs the request may still see."},
-		"scopeKind":   enum("global (default), user (scopeValues are user IDs) or client_kind (web or native, the server-issued session kind).", "global", "user", "client_kind"),
-		"scopeValues": map[string]any{"type": "array", "maxItems": 1000, "items": map[string]any{"type": "string", "minLength": 1, "maxLength": 256}},
+		"dimension": dimension,
+		"header":    map[string]any{"type": "string", "maxLength": 256, "description": "Header name; required for and only valid with the header dimension."},
+		"match":     match,
+		"pattern":   map[string]any{"type": "string", "maxLength": 1024},
+		"caseFold":  map[string]any{"type": "boolean", "description": "Compare case-insensitively."},
+		"priority":  map[string]any{"type": "integer", "minimum": -1000000, "maximum": 1000000, "description": "Larger wins. Within one priority a deny beats an allow; an allow stops lower priorities; restrictions of the same or higher priority still apply."},
+		"action":    action,
+		"intent":    intent,
+		"rateLimit": rate,
+		"libraries": map[string]any{"type": "array", "maxItems": 1000, "uniqueItems": true, "items": uuid, "description": "Required for and only valid with restrict_libraries (as action or intent): the library IDs the request may still see."},
+		"scopeKind": enum("global (default); user (scopeValues are user IDs); user_group (scopeValues are user group IDs: members of any of them, read with the session on every request; the groups must exist); library (scopeValues are library IDs; only for deny, or observe/shadow with intent deny: the gate runs before routing, so a matching request is not refused but the listed libraries are hidden from it through the unified storage filter, like missing content; hits are recorded as restrict_libraries); or client_kind (web or native, the server-issued session kind). User and group scopes never apply to logins, which have no session.",
+			"global", "user", "user_group", "library", "client_kind"),
+		"scopeValues": map[string]any{"type": "array", "maxItems": 1000, "items": map[string]any{"type": "string", "minLength": 1, "maxLength": 256}, "description": "IDs (user, user_group, library; lower case, sorted and deduplicated when stored) or session kinds (client_kind); empty for global."},
 		"window":      window,
 		"enabled":     map[string]any{"type": "boolean"},
 		"note":        map[string]any{"type": "string", "maxLength": 2048},
@@ -101,6 +102,13 @@ func clientControlSpecification(paths, schemas map[string]any) {
 		"trusted": map[string]any{"type": "boolean", "description": "Omitted keeps it."},
 	})
 	schemas["ClientKickResult"] = objectSchema(map[string]any{"sessionsRevoked": map[string]any{"type": "integer", "minimum": 0}}, "sessionsRevoked")
+	groupName := map[string]any{"type": "string", "minLength": 1, "maxLength": 128, "description": "Trimmed; no control characters; unique regardless of case (409 conflict)."}
+	schemas["UserGroup"] = objectSchema(map[string]any{
+		"id": uuid, "name": groupName, "memberCount": map[string]any{"type": "integer", "minimum": 0},
+		"members":   map[string]any{"type": "array", "maxItems": 10000, "items": uuid, "description": "Member user IDs, sorted; only when one group is read (GET ./{id})."},
+		"createdAt": instant, "updatedAt": instant,
+	}, "id", "name", "memberCount", "createdAt", "updatedAt")
+	schemas["UserGroupInput"] = objectSchema(map[string]any{"name": groupName}, "name")
 
 	cursor := map[string]any{"name": "cursor", "in": "query", "schema": map[string]any{"type": "string", "maxLength": 64}}
 	limit := map[string]any{"name": "limit", "in": "query", "schema": map[string]any{"type": "integer", "minimum": 1, "maximum": 100, "default": 50}}
@@ -110,10 +118,11 @@ func clientControlSpecification(paths, schemas map[string]any) {
 		map[string]any{"name": "since", "in": "query", "schema": instant, "description": "RFC 3339; inclusive."},
 		map[string]any{"name": "until", "in": "query", "schema": instant, "description": "RFC 3339; exclusive."},
 	}
-	routes := []struct {
+	type route struct {
 		path, method, summary, body, result, status string
 		params                                      []any
-	}{
+	}
+	routes := []route{
 		{"/policy", "get", "Read the client control policy", "", "ClientPolicy", "200", nil},
 		{"/policy", "put", "Replace the client control policy; takes effect on the next request; audited as client_control.policy_changed unless unchanged", "ClientPolicyInput", "ClientPolicy", "200", nil},
 		{"/rules", "get", "List every client rule, enabled or not, in precedence order (priority descending, then ID)", "", "ClientRule[]", "200", nil},
@@ -134,8 +143,24 @@ func clientControlSpecification(paths, schemas map[string]any) {
 		{"/clients/{id}/block", "post", "Add an exact deny rule for the client's device ID, or its user agent when it reports none, at priority 100000; audited as client_control.client_blocked", "Empty", "ClientRule", "201", nil},
 		{"/clients/{id}/kick", "post", "Revoke every active session the client used; it may log in again unless blocked; audited as client_control.client_kicked", "Empty", "ClientKickResult", "200", nil},
 	}
+	for i := range routes {
+		routes[i].path = "/api/v1/client-control" + routes[i].path
+	}
+	userParam := map[string]any{"name": "userId", "in": "path", "required": true, "schema": uuid}
+	for _, r := range []route{
+		{"", "get", "List every user group by name with its member count (G47.4)", "", "UserGroup[]", "200", nil},
+		{"", "post", "Create a user group; at most 1000 groups and a name no other group holds (409 conflict); audited as user_group.created", "UserGroupInput", "UserGroup", "201", nil},
+		{"/{id}", "get", "Read a user group with its members", "", "UserGroup", "200", nil},
+		{"/{id}", "patch", "Rename a user group; audited as user_group.renamed unless unchanged", "UserGroupInput", "UserGroup", "200", nil},
+		{"/{id}", "delete", "Delete a user group and its memberships; refused with 409 user_group_in_use while a client rule (enabled or not) is scoped to it; audited as user_group.deleted; empty body", "", "", "204", nil},
+		{"/{id}/members/{userId}", "put", "Add an account (not deleted, not a share guest; else 404) to a user group; applies to its next request; a member already present is a no-op; at most 10000 members (409 conflict); audited as user_group.member_added", "Empty", "UserGroup", "200", []any{userParam}},
+		{"/{id}/members/{userId}", "delete", "Remove an account from a user group; applies to its next request; a non-member is a no-op; audited as user_group.member_removed; empty body", "", "UserGroup", "200", []any{userParam}},
+	} {
+		r.path = "/api/v1/user-groups" + r.path
+		routes = append(routes, r)
+	}
 	for _, route := range routes {
-		path := "/api/v1/client-control" + route.path
+		path := route.path
 		op := operation(route.summary, route.status, "400", "401", "403", "404", "409", "413", "415", "429", "503")
 		op["security"] = []any{map[string]any{"bearer": []string{}}}
 		op["x-jelee-role"] = "administrator"

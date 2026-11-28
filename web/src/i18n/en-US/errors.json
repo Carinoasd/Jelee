@@ -27,6 +27,7 @@
     "devModeToggleUnavailable": "This developer mode option is not available in this version.",
     "conflict": "This was changed elsewhere or already exists. Reload and try again.",
     "lastAdmin": "The last administrator cannot be removed, disabled or demoted.",
+    "userGroupInUse": "A client control rule is scoped to this user group. Change or delete the rule first.",
     "exportLimit": "Too many rows to export. Narrow the date range.",
     "webhookTargetDenied": "This address is not allowed as a webhook target.",
     "shareUnavailable": "This share link does not exist, was revoked or has expired.",

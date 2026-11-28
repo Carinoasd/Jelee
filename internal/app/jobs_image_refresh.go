@@ -14,8 +14,9 @@ type ImageRefreshJobRepository interface {
 }
 
 // NewJobsWithImageRefresh lets base report image_refresh jobs through
-// repository. admit is true only where remote fetching and the persistent
-// image store are configured; otherwise a submission is
+// repository. admit is true where the server's runner can handle any rows:
+// remote rows need remote fetching and the persistent image store, local
+// and NFO rows only the image module (G40.7). Otherwise a submission is
 // domain.ErrImageUnavailable while the progress of earlier jobs stays
 // readable.
 func NewJobsWithImageRefresh(base *Jobs, repository ImageRefreshJobRepository, admit bool) (*Jobs, error) {

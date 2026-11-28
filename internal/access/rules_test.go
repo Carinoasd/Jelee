@@ -42,7 +42,7 @@ func baseRequest() Request {
 		IP: netip.MustParseAddr("203.0.113.9"), APIKeyFingerprint: "sha256:abcd",
 		Headers:   http.Header{"X-Client-Name": {"Infuse-Direct"}},
 		Principal: Principal{UserID: "u1", SessionID: "s1", Kind: ClientNative},
-		Groups:    []string{"family"}, LibraryID: "lib-movies", Known: true, Time: noon,
+		Groups:    []string{"family"}, Known: true, Time: noon,
 	}
 }
 
@@ -433,8 +433,6 @@ func TestScopes(t *testing.T) {
 		{scoped(ScopeUser, "u2"), VerdictAllow},
 		{scoped(ScopeGroup, "kids", "family"), VerdictDeny},
 		{scoped(ScopeGroup, "kids"), VerdictAllow},
-		{scoped(ScopeLibrary, "lib-movies"), VerdictDeny},
-		{scoped(ScopeLibrary, "lib-music"), VerdictAllow},
 		{scoped(ScopeClientKind, string(ClientNative)), VerdictDeny},
 		{scoped(ScopeClientKind, string(ClientWeb)), VerdictAllow},
 	}
@@ -443,10 +441,90 @@ func TestScopes(t *testing.T) {
 			t.Errorf("scope %+v: %v, want %v", tc.rule.Scope, v, tc.want)
 		}
 	}
-	req := baseRequest()
-	req.LibraryID = ""
-	if v := verdict(t, mustCompile(t, testOptions(), scoped(ScopeLibrary, "lib-movies")), req); v != VerdictAllow {
-		t.Fatal("library rule applied to a request without a library")
+	// A library-scoped deny never refuses the request; it hides its libraries.
+	d := mustCompile(t, testOptions(), scoped(ScopeLibrary, "lib-movies", "lib-kids")).Evaluate(baseRequest())
+	if d.Verdict != VerdictAllow || !slices.Equal(d.HiddenLibraries, []string{"lib-kids", "lib-movies"}) || !slices.Equal(d.Rules, []string{"s"}) {
+		t.Fatalf("library scope: %+v", d.Outcome)
+	}
+	if len(d.Matched) != 1 || !d.Matched[0].Library {
+		t.Fatalf("library hit not marked: %+v", d.Matched)
+	}
+	other := baseRequest()
+	other.AppName = "Kodi"
+	if d := mustCompile(t, testOptions(), scoped(ScopeLibrary, "lib-movies")).Evaluate(other); d.HiddenLibraries != nil || len(d.Matched) != 0 {
+		t.Fatalf("library rule applied to a non-matching client: %+v", d)
+	}
+}
+
+// G47.4: a library-scoped deny takes part in the precedence walk like a deny
+// (an allow of a higher priority stops it, the same priority does not), is
+// only valid for deny, previews through observe and is lifted by exemptions.
+func TestLibraryScopePrecedence(t *testing.T) {
+	lib := func(id string, priority int, libraries ...string) Rule {
+		r := deny(id, DimAppName, MatchExact, "Infuse")
+		r.Priority, r.Scope = priority, Scope{Kind: ScopeLibrary, Values: libraries}
+		return r
+	}
+	allow := func(priority int) Rule {
+		r := deny("allow", DimDeviceID, MatchExact, "dev-123")
+		r.Action, r.Priority = ActionAllow, priority
+		return r
+	}
+	hiddenBy := func(rules ...Rule) []string {
+		t.Helper()
+		return mustCompile(t, testOptions(), rules...).Evaluate(baseRequest()).HiddenLibraries
+	}
+	if got := hiddenBy(lib("a", 5, "l1"), allow(10)); got != nil {
+		t.Errorf("higher allow did not stop the library deny: %v", got)
+	}
+	if got := hiddenBy(lib("a", 10, "l1"), allow(10)); !slices.Equal(got, []string{"l1"}) {
+		t.Errorf("same-priority allow beat the library deny: %v", got)
+	}
+	if got := hiddenBy(lib("a", 20, "l1", "l2"), lib("b", 0, "l2", "l3"), allow(10)); !slices.Equal(got, []string{"l1", "l2"}) {
+		t.Errorf("walk: %v", got)
+	}
+	if got := hiddenBy(lib("a", 0, "l2"), lib("b", 0, "l1", "l2")); !slices.Equal(got, []string{"l1", "l2"}) {
+		t.Errorf("union: %v", got)
+	}
+	// A request-level deny still refuses the request.
+	global := deny("g", DimUserAgent, MatchPrefix, "Infuse")
+	if d := mustCompile(t, testOptions(), lib("a", 0, "l1"), global).Evaluate(baseRequest()); d.Verdict != VerdictDeny || d.HiddenLibraries != nil {
+		t.Errorf("request deny: %+v", d.Outcome)
+	}
+	// Every non-deny action, each with exactly the fields it needs, so the
+	// only reason to refuse it is the library scope.
+	for _, action := range []Action{ActionAllow, ActionReadOnly, ActionRateLimit, ActionForceRelogin, ActionRestrictLibraries} {
+		r := lib("x", 0, "l1")
+		r.Action = action
+		switch action {
+		case ActionRateLimit:
+			r.RateLimit = &RateLimit{Requests: 1, Per: time.Second}
+		case ActionRestrictLibraries:
+			r.Libraries = []string{"l1"}
+		}
+		global := r
+		global.Scope = Scope{}
+		if _, err := Compile([]Rule{global}, testOptions()); err != nil {
+			t.Fatalf("global %s does not compile: %v", action, err)
+		}
+		if _, err := Compile([]Rule{r}, testOptions()); !errors.Is(err, ErrInvalidRule) {
+			t.Errorf("library scoped %s compiled: %v", action, err)
+		}
+	}
+	observed := lib("o", 0, "l1")
+	observed.Action, observed.Intent = ActionObserve, ActionDeny
+	d := mustCompile(t, testOptions(), observed).Evaluate(baseRequest())
+	if d.HiddenLibraries != nil || d.Simulated == nil || !slices.Equal(d.Simulated.HiddenLibraries, []string{"l1"}) || len(d.Observed) != 1 || !d.Observed[0].Library {
+		t.Errorf("observe: %+v simulated %+v", d, d.Simulated)
+	}
+	observed.Intent = ActionReadOnly
+	if _, err := Compile([]Rule{observed}, testOptions()); !errors.Is(err, ErrInvalidRule) {
+		t.Errorf("library scoped observe with intent read_only compiled: %v", err)
+	}
+	admin := baseRequest()
+	admin.Principal.Admin = true
+	if d := mustCompile(t, DefaultOptions(), lib("a", 0, "l1")).Evaluate(admin); d.HiddenLibraries != nil || d.Exempt != ExemptAdmin || len(d.Matched) != 1 {
+		t.Errorf("exempt administrator: %+v", d)
 	}
 }
 
@@ -536,7 +614,7 @@ func TestObserveAndShadow(t *testing.T) {
 	if d.Verdict != VerdictAllow || d.ReadOnly || len(d.Matched) != 0 {
 		t.Fatalf("record-only rules enforced: %+v", d)
 	}
-	if !slices.Equal(d.Observed, []Hit{{"obs", ActionDeny}}) || !slices.Equal(d.Shadowed, []Hit{{"sh", ActionReadOnly}}) {
+	if !slices.Equal(d.Observed, []Hit{{RuleID: "obs", Action: ActionDeny}}) || !slices.Equal(d.Shadowed, []Hit{{RuleID: "sh", Action: ActionReadOnly}}) {
 		t.Fatalf("hits: %+v %+v", d.Observed, d.Shadowed)
 	}
 	if d.Simulated == nil || d.Simulated.Verdict != VerdictDeny || !slices.Equal(d.Simulated.Rules, []string{"obs"}) {

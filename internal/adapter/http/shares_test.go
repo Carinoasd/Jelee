@@ -265,10 +265,10 @@ func TestGuestCheckAndAccessLog(t *testing.T) {
 		t.Fatal("refusals are recorded apart")
 	}
 	clock := &Server{accessNow: func() time.Time { return now }}
-	if scope := clock.requestScope("::ffff:192.168.1.2", access.ClientWeb, []string{}); scope.IP != netip.MustParseAddr("192.168.1.2") || !scope.LAN() || scope.Libraries == nil || scope.Kind != access.ClientWeb || !scope.At.Equal(now) {
+	if scope := clock.requestScope("::ffff:192.168.1.2", access.ClientWeb, clientScope{libraries: []string{}}); scope.IP != netip.MustParseAddr("192.168.1.2") || !scope.LAN() || scope.Libraries == nil || scope.Kind != access.ClientWeb || !scope.At.Equal(now) {
 		t.Fatalf("scope %+v", scope)
 	}
-	if scope := (&Server{}).requestScope("not an address", access.ClientNative, nil); scope.IP.IsValid() || scope.LAN() || scope.Libraries != nil || scope.At.IsZero() {
+	if scope := (&Server{}).requestScope("not an address", access.ClientNative, clientScope{}); scope.IP.IsValid() || scope.LAN() || scope.Libraries != nil || scope.At.IsZero() {
 		t.Fatalf("scope without address %+v", scope)
 	}
 }

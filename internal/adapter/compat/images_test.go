@@ -76,7 +76,7 @@ type imageHarness struct {
 
 func newImageHarness(t *testing.T, hidden int) *imageHarness {
 	t.Helper()
-	images := &fakeImages{available: map[string]bool{"Primary/0": true, "Backdrop/0": true, "Backdrop/2": true, "ClearLogo/0": true, "Thumb/0": true}}
+	images := &fakeImages{available: map[string]bool{"Primary/0": true, "Backdrop/0": true, "Backdrop/2": true, "ClearLogo/0": true, "Thumb/0": true, "Profile/3": true}}
 	h := newLibraryHarnessConfig(t, hidden, func(o *LibraryOptions) { o.DirectPlay, o.Images = true, images })
 	return &imageHarness{libraryHarness: h, images: images}
 }
@@ -171,6 +171,8 @@ func TestImageRoutesServeThroughPipeline(t *testing.T) {
 		"/compat/Items/" + movie + "/Images/Backdrop/":             "jpeg Backdrop/0",
 		"/compat/Items/" + movie + "/Images/Logo":                  "jpeg ClearLogo/0",
 		"/compat/Items/" + movie + "/Images/Thumb":                 "jpeg Thumb/0",
+		// G40.1: Profile is the cast headshot gallery, by actor position.
+		"/compat/Items/" + movie + "/Images/Profile/3": "jpeg Profile/3",
 	} {
 		if w := h.get(target, nativeToken); w.Code != http.StatusOK || w.Body.String() != body {
 			t.Fatalf("%s: %d %q", target, w.Code, w.Body)

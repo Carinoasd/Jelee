@@ -5,10 +5,13 @@ import (
 	"time"
 )
 
-// Image refresh (G40.9, G40.10): one image_refresh job fetches the remote
-// artwork of one library that has no stored content yet, in ascending image
-// row order, and records a resumable cursor with its counters. Locked and
-// manual rows are never candidates and never written.
+// Image refresh (G40.9, G40.10, G40.7): one image_refresh job fills the
+// content columns of the image rows of one library that have none yet, in
+// ascending image row order, and records a resumable cursor with its
+// counters. Remote rows are fetched into the image store (only where remote
+// fetching is configured); local and NFO rows, which name a library file,
+// are read in place to learn their size, format, digest and colors. Locked
+// and manual rows are never candidates and never written.
 
 // JobImageRefresh is the job kind of an image refresh.
 const JobImageRefresh = "image_refresh"
@@ -17,11 +20,18 @@ const JobImageRefresh = "image_refresh"
 // fetch is checkpointed on its own, so this only bounds a read.
 const ImageRefreshBatchSize = 32
 
+// ImageRefreshScope selects the candidate rows a worker can handle: Remote
+// rows need a fetcher, Local (local and NFO file) rows a file reader.
+type ImageRefreshScope struct {
+	Remote, Local bool
+}
+
 // ImageRefreshCounts classifies the rows a run finished with. Fetched rows
-// received content; Failed rows recorded a fetch failure; Deferred rows
-// were still inside the retry delay of an earlier failure and were not
-// fetched; Skipped rows changed while they were fetched (locked, manual,
-// another URL, content already present or deleted) and were left alone.
+// received content (downloaded, or read from the library file); Failed rows
+// recorded a failure; Deferred rows were still inside the retry delay of an
+// earlier failure and were not tried; Skipped rows changed while they were
+// handled (locked, manual, another URL or file, content already present or
+// deleted) and were left alone.
 type ImageRefreshCounts struct {
 	Fetched  int
 	Failed   int
@@ -42,13 +52,17 @@ type ImageRefreshJobState struct {
 	UpdatedAt     time.Time `json:"updatedAt"`
 }
 
-// ImageRefreshCandidate is one remote row without content. Failures counts
-// the earlier failed fetches of the same URL; Deferred is true while the
-// retry delay of the last one has not passed.
+// ImageRefreshCandidate is one row without content. A remote row carries
+// its URL; a local or NFO row carries File, the row as the file reader needs
+// it (root path, relative path and the file size and time the scan
+// recorded). Failures counts the earlier failures of the same URL or file
+// version; Deferred is true while the retry delay of the last one has not
+// passed.
 type ImageRefreshCandidate struct {
 	ImageID  string
 	ItemID   string
 	URL      string
+	File     *ItemImage
 	Failures int
 	Deferred bool
 }
@@ -60,25 +74,44 @@ func (ImageRefreshCandidate) String() string { return "image refresh candidate (
 func (ImageRefreshCandidate) GoString() string { return "image refresh candidate (redacted)" }
 
 // ImageRefreshResult is the outcome of one candidate. Exactly one of Content
-// (fetched), Failure (failed) or Deferred is set. RetryDelay is how long a
-// failure defers the next attempt and Failures the failure count to store.
+// (fetched or read), Failure (failed), Deferred or Changed (the library file
+// no longer matched the row, which the next scan updates) is set.
+// RetryDelay is how long a failure defers the next attempt and Failures the
+// failure count to store.
 type ImageRefreshResult struct {
 	Candidate  ImageRefreshCandidate
 	Content    *ItemImageContent
 	Failure    *ImageFetchFailure
 	Deferred   bool
+	Changed    bool
 	Failures   int
 	RetryDelay time.Duration
 }
 
+// ValidImageRefreshCandidate checks that a candidate is either a remote row
+// with its URL or a local or NFO row naming a library file it was scanned
+// with.
+func ValidImageRefreshCandidate(c ImageRefreshCandidate) bool {
+	if !ValidID(c.ImageID) || !ValidID(c.ItemID) {
+		return false
+	}
+	if c.File == nil {
+		return ValidItemImageRemoteURL(c.URL)
+	}
+	f := c.File
+	return c.URL == "" && f.ID == c.ImageID && f.ItemID == c.ItemID && ValidID(f.LibraryID) &&
+		(f.SourceKind == ImageSourceLocal || f.SourceKind == ImageSourceNFO) && ValidID(f.RootID) && f.RootPath != "" &&
+		ValidItemImageRelativePath(f.RelativePath) && ValidItemImageFileName(f.RelativePath) &&
+		f.SourceSize != nil && f.SourceModifiedUnixNano != nil && *f.SourceSize >= 0
+}
+
 // ValidImageRefreshResult checks one result before it reaches storage.
 func ValidImageRefreshResult(r ImageRefreshResult) bool {
-	c := r.Candidate
-	if !ValidID(c.ImageID) || !ValidID(c.ItemID) || !ValidItemImageRemoteURL(c.URL) {
+	if !ValidImageRefreshCandidate(r.Candidate) || r.Changed && r.Candidate.File == nil {
 		return false
 	}
 	set := 0
-	for _, present := range []bool{r.Content != nil, r.Failure != nil, r.Deferred} {
+	for _, present := range []bool{r.Content != nil, r.Failure != nil, r.Deferred, r.Changed} {
 		if present {
 			set++
 		}
@@ -96,8 +129,11 @@ func ValidImageRefreshResult(r ImageRefreshResult) bool {
 	return true
 }
 
-// ImageFetchFailure is a per-row fetch failure with a stable, log-safe
-// reason. It never carries the URL, host, headers or response bytes.
+// ImageFetchFailure is a per-row failure with a stable, log-safe reason. It
+// never carries the URL, host, path, headers or response bytes. Reading a
+// library file uses the same reasons: not_found (missing, not a regular
+// file or outside its root), too_large, unsupported (not a decodable image),
+// busy, timeout and unavailable (any other read error).
 // Permanent failures (the source answered and refused, or sent something
 // that is not a usable image) wait longer before the next attempt than
 // transient ones (rate limits, outages, timeouts, a busy processor).

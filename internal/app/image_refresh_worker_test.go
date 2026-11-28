@@ -19,14 +19,19 @@ type refreshExecution struct {
 	records   int
 	nextErr   error
 	recordErr error
+	scopes    []domain.ImageRefreshScope
 }
 
-func (r *refreshExecution) NextImageRefreshBatch(_ context.Context, _ domain.JobLease, limit int) ([]domain.ImageRefreshCandidate, error) {
+func (r *refreshExecution) NextImageRefreshBatch(_ context.Context, _ domain.JobLease, limit int, scope domain.ImageRefreshScope) ([]domain.ImageRefreshCandidate, error) {
 	if r.nextErr != nil {
 		return nil, r.nextErr
 	}
+	r.scopes = append(r.scopes, scope)
 	var out []domain.ImageRefreshCandidate
 	for _, row := range r.rows {
+		if row.File == nil && !scope.Remote || row.File != nil && !scope.Local {
+			continue
+		}
 		if row.ImageID > r.cursor && len(out) < limit {
 			out = append(out, row)
 		}
@@ -234,5 +239,93 @@ func TestJobsImageRefreshAdmission(t *testing.T) {
 	}
 	if _, _, err := on.SubmitImageRefresh(context.Background(), actor, library, "k", domain.JobPriorityBackground); err != nil || repo.submits != 1 {
 		t.Fatal("admission", err)
+	}
+}
+
+type fakeItemImageFileReader struct {
+	calls []string
+	read  func(ctx context.Context, file domain.ItemImage) (domain.ItemImageContent, error)
+}
+
+func (f *fakeItemImageFileReader) DescribeItemImageFile(ctx context.Context, file domain.ItemImage) (domain.ItemImageContent, error) {
+	f.calls = append(f.calls, file.RelativePath)
+	return f.read(ctx, file)
+}
+
+// refreshFileRow is a local file candidate between the remote rows of
+// refreshRows (IDs of the form ...-9000-...).
+func refreshFileRow(n int) domain.ImageRefreshCandidate {
+	id := fmt.Sprintf("00000000-0000-4000-8000-%012d", n)
+	item := "00000000-0000-4000-9000-000000000001"
+	size, modified := int64(10), int64(1)
+	return domain.ImageRefreshCandidate{ImageID: id, ItemID: item, File: &domain.ItemImage{ID: id, ItemID: item, LibraryID: "00000000-0000-4000-9000-000000000002",
+		Type: "Primary", SourceKind: domain.ImageSourceLocal, RootID: "00000000-0000-4000-9000-000000000003", RootPath: "/media",
+		RelativePath: fmt.Sprintf("movie-%d/poster.jpg", n), SourceSize: &size, SourceModifiedUnixNano: &modified}}
+}
+
+// G40.7: library file rows go to the file reader, remote rows to the
+// fetcher; a changed file is skipped without a failure, a per-file failure
+// is recorded with its retry delay and never stops the run, and each kind
+// is only asked for where the worker can handle it.
+func TestImageRefreshWorkerReadsLibraryFiles(t *testing.T) {
+	rows := []domain.ImageRefreshCandidate{refreshRows(1)[0], refreshFileRow(2), refreshFileRow(3), refreshFileRow(4)}
+	rows[0].URL = "https://img.example/remote.png"
+	repo := &refreshExecution{rows: rows}
+	reader := &fakeItemImageFileReader{read: func(_ context.Context, file domain.ItemImage) (domain.ItemImageContent, error) {
+		switch file.ID {
+		case rows[2].ImageID:
+			return domain.ItemImageContent{}, domain.ErrConflict
+		case rows[3].ImageID:
+			return domain.ItemImageContent{}, &domain.ImageFetchFailure{Reason: domain.ImageFetchUnsupported, Permanent: true}
+		}
+		return refreshContent(), nil
+	}}
+	// Local-only mode: no fetcher, the reader handles the file rows and the
+	// remote row is never asked for.
+	w, err := NewImageRefreshWorker(nil, repo, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w = w.WithFileReader(reader)
+	if scope := w.Scope(); scope.Remote || !scope.Local {
+		t.Fatalf("scope %+v", scope)
+	}
+	if err := w.Run(context.Background(), refreshLease()); err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.results) != 3 || len(reader.calls) != 3 || repo.scopes[0] != (domain.ImageRefreshScope{Local: true}) {
+		t.Fatalf("local-only run: results=%d reads=%d scopes=%v", len(repo.results), len(reader.calls), repo.scopes)
+	}
+	if repo.results[0].Content == nil || !repo.results[1].Changed || repo.results[1].Failure != nil ||
+		repo.results[2].Failure == nil || repo.results[2].Failures != 1 || repo.results[2].RetryDelay != domain.ImageFetchPermanentRetryDelay {
+		t.Fatalf("classification: %+v", repo.results)
+	}
+	// With a fetcher too, both kinds are read in one ID order.
+	repo = &refreshExecution{rows: rows}
+	fetcher := &fakeItemImageFetcher{fetch: func(context.Context, string) (domain.ItemImageContent, error) { return refreshContent(), nil }}
+	reader.calls = nil
+	both, _ := NewImageRefreshWorker(fetcher, repo, 0)
+	both = both.WithFileReader(reader)
+	if err := both.Run(context.Background(), refreshLease()); err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.results) != 4 || len(fetcher.calls) != 1 || len(reader.calls) != 3 || repo.results[0].Content == nil || repo.results[0].Candidate.File != nil {
+		t.Fatalf("mixed run: results=%d fetches=%d reads=%d", len(repo.results), len(fetcher.calls), len(reader.calls))
+	}
+	// An error that is not about one file stops the run.
+	boom := errors.New("boom")
+	repo = &refreshExecution{rows: rows}
+	reader.read = func(context.Context, domain.ItemImage) (domain.ItemImageContent, error) {
+		return domain.ItemImageContent{}, boom
+	}
+	both, _ = NewImageRefreshWorker(fetcher, repo, 0)
+	both = both.WithFileReader(reader)
+	if err := both.Run(context.Background(), refreshLease()); !errors.Is(err, boom) || repo.cursor != rows[0].ImageID {
+		t.Fatal("reader error", err, repo.cursor)
+	}
+	// A changed result is only valid for a file row.
+	remote := domain.ImageRefreshResult{Candidate: rows[0], Changed: true}
+	if domain.ValidImageRefreshResult(remote) {
+		t.Fatal("changed remote row accepted")
 	}
 }

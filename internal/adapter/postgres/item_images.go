@@ -240,8 +240,9 @@ func (s *Store) ResolveItemImageSources(parent context.Context, actor domain.Act
 // selected usable source of each image slot in one statement, so a listing
 // page costs a single read (no per-item queries). Visibility is userID's
 // library grant, evaluated in the same statement as the image rows like the
-// catalog listings; invisible and missing items are absent. Chapter slots
-// and gallery indexes from galleryMax on are left out.
+// catalog listings; invisible and missing items are absent. Chapter and
+// Profile (cast headshot) slots and gallery indexes from galleryMax on are
+// left out.
 func (s *Store) ItemImageSummaries(ctx context.Context, userID string, itemIDs []string, galleryMax int) (map[string][]domain.ItemImageSummary, error) {
 	if ctx == nil || !domain.ValidID(userID) || len(itemIDs) > domain.ItemImageSummaryItemsMax ||
 		galleryMax < 1 || galleryMax > domain.ItemImageSummaryGalleryMax {
@@ -260,7 +261,7 @@ func (s *Store) ItemImageSummaries(ctx context.Context, userID string, itemIDs [
 SELECT DISTINCT ON (g.item_id,g.image_type,g.image_index) g.item_id::text,g.image_type,g.image_index,g.id::text,g.updated_at,
  g.content_sha256,g.width,g.height,g.source_mtime_unix_nano,g.source_size
  FROM principal u JOIN items i ON i.id=ANY(@ids::uuid[])
- JOIN item_images g ON g.item_id=i.id AND g.library_id=i.library_id AND g.image_type<>'Chapter' AND g.image_index<@gallery
+ JOIN item_images g ON g.item_id=i.id AND g.library_id=i.library_id AND g.image_type NOT IN ('Chapter','Profile') AND g.image_index<@gallery
   AND (g.root_id IS NOT NULL OR g.content_sha256 IS NOT NULL)
  WHERE `+itemVisibleSQL("@rq", "i.library_id", "i.id")+`
  ORDER BY g.item_id,g.image_type,g.image_index,`+itemImageServePriority, pgx.NamedArgs{"user": userID, "ids": itemIDs, "gallery": galleryMax, "rq": requestScopeArg(ctx)})

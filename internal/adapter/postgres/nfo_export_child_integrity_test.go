@@ -184,8 +184,11 @@ func TestNFOExportChildIntegrityMigrationRoundTrip(t *testing.T) {
 		}
 	}
 	insert("good", export.ID)
-	exists := `SELECT count(*) FROM pg_constraint WHERE conname='jobs_export_job_fkey'`
-	triggers := `SELECT count(*) FROM pg_trigger WHERE tgname IN ('guard_job_export_parent','guard_job_export_children')`
+	// Scoped to the fixture's schema: other schemas in the shared test
+	// database (parallel tests, leftovers of an interrupted run) may hold
+	// the same constraint and trigger names.
+	exists := `SELECT count(*) FROM pg_constraint WHERE conname='jobs_export_job_fkey' AND connamespace=current_schema()::regnamespace`
+	triggers := `SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid WHERE t.tgname IN ('guard_job_export_parent','guard_job_export_children') AND c.relnamespace=current_schema()::regnamespace`
 	var fk, tg int
 	if err := f.s.Pool.QueryRow(f.ctx, exists).Scan(&fk); err != nil || fk != 1 {
 		t.Fatal("foreign key missing", err)

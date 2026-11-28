@@ -77,7 +77,9 @@ var (
 	webhookParam = map[string]string{"id": "opaque"}
 	// shareParam names a share link or a network rule, never media.
 	shareParam = map[string]string{"id": "opaque"}
-	noParams   = map[string]string{}
+	// groupMemberParam names a user group and an account, never media.
+	groupMemberParam = map[string]string{"id": "opaque", "userId": "self"}
+	noParams         = map[string]string{}
 )
 
 func leakRouteTable() map[string]leakRoute {
@@ -361,8 +363,16 @@ func leakRouteTable() map[string]leakRoute {
 		"PATCH /api/v1/client-control/clients/{id}":      admin(webhookParam),
 		"POST /api/v1/client-control/clients/{id}/block": admin(webhookParam),
 		"POST /api/v1/client-control/clients/{id}/kick":  admin(webhookParam),
-		"PUT /api/v1/access/policy":                      admin(noParams),
-		"GET /api/v1/access/parental-ratings":            admin(noParams),
+		// G47.4 user groups: administrator-only, never media.
+		"GET /api/v1/user-groups":                          admin(noParams),
+		"POST /api/v1/user-groups":                         admin(noParams),
+		"GET /api/v1/user-groups/{id}":                     admin(webhookParam),
+		"PATCH /api/v1/user-groups/{id}":                   admin(webhookParam),
+		"DELETE /api/v1/user-groups/{id}":                  admin(webhookParam),
+		"PUT /api/v1/user-groups/{id}/members/{userId}":    admin(groupMemberParam),
+		"DELETE /api/v1/user-groups/{id}/members/{userId}": admin(groupMemberParam),
+		"PUT /api/v1/access/policy":                        admin(noParams),
+		"GET /api/v1/access/parental-ratings":              admin(noParams),
 		// G48.4 rating codes and time windows, G48.7 grant matrix, bulk
 		// changes and templates.
 		"PUT /api/v1/access/parental-ratings":           admin(noParams),
@@ -1149,7 +1159,7 @@ func (f leakIDs) assertNoMarkers(t *testing.T, route string, response leakRespon
 // leakMechanisms are the ways the fixture's hidden item is hidden from the
 // viewer (G48.1, G48.4). Every mechanism goes through the unified filter, so
 // the same traversal must find zero leaks for each.
-var leakMechanisms = []string{"library_grant", "item_rule", "parental_rating", "blocked_tag", "blocked_keyword", "time_window", "network_rule", "client_restrict_libraries", "share_scope"}
+var leakMechanisms = []string{"library_grant", "item_rule", "parental_rating", "blocked_tag", "blocked_keyword", "time_window", "network_rule", "client_restrict_libraries", "client_library_scope", "share_scope"}
 
 // leakNow is the request time of every traversal (WithAccessClock): a
 // Wednesday, 18:30 in Taipei. The time_window mechanism hides the item
@@ -1164,17 +1174,23 @@ func leakHideBy(t *testing.T, ctx context.Context, store *postgres.Store, f *lea
 	switch mechanism {
 	case "library_grant":
 		return
-	case "network_rule", "client_restrict_libraries":
+	case "network_rule", "client_restrict_libraries", "client_library_scope":
 		// The viewer is granted the hidden library, which only the request
 		// restriction hides (G48.5): the whole library stays out.
 		if _, err := store.Pool.Exec(ctx, `INSERT INTO library_acl(user_id,library_id) VALUES($1::uuid,$2::uuid)`, f.viewer, f.library[leakHidden]); err != nil {
 			t.Fatal(err)
 		}
 		var err error
-		if mechanism == "network_rule" {
+		switch mechanism {
+		case "network_rule":
 			// Test requests come from 192.0.2.1, outside any LAN.
 			_, err = store.CreateNetworkRule(ctx, f.admin, domain.NetworkRuleInput{LibraryID: f.library[leakHidden], Network: "lan", CIDRs: []string{}, ClientKinds: []string{}, Enabled: true})
-		} else {
+		case "client_library_scope":
+			// G47.4: a deny scoped to the hidden library hides it from
+			// every matching request instead of refusing the request.
+			_, err = store.CreateClientRule(ctx, f.admin, domain.ClientRuleInput{Dimension: "ip", Match: "cidr", Pattern: "0.0.0.0/0", Action: "deny",
+				ScopeKind: "library", ScopeValues: []string{f.library[leakHidden]}, Enabled: true})
+		default:
 			_, err = store.CreateClientRule(ctx, f.admin, domain.ClientRuleInput{Dimension: "ip", Match: "cidr", Pattern: "0.0.0.0/0", Action: "restrict_libraries",
 				Libraries: []string{f.library[leakVisible]}, ScopeKind: "user", ScopeValues: []string{f.viewer}, Enabled: true})
 		}

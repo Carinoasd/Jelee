@@ -58,6 +58,7 @@ var errorCodeStatuses = map[string][]int{
 	"jobs_busy":                  {503},
 	"login_challenge_invalid":    {401},
 	"last_admin":                 {409},
+	"user_group_in_use":          {409},
 	"lookup_timeout":             {504},
 	"metadata_unavailable":       {503},
 	"method_not_allowed":         {405},

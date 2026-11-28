@@ -45,7 +45,8 @@ var metadataBackupTables = map[string][]string{
 	"access_policy": {"access_policy"}, "parental_rating": {"parental_ratings"}, "user_item_access_rule": {"user_item_access_rules"}, "user_blocked_tag": {"user_blocked_tags"},
 	"user_blocked_keyword": {"user_blocked_keywords"}, "user_access_window": {"user_access_windows"}, "access_template": {"access_templates", "access_template_libraries"},
 	"client_control_policy": {"client_control_policy"}, "client_rule": {"client_rules"}, "library_network_rule": {"library_network_rules"},
-	"webhook": {"webhooks"}, "scan_schedule": {"scan_schedules", "job_schedules"},
+	"user_group": {"user_groups", "user_group_members"},
+	"webhook":    {"webhooks"}, "scan_schedule": {"scan_schedules", "job_schedules"},
 	"collection": {"collections"}, "collection_item": {"collection_items"}, "playlist": {"playlists"}, "playlist_item": {"playlist_items"},
 	"user_preference": {"user_preferences"}, "user_version_preference": {"user_version_preferences"}, "site_appearance": {"site_appearance"}, "site_plugins": {"site_plugins"}, "audit_retention": {"audit_retention"},
 }
@@ -155,6 +156,10 @@ func metadataExportQueries(passwordHashes bool) []metadataExportQuery {
 		{"access_template", `SELECT to_jsonb(x)::text FROM (SELECT t.id,t.name,t.rating_max,t.block_unrated,t.blocked_tags,t.blocked_keywords,t.created_at,t.updated_at,
  ARRAY(SELECT l.library_id FROM access_template_libraries l WHERE l.template_id=t.id ORDER BY l.library_id) AS library_ids FROM access_templates t) x ORDER BY x.id`},
 		{"client_control_policy", `SELECT to_jsonb(x)::text FROM (SELECT unknown_clients,exempt_admins,exempt_loopback FROM client_control_policy WHERE id) x`},
+		// User groups (G47.4) with their members, so rules scoped to a group
+		// come back with it.
+		{"user_group", `SELECT to_jsonb(x)::text FROM (SELECT g.id,g.name,g.created_at,g.updated_at,
+ ARRAY(SELECT m.user_id FROM user_group_members m WHERE m.group_id=g.id AND ` + notGuestSQL("m.user_id") + ` ORDER BY m.user_id) AS member_ids FROM user_groups g) x ORDER BY x.id`},
 		// Hit counters are observations, not configuration.
 		{"client_rule", `SELECT to_jsonb(x)::text FROM (SELECT id,dimension,header_name,match_kind,pattern,case_fold,priority,action,intent,rate_requests,rate_period_seconds,scope_kind,scope_values,window_from,window_until,daily_start,daily_end,weekdays,time_zone,enabled,note,created_by,created_at,updated_at,libraries FROM client_rules) x ORDER BY x.id`},
 		{"library_network_rule", `SELECT to_jsonb(x)::text FROM (SELECT id,library_id,network,cidrs,client_kinds,include_admins,enabled,note,created_by,created_at,updated_at FROM library_network_rules) x ORDER BY x.id`},

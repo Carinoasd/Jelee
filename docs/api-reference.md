@@ -55,6 +55,7 @@ OpenAPI 中的 Jelee 扩展字段：
 | `/api/v1/admin` | 自愈修复与回滚，见[修复](repair.md) | P23 |
 | `/api/v1/webhooks` | Webhook 端点、投递记录、重放，见 [Webhook](webhooks.md) | P24 |
 | `/api/v1/client-control` | 客户端管控策略、规则、命中记录、已知客户端，见[客户端管控](client-control.md) | P25 |
+| `/api/v1/user-groups` | 用户组与成员（客户端管控规则的 `user_group` 作用范围，G47.4），见[客户端管控](client-control.md#使用者群組g474) | P09 |
 | `/api/v1/shares` | 分享链接管理、兑换、当前分享 | P03、P26、P27 |
 | `/api/v1/site` | 站点外观、插件设置、导入导出 | P28 |
 | `/metrics` | Prometheus 指标，见[指标](metrics.md) | P29 |
@@ -281,6 +282,7 @@ OpenAPI 中的 Jelee 扩展字段：
 | `transcode_disabled` | 409 | 仅支持原始文件直投。 |
 | `two_factor_unavailable` | 409 | 双因素验证不可用：服务器未配置主密钥。 |
 | `unsupported_media_type` | 415 | 不支持此请求内容类型。 |
+| `user_group_in_use` | 409 | 有客户端管控规则以此用户组为作用范围。请先修改或删除该规则。 |
 | `user_stream_limit` | 429 | 此账户的同时播放数量已达上限。 |
 | `version_identity_conflict` | 409 | 条目指向不同作品：外部 ID 或集数不一致。 |
 | `version_item_busy` | 409 | 条目正在播放或处理中，请稍后再试。 |

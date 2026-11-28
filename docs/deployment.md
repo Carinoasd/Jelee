@@ -129,9 +129,9 @@ Jelee 不需要 Redis：快取都在各實例的記憶體內，以版本號、�
 
 | 設定 | 環境變數 | 預設 | 說明 |
 | --- | --- | --- | --- |
-| `enableImageFetch` | `JELEE_ENABLE_IMAGE_FETCH` | `false` | 允許管理員送出 `image_refresh` 任務，把未鎖定、非手動、尚無內容的遠端圖片抓進圖片存放區 |
+| `enableImageFetch` | `JELEE_ENABLE_IMAGE_FETCH` | `false` | 允許 `image_refresh` 任務把未鎖定、非手動、尚無內容的遠端圖片抓進圖片存放區 |
 
-開啟時必須同時開啟 `JELEE_ENABLE_JOBS`、`JELEE_ENABLE_IMAGES` 並設定 `JELEE_IMAGE_STORE_ROOT`，否則設定驗證失敗。抓取只連公網 HTTPS 位址（SSRF 防護），規則與失敗處理見[圖片刷新任務](image-refresh-jobs.md)。
+開啟時必須同時開啟 `JELEE_ENABLE_JOBS`、`JELEE_ENABLE_IMAGES` 並設定 `JELEE_IMAGE_STORE_ROOT`，否則設定驗證失敗。抓取只連公網 HTTPS 位址（SSRF 防護），規則與失敗處理見[圖片刷新任務](image-refresh-jobs.md)。關閉時 `image_refresh` 仍可送件與排程，只在原處讀取本地與 NFO 圖片檔、補填寬高、格式與顏色（G40.7），不發出網路請求。
 ## Windows 上的媒體探測（G09.6）
 
 Windows amd64 以「受限 token＋Job Object」直接執行已驗證的 `ffprobe.exe`，決定與理由見 [ADR 0011](adr/0011-windows-media-tool-confinement.md)，技術細節見[媒體 helper 隔離](media-sandbox.md#windows-amd64-confinement-g096)。

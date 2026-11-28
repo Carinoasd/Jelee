@@ -34,6 +34,7 @@ var userReferenceColumns = map[string]string{
 	"user_item_access_rules.user_id":   "cascade",
 	"user_item_data.user_id":           "cascade",
 	"user_favorites.user_id":           "cascade",
+	"user_group_members.user_id":       "cascade",
 	"user_preferences.user_id":         "cascade",
 	"user_recovery_codes.user_id":      "cascade",
 	"user_totp.user_id":                "cascade",
@@ -45,6 +46,7 @@ var userReferenceColumns = map[string]string{
 	// ON DELETE SET NULL: the row stays without attribution.
 	"catalog_scan_pending.rejected_by":       "set null",
 	"client_rules.created_by":                "set null",
+	"user_groups.created_by":                 "set null",
 	"collections.created_by":                 "set null",
 	"inventory_missing_acceptances.actor_id": "set null",
 	"item_version_operations.actor_id":       "set null",
@@ -146,6 +148,7 @@ func (f userDataFixture) seed(t *testing.T, native, web domain.Actor) (share, gu
 	f.exec(t, `INSERT INTO app_passwords(user_id,name,digest) VALUES($1::uuid,'tv',$2)`, uid, userDataDigest("app-"+uid))
 	f.exec(t, `INSERT INTO login_challenges(user_id,token_digest,auth_version,device_name,expires_at) VALUES($1::uuid,$2,1,'phone',now()+interval '5 minutes')`, uid, userDataDigest("challenge-"+uid))
 	f.exec(t, `INSERT INTO client_control_hits(bucket,mode,action,surface,user_id,ip,user_agent,hits) VALUES(date_trunc('hour',now()),'default','allow','native',$1::uuid,'198.51.100.7','agent',3)`, uid)
+	f.exec(t, `WITH g AS (INSERT INTO user_groups(name,created_by) VALUES('purge group',$1::uuid) RETURNING id) INSERT INTO user_group_members(user_id,group_id) SELECT $1::uuid,id FROM g`, uid)
 	f.exec(t, `INSERT INTO known_clients(client_key,device_name,last_ip,last_user_id) VALUES($1,'Purge phone','198.51.100.7',$2::uuid)`, hex.EncodeToString(userDataDigest("client-"+uid)), uid)
 	f.exec(t, `INSERT INTO known_client_sessions(client_id,session_id) SELECT id,$2::uuid FROM known_clients WHERE last_user_id=$1::uuid`, uid, native.SessionID)
 	f.exec(t, `INSERT INTO nfo_policy_requests(actor_id,idempotency_key,library_id,requested_mode,expected_generation,result_generation) SELECT $1::uuid,'purge-key',id,'off',nfo_generation,nfo_generation FROM libraries WHERE id=$2::uuid`, uid, lib)
@@ -453,7 +456,7 @@ func TestUserDataExportSnapshotWithoutSecrets(t *testing.T) {
 		text.Write(r.Data)
 	}
 	for _, kind := range []string{"account", "preferences", "trackPreference", "versionPreference", "sessionTrack", "blockedTag", "blockedKeyword", "accessWindow", "libraryAccess", "itemAccessRule", "itemData", "favorite", "playbackSession",
-		"playbackSample", "watchStatsDay", "watchStatsItem", "session", "appPassword", "shareLink", "clientControlHit", "auditEvent"} {
+		"playbackSample", "watchStatsDay", "watchStatsItem", "session", "appPassword", "shareLink", "clientControlHit", "userGroup", "auditEvent"} {
 		if counts[kind] == 0 {
 			t.Errorf("export has no %s record", kind)
 		}

@@ -62,7 +62,8 @@ func ingestItemImagePage(ctx context.Context, tx pgx.Tx, r catalogSyncRequest, a
 		cursor = &after
 	}
 	in := ingestInputs{parents: map[string]*ingestDir{}, listings: map[ingestDir]ingestListing{}, videos: map[ingestDir]int{},
-		art: map[string]ingestArt{}, nfoFiles: map[ingestDir]ingestFile{}}
+		art: map[string]ingestArt{}, nfoFiles: map[ingestDir]ingestFile{}, cast: map[string]ingestCast{},
+		episodeFolders: map[string][]ingestDir{}, actorIndex: map[ingestDir]map[string][]ingestFile{}}
 	rows, err := tx.Query(ctx, `SELECT i.id::text,i.kind,COALESCE(p.parent_id::text,''),d.root_id::text,d.relative_path,
  CASE WHEN i.kind<>'Season' THEN NULL WHEN k.season IS NOT NULL THEN k.season WHEN c.season IS NOT NULL THEN c.season
   WHEN jsonb_typeof(f.value)='number' AND f.value::text ~ '^[0-9]{1,4}$' THEN f.value::text::integer END
@@ -77,7 +78,7 @@ func ingestItemImagePage(ctx context.Context, tx pgx.Tx, r catalogSyncRequest, a
 	if err != nil {
 		return storageError(err)
 	}
-	var ids, parents []string
+	var ids, parents, episodeParents []string
 	for rows.Next() {
 		var item ingestItem
 		var root, dir *string
@@ -90,6 +91,9 @@ func ingestItemImagePage(ctx context.Context, tx pgx.Tx, r catalogSyncRequest, a
 		}
 		if item.kind == "Season" && item.parent != "" {
 			parents = append(parents, item.parent)
+		}
+		if item.kind == "Episode" && item.parent != "" {
+			episodeParents = append(episodeParents, item.parent)
 		}
 		ids = append(ids, item.id)
 		in.items = append(in.items, item)
@@ -112,7 +116,14 @@ func ingestItemImagePage(ctx context.Context, tx pgx.Tx, r catalogSyncRequest, a
 	if err = readIngestParents(ctx, tx, parents, in.parents); err != nil {
 		return err
 	}
+	if err = readIngestCast(ctx, tx, ids, in.cast); err != nil {
+		return err
+	}
+	if err = readIngestEpisodeFolders(ctx, tx, episodeParents, in.episodeFolders); err != nil {
+		return err
+	}
 	all, movies := ingestDirectories(in.items, in.parents)
+	all = append(all, castDirectories(in)...)
 	if err = readIngestListings(ctx, tx, r, all, in.listings); err != nil {
 		return err
 	}
@@ -274,6 +285,73 @@ func readIngestArt(ctx context.Context, tx pgx.Tx, ids []string, out map[string]
 	return storageError(rows.Err())
 }
 
+// readIngestCast reads the actors fact of each item (G40.1 cast headshots)
+// with the folder of the NFO it came from; a fact from another source keeps
+// its actor names but has no folder for relative thumbs.
+func readIngestCast(ctx context.Context, tx pgx.Tx, ids []string, out map[string]ingestCast) error {
+	rows, err := tx.Query(ctx, `SELECT f.item_id::text,f.value::text,COALESCE(m.root_id,d.root_id)::text,m.relative_path,d.relative_path
+ FROM item_metadata_facts f
+ LEFT JOIN media_sources m ON f.source='nfo' AND m.id=(f.nfo_origin->>'sourceId')::uuid AND m.item_id=f.item_id AND m.root_id=(f.nfo_origin->>'rootId')::uuid
+ LEFT JOIN item_directory_sources d ON f.source='nfo' AND d.id=(f.nfo_origin->>'sourceId')::uuid AND d.item_id=f.item_id AND d.root_id=(f.nfo_origin->>'rootId')::uuid
+ WHERE f.item_id=ANY($1::uuid[]) AND f.field='actors' AND jsonb_typeof(f.value)='array'`, ids)
+	if err != nil {
+		return storageError(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item, value string
+		var root, media, dir *string
+		if err = rows.Scan(&item, &value, &root, &media, &dir); err != nil {
+			return storageError(err)
+		}
+		cast := ingestCast{actors: decodeCastFact([]byte(value))}
+		switch {
+		case root != nil && media != nil:
+			cast.dir = &ingestDir{*root, parentDirectory(*media)}
+		case root != nil && dir != nil:
+			cast.dir = &ingestDir{*root, registeredDirectory(*dir)}
+		}
+		if len(cast.actors) > 0 {
+			out[item] = cast
+		}
+	}
+	return storageError(rows.Err())
+}
+
+// readIngestEpisodeFolders reads, for each parent of an episode, the
+// registered folder of that parent and, when it is a season, of its
+// series: the folders whose .actors folder Kodi fills for a show.
+func readIngestEpisodeFolders(ctx context.Context, tx pgx.Tx, parents []string, out map[string][]ingestDir) error {
+	if len(parents) == 0 {
+		return nil
+	}
+	rows, err := tx.Query(ctx, `SELECT o.id::text,d.root_id::text,d.relative_path,0 FROM unnest($1::uuid[]) AS o(id)
+ JOIN item_directory_sources d ON d.item_id=o.id
+ UNION ALL
+ SELECT o.id::text,d.root_id::text,d.relative_path,1 FROM unnest($1::uuid[]) AS o(id)
+ JOIN item_parent_links l ON l.item_id=o.id JOIN item_directory_sources d ON d.item_id=l.parent_id AND d.kind='Series'
+ ORDER BY 1,4`, parents)
+	if err != nil {
+		return storageError(err)
+	}
+	defer rows.Close()
+	seen := map[string]bool{}
+	for rows.Next() {
+		var parent, root, dir string
+		var depth int
+		if err = rows.Scan(&parent, &root, &dir, &depth); err != nil {
+			return storageError(err)
+		}
+		key := parent + "\x00" + root + "\x00" + dir
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out[parent] = append(out[parent], ingestDir{root, registeredDirectory(dir)})
+	}
+	return storageError(rows.Err())
+}
+
 // readIngestNFOFiles looks up, in the published baseline, the root files NFO
 // art points at. refs carry the file path in the dir field.
 func readIngestNFOFiles(ctx context.Context, tx pgx.Tx, r catalogSyncRequest, refs []ingestDir, out map[ingestDir]ingestFile) error {
@@ -388,7 +466,10 @@ func applyIngestPlan(ctx context.Context, tx pgx.Tx, items []ingestItem, plan ma
 		stale := make([]ingestRow, 0)
 		for slot, old := range rows {
 			_, wanted := want.inputs[slot]
-			if wanted || old.locked || old.manual || want.protected[slot] || slot.kind == domain.ImageSourceRemote ||
+			// Remote rows have other writers too and stay, except cast
+			// headshots: only the scan writes remote Profile rows, and one
+			// left behind would show another actor once the cast changes.
+			if wanted || old.locked || old.manual || want.protected[slot] || slot.kind == domain.ImageSourceRemote && slot.typ != "Profile" ||
 				slot.kind == domain.ImageSourceLocal && !want.localComplete {
 				continue
 			}
@@ -403,7 +484,7 @@ func applyIngestPlan(ctx context.Context, tx pgx.Tx, items []ingestItem, plan ma
 			} else if err != nil {
 				return err
 			}
-			tag, err := tx.Exec(ctx, `DELETE FROM item_images WHERE id=$1::uuid AND NOT locked AND NOT manual AND source_kind IN ('local','nfo')`, old.id)
+			tag, err := tx.Exec(ctx, `DELETE FROM item_images WHERE id=$1::uuid AND NOT locked AND NOT manual AND (source_kind IN ('local','nfo') OR source_kind='remote' AND image_type='Profile')`, old.id)
 			if err != nil {
 				return storageError(err)
 			}

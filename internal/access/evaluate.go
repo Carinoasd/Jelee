@@ -33,7 +33,11 @@ import (
 //  5. Exempt administrators (Principal.Admin) and loopback peers (not
 //     Proxied) are allowed unconditionally when the options say so; matches
 //     are still reported.
-//  6. observe and shadow rules never change the outcome. They are reported in
+//  6. A library-scoped deny (ScopeLibrary) never decides the request. When
+//     the request is allowed and no allow of a higher priority stopped the
+//     walk before it, its libraries are added to Outcome.HiddenLibraries,
+//     which the unified storage filter hides from the request.
+//  7. observe and shadow rules never change the outcome. They are reported in
 //     Observed/Shadowed, and Simulated shows the outcome if they enforced
 //     their Intent alongside the real rules.
 func (s *Snapshot) Evaluate(req Request) Decision {
@@ -103,19 +107,31 @@ func (s *Snapshot) Evaluate(req Request) Decision {
 	slices.SortFunc(kept, func(a, b *compiledRule) int { return a.rank - b.rank })
 	kept = slices.CompactFunc(kept, func(a, b *compiledRule) bool { return a == b })
 
-	var enforcing, simulated []*compiledRule
+	// Library-scoped rules are kept apart: they never decide the request,
+	// they hide their libraries from it (see hidden).
+	var enforcing, simulated, libEnforcing, libSimulated []*compiledRule
 	for _, c := range kept {
+		lib := c.scope.kind == ScopeLibrary
 		switch c.action {
 		case ActionObserve:
-			d.Observed = append(d.Observed, Hit{RuleID: c.id, Action: c.intent})
+			d.Observed = append(d.Observed, Hit{RuleID: c.id, Action: c.intent, Library: lib})
 		case ActionShadow:
-			d.Shadowed = append(d.Shadowed, Hit{RuleID: c.id, Action: c.intent})
+			d.Shadowed = append(d.Shadowed, Hit{RuleID: c.id, Action: c.intent, Library: lib})
 		default:
-			d.Matched = append(d.Matched, Hit{RuleID: c.id, Action: c.action})
-			enforcing = append(enforcing, c)
+			d.Matched = append(d.Matched, Hit{RuleID: c.id, Action: c.action, Library: lib})
+			if lib {
+				libEnforcing = append(libEnforcing, c)
+			} else {
+				enforcing = append(enforcing, c)
+			}
 		}
-		simulated = append(simulated, c)
+		if lib {
+			libSimulated = append(libSimulated, c)
+		} else {
+			simulated = append(simulated, c)
+		}
 	}
+	recorded := len(simulated)+len(libSimulated) > len(enforcing)+len(libEnforcing)
 
 	switch {
 	case s.opts.ExemptAdmins && req.Principal.Admin:
@@ -125,18 +141,56 @@ func (s *Snapshot) Evaluate(req Request) Decision {
 	}
 	if d.Exempt != ExemptNone {
 		d.Outcome = Outcome{Verdict: VerdictAllow}
-		if len(simulated) > len(enforcing) {
+		if recorded {
 			d.Simulated = &Outcome{Verdict: VerdictAllow}
 		}
 		return d
 	}
 	unknown := !req.Known
 	d.Outcome = s.merge(enforcing, unknown, false, d.Oversized)
-	if len(simulated) > len(enforcing) {
+	hidden(&d.Outcome, enforcing, libEnforcing, false)
+	if recorded {
 		o := s.merge(simulated, unknown, true, d.Oversized)
+		hidden(&o, simulated, libSimulated, true)
 		d.Simulated = &o
 	}
 	return d
+}
+
+// hidden adds the libraries of the library-scoped deny rules lib to an
+// allowed outcome. Such a rule takes part in the precedence walk of the
+// other rules walk like any deny: an allow of a higher priority stops the
+// walk before it, an allow of the same or a lower priority does not. Its
+// libraries are hidden from the request instead of refusing it, and its ID
+// is appended to Rules after the request-level rules.
+func hidden(out *Outcome, walk, lib []*compiledRule, simulate bool) {
+	if out.Verdict != VerdictAllow || len(lib) == 0 {
+		return
+	}
+	act := func(c *compiledRule) Action {
+		if simulate && c.action.recordOnly() {
+			return c.intent
+		}
+		return c.action
+	}
+	stop, stopped := 0, false
+	for _, c := range walk {
+		if act(c) == ActionAllow {
+			stop, stopped = c.priority, true
+			break
+		}
+	}
+	for _, c := range lib {
+		if act(c) != ActionDeny || stopped && c.priority < stop {
+			continue
+		}
+		out.HiddenLibraries = append(out.HiddenLibraries, c.scope.list...)
+		out.Rules = append(out.Rules, c.id)
+	}
+	if out.HiddenLibraries != nil {
+		slices.Sort(out.HiddenLibraries)
+		out.HiddenLibraries = slices.Compact(out.HiddenLibraries)
+	}
 }
 
 func requestValue(req *Request, dim Dimension) string {
@@ -233,7 +287,8 @@ func (sc *compiledScope) covers(req *Request) bool {
 		}
 		return false
 	case ScopeLibrary:
-		return has(req.LibraryID)
+		// Decided per library after the walk (hidden), never per request.
+		return true
 	case ScopeClientKind:
 		return has(string(req.Principal.Kind))
 	}
