@@ -270,6 +270,14 @@ func (s *Service) enqueue(next job) {
 	if failed, ok := s.failures[next.key]; ok && s.config.Clock.Now().Sub(failed) < retryAfter {
 		return
 	}
+	// The caller saw no result before taking the lock; the job for this
+	// revision may have published it and left pending since. A job leaves
+	// pending under this lock only after it published, so looking again
+	// here keeps a finished revision from being queued (and counted) a
+	// second time. It costs one lookup when a revision is first queued.
+	if _, err := s.cached(next.dir, next.stamp); err == nil {
+		return
+	}
 	select {
 	case s.queue <- next:
 		s.pending[next.key] = true
