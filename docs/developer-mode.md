@@ -2,11 +2,12 @@
 
 > **警告：開發者模式只供開發與除錯，絕對不可在生產環境啟用。** 開啟後可以放寬登入限速、權限嚴格模式、Host 校驗、SSRF 攔截等保護，並把額外資料寫進日誌。生產部署請設定 `JELEE_ENV=production`（官方容器映像預設如此），此時所有開發者設定一律被忽略並告警。
 
-本文列出 Jelee 開發者模式的開啟方式、可見標記、每一個開關（預設值、風險、恢復方式）、危險操作的二次確認、自動降級，以及尚未接線的項目。
+本文列出 Jelee 開發者模式的開啟方式、可見標記、每一個開關（預設值、風險、恢復方式）、危險操作的二次確認、自動降級，以及刻意不接線的項目與理由。
 
 - 狀態機與門檻：`internal/platform/devmode/`（`gate.go` 門檻、`state.go` 狀態機、`toggles.go` 開關與危險操作目錄、`controller.go` 共用工作階段與到期、`record.go`）。
 - 儲存：`internal/adapter/postgres/devmode.go`，遷移 `000072_dev_mode`（`dev_mode_state` 單列、`dev_mode_tokens`）。
-- HTTP：`internal/adapter/http/devmode.go`（路由、pprof）、`devbody.go`（請求／回應體日誌）、`devmode_openapi.go`；邊界中介層 `server.go` 的 `boundary`。
+- HTTP：`internal/adapter/http/devmode.go`（路由、pprof）、`devbody.go`（請求／回應體日誌）、`devdebug.go`（錯誤堆疊）、`client_simulate.go`（模擬客戶端）、`devmode_openapi.go`；邊界中介層 `server.go` 的 `boundary`。
+- 其他接點：`internal/adapter/postgres/devmode.go` 的 `devToggleSQL`（圖片鎖定、客戶端命中位址在 SQL 內判斷）、`internal/platform/logging`（`Router.SetDeveloperClientIP`）、`internal/adapter/metadata/devmock.go`（TMDB mock）、`internal/adapter/images/devmock.go`（圖片 mock）。
 - 執行期：`internal/platform/runtime/devmode.go`（控制器、日誌層級、SQL 日誌、背景重新整理）。
 - CLI：`jelee-cli devmode enable|disable|status`（`cmd/jelee-cli/devmode.go`）。
 - 前端：`web/src/features/devmode/`（頂部常駐橫幅，四語）；`web/src/features/devconsole/`（API 控制台，G49.4，見下文）。
@@ -60,7 +61,7 @@ HTTP **永遠不能**開啟開發者模式：沒有任何網址能直接開啟�
 
 所有開關預設關閉，只在工作階段有效期間生效，工作階段結束（到期、`jelee-cli devmode disable`、`POST /api/v1/dev/disable`、重啟、被不可開發實例關閉）時全部恢復生產預設。標示「危險」的開關開啟時必須帶 `"iUnderstand": true`（G45.6），關閉時不需要。開關以管理員 API `PUT /api/v1/dev/toggles/{toggle}` 切換，每次切換寫稽核 `devmode.toggle_changed`，被拒寫 `devmode.denied`。
 
-「未接線」的開關在 API 中顯示 `available: false`，開啟時回 409 `devmode_toggle_unavailable`（不會假裝生效）。
+「未接線」的開關在 API 中顯示 `available: false`，開啟時回 409 `devmode_toggle_unavailable`（不會假裝生效）。部分開關只在對應子系統啟用時接線（表中「接線」欄的條件），條件不成立時同樣是 `available: false`。
 
 ### 可放寬的限制（G45.4）
 
@@ -70,13 +71,13 @@ HTTP **永遠不能**開啟開發者模式：沒有任何網址能直接開啟�
 | `relax_api_rate_limit` | 否 | 已接 | 客戶端管控（G47）的 `rate_limit` 規則不再回 429；命中仍會記錄 | 單一客戶端可耗盡資源 | 下一個請求起恢復 |
 | `relax_playback_concurrency` | 否 | 已接 | 新的播放不受每使用者／每裝置並發上限（含使用者覆寫）限制 | 使用者可同時開大量串流 | 之後的新播放恢復限制；已放行的播放跑完為止。程序層級的 `maxStreams` 資源上限**不放寬** |
 | `relax_bandwidth_limit` | 否 | 已接 | 新的播放不受頻寬上限限制 | 單一使用者可佔滿頻寬 | 之後的新播放恢復；已放行的播放維持放行時的速率 |
-| `relax_ignore_rules` | 否 | 未接 | — | — | 見「後續」 |
-| `relax_nfo_read_only` | 是 | 未接 | — | — | 見「後續」 |
-| `relax_image_lock` | 否 | 未接 | — | — | 見「後續」 |
+| `relax_ignore_rules` | 否 | **刻意不接** | — | — | 理由見「刻意不接的開關」 |
+| `relax_nfo_read_only` | 是 | **刻意不接** | — | — | 理由見「刻意不接的開關」 |
+| `relax_image_lock` | 否 | 已接（需啟用圖片 `enableImages`） | 選擇要提供哪一張圖時，鎖定不再優先：同一個槽位只依來源（本機 > NFO > 遠端 > 內嵌 > 上傳）挑選。適用 `/images` 讀取、來源備援清單與列表的圖片標籤（相容層 ImageTags）。**只改變讀取，不寫入任何資料**：鎖定旗標原樣保存，圖片重新整理、掃描匯入、上傳與鎖定變更照舊尊重鎖定 | 使用者看到被鎖定以外的圖片 | 關閉或工作階段結束後下一次讀取起恢復；判斷在 SQL 內以 `dev_mode_state` 與資料庫時鐘進行（同 G48.9） |
 | `relax_permission_strict` | 是 | 已接 | 暫停 `access_policy.restrict_admins`：**只有管理員**恢復看見全部內容（見下節 G48.9） | 管理員看到原本對自己隱藏的內容 | 關閉或工作階段結束後下一個查詢起恢復 |
 | `relax_host_strict` | 是 | 已接 | 任何語法合法的 `Host` 都接受（不再比對 `allowedHosts`）；格式錯誤仍回 400 | DNS rebinding、Host 標頭攻擊 | 下一個請求起恢復 |
 | `relax_ssrf_strict` | 是 | 已接（需啟用 Webhook） | Webhook 出站客戶端額外允許私網（RFC 1918、ULA）、CGNAT 與環回目標，便於本機測試接收端；連結本地位址（含雲端中繼資料 169.254.169.254）、未指定與多播位址**永遠拒絕**；TMDB／圖片抓取仍受主機白名單限制 | 透過 Webhook 探測內網 | 下一次連線起恢復；已存的私網目標之後投遞會被拒絕 |
-| `relax_public_ip_hiding` | 是 | 未接 | — | — | 見「後續」 |
+| `relax_public_ip_hiding` | 是 | 已接（日誌部分需正式日誌路由，`jelee` 主程式即是） | 公網 IP 隱藏的兩個執行期約束暫停：運行日誌的 `clientIp` 不再依 `ipMode` 刪除或遮罩，寫出完整地址；客戶端管控命中清單與匯出（G47.9）的 `network` 由 /24、/48 改為完整位址 /32、/128。帳號稽核與已知客戶端清單本來就保存完整位址給管理員，不受影響 | 日誌與命中清單含可識別個人的位址 | 下一行日誌、下一次讀取起恢復；已寫出的日誌行不會改寫（`logs`、`diag export` 重新脫敏時仍依 `ipMode` 處理），資料庫中的命中列本來就是完整位址，只有讀取時遮罩 |
 | `relax_client_ua_block` | 否 | 已接 | 客戶端管控的拒絕（`client_blocked`）與待核准（`client_pending_approval`）判定暫停，適用所有維度（不只 User-Agent）；唯讀、強制重新登入、限速照常 | 被封鎖的客戶端可存取 | 下一個請求起恢復 |
 
 #### G48.9：`relax_permission_strict` 的定義
@@ -91,13 +92,13 @@ HTTP **永遠不能**開啟開發者模式：沒有任何網址能直接開啟�
 | `debug_sql_logging` | 否 | 已接 | 每條 SQL 寫一行 INFO（元件 `db`，代碼 `devmode_sql_log`）：語句文字（壓成一行、最多 512 位元組）、耗時微秒、影響列數、是否失敗。**不記錄參數**。追蹤器只掛在可開發實例的連線池上，生產環境零成本 | 日誌量大增；語句結構外露 | 下一條語句起停止 |
 | `debug_body_logging` | 是 | 已接 | 每個請求寫一行 INFO（代碼 `devmode_body_log`）：方法、路由樣式（不含實際 ID）、狀態碼、JSON 請求體與回應體各最多 4 KiB。鍵名含 password、token、secret、apiKey、key、authorization、cookie、csrf、credential、otp／totp、recoveryCode 等的值，數字形式的 `code`（一次性驗證碼）與 `$argon2`、`otpauth:`、`Bearer ` 開頭的值一律換成 `[redacted]`；超過上限、非 JSON（媒體、HTML、圖片）只記大小 | 日誌含使用者輸入與中繼資料 | 下一個請求起停止 |
 | `debug_pprof` | 是 | 已接 | `GET /debug/pprof/*`、`POST /debug/pprof/symbol`（net/http/pprof）；只給環回（無轉送標頭）或管理員，其他人 404 | 洩漏記憶體內容、CPU 負載 | 關閉後立即 404 |
-| `debug_openapi_internal` | 否 | 未接 | — | — | 可開發實例的 `/api/v1/openapi.json` 已包含開發者路由；目前沒有另外的內部 API |
-| `debug_error_stacks` | 是 | 未接 | — | — | 見「後續」 |
-| `debug_simulated_clients` | 否 | 未接 | — | — | 見「後續」 |
+| `debug_openapi_internal` | 否 | **不接（已有等價功能）** | — | — | 可開發實例的 `/api/v1/openapi.json` 已包含開發者路由（標 `x-jelee-dev-only`）；Jelee 沒有另外的內部 API 可以暴露 |
+| `debug_error_stacks` | 是 | 已接 | 未分類的內部錯誤（`internal_error`，含被攔下的 panic）回應的 `error.details.developer` 附上：錯誤鏈各層的 Go 型別 `errorTypes`、錯誤文字 `error`（密碼、權杖、連線字串遮罩，絕對路徑換成 `[path]`，最多 1 KiB）、`stack`（與 panic 日誌相同的遮罩：只留模組相對路徑與行號、函式名不含參數，最多 64 層、8 KiB）。**只給環回且無轉送標頭的呼叫者，或已驗證的管理員**；其他人與其他錯誤碼照舊是生產信封 | 洩漏程式結構與錯誤內容 | 下一個請求起恢復 |
+| `debug_simulated_clients` | 否 | 已接 | 客戶端管控（G47）的判定改用請求標頭 `X-Jelee-Dev-Client-App`、`-Version`、`-Device-Id`、`-Device-Name`、`-User-Agent`、`-Ip` 給出的值（各最多 256 位元組可列印文字；位址須合法），蓋過登入時記錄的標籤、實際標頭與位址，用來測試規則與待核准流程。**只給環回且無轉送標頭的呼叫者，或已驗證的管理員**；模擬只作用於這一次判定，傳輸位址、登入限速、稽核主體等一律用真實值；模擬的請求**不記成已知客戶端**（不留下假客戶端），規則命中照常記錄。裝置能力（DeviceProfile、編解碼器）不需要模擬：客戶端本來就在每個 PlaybackInfo 請求體自行宣告 | 可繞過依客戶端標籤的封鎖（限環回或管理員） | 下一個請求起恢復，標頭被忽略 |
 | `dev-transcode` | 是 | **刻意不接** | — | — | G10 鐵律：二進位內沒有任何編碼器路徑（`TestDeliveryPackagesCannotRunEncoders`），不為開發者模式加入 |
-| `debug_mock_external` | 否 | 未接 | — | — | 見「後續」 |
-| `debug_seed_data` | 否 | 未接 | — | — | 見「後續」 |
-| `debug_force_jobs` | 否 | 未接 | — | — | 管理員本來就能用 `POST /api/v1/libraries/{id}/schedule/run` 立即執行排程 |
+| `debug_mock_external` | 否 | 已接（需設定 TMDB 金鑰或啟用遠端圖片 `enableImageFetch`） | TMDB 的所有查詢（搜尋、電影、影集、季、集、外部 ID、圖片清單）改由內建固定回應作答（「Jelee Mock …」，ID 原樣帶回，圖片為 `/jelee-mock-<kind>.png`）；遠端圖片抓取一律得到內建 64×96 PNG。**不開任何連線、不耗用 TMDB 配額**；回應仍經過與真實回應相同的驗證。mock 有自己的快取，關閉後真實轉接器不會回傳任何 mock 結果 | mock 期間經正式流程寫入的結果會保留（見下） | 下一次查詢與抓取起恢復；**mock 期間由中繼資料套用／重新整理寫進目錄的欄位、圖片重新整理存下的佔位圖不會自動撤回**（它們與真實結果走同一條寫入路徑），請只在測試媒體庫使用，事後以重新整理中繼資料、刪除圖片（`DELETE /api/v1/items/{id}/images/{type}`）覆寫。啟動時的 TMDB 金鑰驗證在工作階段之前執行，仍會連 TMDB |
+| `debug_seed_data` | 否 | **不接（已有等價功能）** | — | — | 理由見「刻意不接的開關」 |
+| `debug_force_jobs` | 否 | **不接（已有等價功能）** | — | — | 管理員本來就能用 `POST /api/v1/libraries/{id}/schedule/run` 立即執行排程，也能直接提交掃描、探測、中繼資料與圖片工作 |
 
 `debug_sql_logging` 與 `debug_body_logging` 的欄位（`statement`、`durationMicros`、`rows`、`failed`、`route`、`requestBody`、`responseBody`）只在對應開關生效時通過正式日誌路由的白名單，放行前依共用規則（密碼、權杖、密鑰、Authorization、Cookie、連線字串、TOTP 驗證碼與 otpauth URI 等）再遮罩一次；開關關閉、工作階段結束或生產環境中一律是 `[redacted]`，且根本不會寫出這兩類日誌。細節與守門測試見[日誌](logging.md)「開發者模式下的日誌」一節。
 
@@ -110,7 +111,7 @@ HTTP **永遠不能**開啟開發者模式：沒有任何網址能直接開啟�
 | 其他危險開關 | 上表標示「危險」者 | `"iUnderstand": true` | `devmode.toggle_changed`，被拒 `devmode.denied` |
 | 刪除全部資料 `delete_all_data` | **不存在**：沒有刪除全部資料的 API 或 CLI | — | — |
 | 清空快取 `clear_cache` | **不存在**：圖片與探測快取由容量、TTL 與工作流程自行回收，沒有全域清除入口 | — | — |
-| 導入不受信 NFO `import_untrusted_nfo` | **不存在**：NFO 一律唯讀解析並經安全驗證，沒有略過驗證的匯入入口（`relax_nfo_read_only` 未接） | — | — |
+| 導入不受信 NFO `import_untrusted_nfo` | **不存在**：NFO 一律經安全驗證解析，沒有略過驗證的匯入入口；`relax_nfo_read_only` 刻意不接（理由見下文），所以開發者模式也沒有 | — | — |
 
 單一條目的探測重建（`POST /api/v1/items/{id}/probe/rebuild`）影響範圍有限，不要求確認。日後新增上述「不存在」的操作時，必須沿用相同的 `iUnderstand`／`--i-understand` 與稽核。
 
@@ -129,7 +130,7 @@ HTTP **永遠不能**開啟開發者模式：沒有任何網址能直接開啟�
 | 路徑 | 權限 | 說明 |
 | --- | --- | --- |
 | `POST /api/v1/dev/token` | 環回、無轉送標頭 | 本體 `{}`，回 201 `{token, expiresAt, enable}` |
-| `GET /api/v1/dev` | 管理員 | 工作階段與 23 個開關（`name`、`kind`、`dangerous`、`available`、`enabled`）、`ttlSeconds` |
+| `GET /api/v1/dev` | 管理員 | 工作階段與 23 個開關（`name`、`kind`、`dangerous`、`available`、`enabled`）、`ttlSeconds`；`available` 反映這個實例實際接上的開關 |
 | `PUT /api/v1/dev/toggles/{toggle}` | 管理員 | 本體 `{"enabled": bool, "iUnderstand"?: bool}`；409 `devmode_inactive`、409 `devmode_toggle_unavailable`、400 `confirmation_required`、未知開關 404 |
 | `POST /api/v1/dev/disable` | 管理員 | 本體 `{}`；204，沒有工作階段時 409 `devmode_inactive` |
 | `GET /debug/pprof/*`、`POST /debug/pprof/symbol` | 環回或管理員 | 未開 `debug_pprof` 時 404 |
@@ -180,15 +181,19 @@ HTTP **永遠不能**開啟開發者模式：沒有任何網址能直接開啟�
 - `TestDevModeOpenAPIMatchesRoutes`：可開發實例的規格與路由一一對應，全部標記 `x-jelee-dev-only`。
 - `TestAccessLeakRouteTableIsComplete`／`TestAccessLeakHiddenContentPostgres`：走訪時含開發者路由（可開發但未開啟），每條都已登記。
 - 前端 `web/src/features/devconsole/devconsole.test.ts`：非管理員、非開發者模式看不到控制台（路由守衛與伺服器檢查兩層）、直投路由被排除、cURL 不含真實憑證、敏感標頭與欄位遮罩、寫入需兩段確認、危險操作需勾選、traceId 顯示。
+- 各開關的接線（開啟生效、到期與關閉恢復、生產態不生效）：`TestDevModeErrorStacks`、`TestDevModeErrorStacksAdministrator`、`TestDevModeSimulatedClients`、`TestDevModeDebugTogglesUnreachableInProduction`（`internal/adapter/http/devdebug_test.go`）；`TestDeveloperClientIP`（`internal/platform/logging/`）；`TestDevMockServesEveryMethodWithoutNetwork`（`internal/adapter/metadata/`）、`TestDevMockTransport`（`internal/adapter/images/`）；真 PG `TestDevModeImageLockRelaxPostgres`、`TestDevModePublicIPRelaxPostgres`（`internal/adapter/postgres/devmode_relax_test.go`，含生產實例啟動後立刻失效）；真 PG `TestDevModeRuntimePostgres` 斷言正式組態實際接上的開關與刻意不接的開關。
 - 門檻、權杖、到期、重啟、混合部署：`internal/platform/devmode/controller_test.go`、`internal/adapter/postgres/devmode_test.go`、`cmd/jelee-cli/devmode_test.go`、`internal/platform/runtime/devmode_integration_test.go`。
 
-## 後續（未接線的開關）
+## 刻意不接的開關
 
-- `relax_ignore_rules`、`relax_image_lock`、`relax_nfo_read_only`：這三項放寬的結果會**永久寫進目錄或媒體庫**（被忽略的檔案進入目錄與基準、鎖定的圖片被自動更新取代、NFO 被寫回），工作階段到期也無法復原，違反「到期恢復生產限制」。需要先設計「開發者模式產生的結果可標記並撤回」或逐次確認的流程。
-- `relax_public_ip_hiding`：目前沒有可放寬的執行期約束（只有 doctor 的隱私檢查），等網路隱私約束實作後再接。
-- `debug_error_stacks`、`debug_simulated_clients`、`debug_mock_external`、`debug_seed_data`：尚未實作對應功能。
-- `debug_openapi_internal`：沒有獨立的內部 API。
-- `dev-transcode`：依 G10 鐵律不實作。
+下列開關維持 `available: false`，開啟一律 409 `devmode_toggle_unavailable`。判斷標準是「工作階段結束時能否完整恢復生產狀態」與「是否已有等價的正式功能」。
+
+- `relax_ignore_rules`：忽略規則（`.jeleeignore` 與舊 `.ignore`，見[忽略掃描與排除報告](ignore-api.md)）本來就是**每次掃描由管理員選擇**的意圖：掃描請求省略 `ignore` 就是不套用規則的一般掃描，所以「暫時不忽略」已經可以做到，不需要開發者模式。真正的難點在結果：不套用規則掃到的檔案會寫進庫存基準與目錄，而之後再套用規則的掃描依[基準保護合併](ignore-publication.md)只會把它們**保留**為 excluded 舊項（排除從不刪除條目），不會撤回。要做到到期可完全復原，必須在基準與目錄上標記「開發者模式放寬期間新增」並修改已驗收的發布合約（`FinishIgnoreJob` 與保護合併）讓下一次掃描刪除這些項目，風險落在 G22 的核心保證上，因此不接。只想看規則會排除什麼時，報告 API（`GET /api/v1/jobs/{id}/ignore`）已列出每一筆排除與命中的規則行。
+- `relax_nfo_read_only`（危險）：NFO 預設唯讀；寫回是正式功能，需要媒體庫 NFO 模式 `read-only` 加上寫回權限 `nfo_write_enabled` 與伺服器 `enableNFOWrite`，並有準備、備份、提交與恢復流程（[NFO 寫回](nfo-write-jobs.md)、[匯出](nfo-export-jobs.md)）。開發者模式若略過這些條件，寫進媒體目錄的檔案在工作階段到期後不會還原，而且繞過了寫回權限的稽核與二次確認；需要寫回時請在測試媒體庫正式開啟寫回權限。「匯入不受信 NFO」（略過 NFO 安全驗證）會讓未驗證的內容永久寫進目錄，且安全驗證本身就是要防的攻擊面（外部實體、超大檔案、惡意 URL），G45.6 要求的二次確認與稽核在略過驗證的情況下也無法保護資料，因此同樣不提供；目前沒有任何略過驗證的入口。
+- `debug_seed_data`：目錄內容只來自掃描真實檔案（庫存基準、探測、NFO、圖片匯入都依賴實際檔案身分），直接往資料庫塞條目會繞過這些不變量，產生正式流程永遠不會出現的狀態。等價做法：`make fixtures` 產生固定的小型原創媒體（見[自建測試素材](fixtures.md)），把它登記成媒體庫後掃描；帳號以引導或帳號 API／CLI 建立。這些都是正式流程並各自寫稽核；重掃同一批檔案不會產生重複條目，所以可重複執行。
+- `debug_force_jobs`：`POST /api/v1/libraries/{id}/schedule/run` 立即執行排程，掃描、探測、中繼資料與圖片工作也都能直接提交。
+- `debug_openapi_internal`：可開發實例的 `/api/v1/openapi.json` 已含開發者路由；沒有其他內部 API。
+- `dev-transcode`：依 G10 鐵律不實作，二進位內沒有任何編碼器路徑。
 
 ## 擁有者驗證
 
