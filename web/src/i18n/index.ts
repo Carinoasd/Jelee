@@ -18,17 +18,18 @@ interface Catalog {
 // belongs to the library grant matrix and access templates, contentRules.json
 // to the time window and rating code editors (G48.7); devconsole.json to the
 // developer mode API console (G49.4); collections.json to the collection and
-// playlist pages (G02.1); jobs.json to the jobs page (G13.1, G13.3).
-// twoFactor.json is loaded by twoFactor.ts with the
+// playlist pages (G02.1); jobs.json to the jobs page (G13.1, G13.3);
+// libraryAdmin.json to the library metadata settings and the item metadata
+// editor (G14.1, G14.5, G14.6). twoFactor.json is loaded by twoFactor.ts with the
 // screens that use it.
-export const lazyNamespaces = ["versions", "clients", "shares", "networkRules", "accessMatrix", "contentRules", "devconsole", "collections", "jobs"] as const;
+export const lazyNamespaces = ["versions", "clients", "shares", "networkRules", "accessMatrix", "contentRules", "devconsole", "collections", "jobs", "libraryAdmin"] as const;
 export type LazyNamespace = (typeof lazyNamespaces)[number];
 
 const files = import.meta.glob<Catalog>(
-  ["./*/*.json", "!./*/twoFactor.json", "!./*/versions.json", "!./*/clients.json", "!./*/shares.json", "!./*/networkRules.json", "!./*/accessMatrix.json", "!./*/contentRules.json", "!./*/devconsole.json", "!./*/collections.json", "!./*/jobs.json"],
+  ["./*/*.json", "!./*/twoFactor.json", "!./*/versions.json", "!./*/clients.json", "!./*/shares.json", "!./*/networkRules.json", "!./*/accessMatrix.json", "!./*/contentRules.json", "!./*/devconsole.json", "!./*/collections.json", "!./*/jobs.json", "!./*/libraryAdmin.json"],
   { eager: true, import: "default" },
 );
-const lazyFiles = import.meta.glob<Catalog>(["./*/versions.json", "./*/clients.json", "./*/shares.json", "./*/networkRules.json", "./*/accessMatrix.json", "./*/contentRules.json", "./*/devconsole.json", "./*/collections.json", "./*/jobs.json"], { import: "default" });
+const lazyFiles = import.meta.glob<Catalog>(["./*/versions.json", "./*/clients.json", "./*/shares.json", "./*/networkRules.json", "./*/accessMatrix.json", "./*/contentRules.json", "./*/devconsole.json", "./*/collections.json", "./*/jobs.json", "./*/libraryAdmin.json"], { import: "default" });
 
 export function buildMessages(source: Record<string, Catalog>): Record<Locale, Catalog> {
   const messages = Object.fromEntries(supportedLocales.map((locale) => [locale, {}])) as Record<Locale, Catalog>;

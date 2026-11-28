@@ -51,3 +51,7 @@
 `domain.ValidMetadataImageResource` 仍只接受 `movie`／`series`：它同時是「套用元資料」的資源檢查，季／集另用 `ValidMetadataEpisodeImageTarget`，避免把季集誤放進套用流程。本節仍只列候選，不下載、不寫入圖片。
 
 驗證：適配器 `TestEpisodeImagesEndpointsMappingAndCachePartitions`、`TestEpisodeImagesRejectInvalidTargetsAndResponses`；應用層 `TestEpisodeImagesPreferenceOrderingAndTupleValidation`；HTTP `TestSeasonEpisodeImageHTTPAuthorityPreferenceAndContract`；真 TLS `TestSeasonEpisodeImagesThroughActualTLSAndApplication`；真 TLS＋HTTP＋PostgreSQL `TestFindAndEpisodeImagesThroughTLSHTTPAndPostgres`（庫的圖片語言 `ja,null` 傳到上游並決定排序）。把單集請求改打季端點時適配器與真 TLS 測試失敗。真實 TMDB 回應形狀待擁有者以真金鑰驗證（清單 D28）。
+
+## 網頁設定（第 14 階段 S14-6）
+
+`/admin/libraries/{id}` 的「元資料語言」卡片以可排序、可勾選的清單編輯 `imageLanguages`（中文、日文、英文、無語言標記）：勾選表示納入、順序即偏好，「上移／下移」按鈕與 Alt+↑／Alt+↓ 都能排序（`UiReorderList`）。全部取消勾選時前端直接提示、不送請求；儲存與文字語言共用同一個版本號，見[媒體庫語言](tmdb-library-language.md#網頁設定第-14-階段-s14-6)。

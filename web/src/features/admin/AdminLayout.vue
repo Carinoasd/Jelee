@@ -17,6 +17,7 @@ const sections = [
   { name: "admin-shares", key: "admin.nav.shares" },
   { name: "admin-webhooks", key: "admin.nav.webhooks" },
   { name: "admin-stats", key: "admin.nav.stats" },
+  { name: "admin-libraries", key: "admin.nav.libraries" },
   { name: "admin-jobs", key: "admin.nav.jobs" },
   { name: "admin-plugins", key: "admin.nav.plugins" },
   { name: "admin-appearance", key: "admin.nav.appearance" },

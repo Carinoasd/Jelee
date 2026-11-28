@@ -28,3 +28,7 @@ HTTP矩陣覆蓋六路由的庫偏好／明確覆蓋與失效session阻擋，以
 ## 圖片偏好後續
 
 第20版新增有序圖片語言清單及電影／劇集圖片查詢，舊客戶端省略欄位仍保留既有設定。現行二進位要求schema20；本頁schema19描述屬於文字設定交付時的升級邊界。見[圖片偏好與驗收](tmdb-image-preferences.md)。
+
+## 網頁設定（第 14 階段 S14-6）
+
+管理頁 `/admin/libraries` 列出媒體庫，`/admin/libraries/{id}` 的「元資料語言」卡片讀寫本頁的 `language`（四語下拉選單）與[圖片偏好](tmdb-image-preferences.md)的 `imageLanguages`，兩者以同一個 `expectedRevision` 一起送出；409 時顯示衝突並重新讀取。伺服器沒有 TMDB 金鑰時（`503 metadata_unavailable`）卡片改為說明文字，同頁的元資料來源卡片照常可用。

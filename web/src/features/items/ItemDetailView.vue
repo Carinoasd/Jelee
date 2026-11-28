@@ -36,6 +36,10 @@ const ItemVersionsPanel = defineAsyncComponent(async () => (await Promise.all([i
 // Adding to playlists and collections (G02.1) loads with its own chunk.
 const AddToListsPanel = defineAsyncComponent(async () => (await Promise.all([import("@/features/collections/AddToListsPanel.vue"), loadLazyMessages(i18nGlobal, "collections")]))[0]);
 const TrackPreferencesPanel = defineAsyncComponent(async () => (await Promise.all([import("./TrackPreferencesPanel.vue"), loadLazyMessages(i18nGlobal, "versions")]))[0]);
+// Manual metadata editing for administrators (G14.6) loads with its own chunk.
+const ItemMetadataEditor = defineAsyncComponent(
+  async () => (await Promise.all([import("@/features/libraryAdmin/ItemMetadataEditor.vue"), loadLazyMessages(i18nGlobal, "libraryAdmin")]))[0],
+);
 // The direct play check (G10.5) is a read-only explanation, not playback.
 const DirectCheckPanel = defineAsyncComponent(async () => (await Promise.all([import("./DirectCheckPanel.vue"), loadLazyMessages(i18nGlobal, "versions")]))[0]);
 const store = useItemDetailStore();
@@ -264,6 +268,7 @@ function language(value: string | undefined): string {
               <p class="jl-detail__native-title">{{ t("items.detail.nativeTitle") }}</p>
               <p>{{ t("items.detail.nativeBody") }}</p>
             </UiAlert>
+            <ItemMetadataEditor v-if="auth.isAdmin" :key="'m' + data.item.id" :item-id="data.item.id" @changed="store.reload" />
           </div>
         </div>
       </template>

@@ -188,6 +188,17 @@ export const routes: RouteRecordRaw[] = [
         component: () => import("@/features/stats/AdminStatsView.vue"),
       },
       {
+        path: "libraries",
+        name: "admin-libraries",
+        component: lazyView("libraryAdmin", () => import("@/features/libraryAdmin/AdminLibrariesView.vue")),
+      },
+      {
+        path: "libraries/:libraryId",
+        name: "admin-libraries-settings",
+        component: lazyView("libraryAdmin", () => import("@/features/libraryAdmin/LibrarySettingsView.vue")),
+        props: true,
+      },
+      {
         // Jobs and schedules (G13.1, G13.3); refreshes on its own, within bounds.
         path: "jobs",
         name: "admin-jobs",
