@@ -3,6 +3,7 @@ package scratch
 import (
 	"errors"
 	"io/fs"
+	"math"
 	"strconv"
 
 	"golang.org/x/sys/windows"
@@ -35,6 +36,11 @@ func platformState(o owner) liveness {
 	if err != nil {
 		return unknown
 	}
+	// Parsed owners come from a 32-bit decimal field (see parse), so this
+	// only makes the uint32 conversion provably exact.
+	if o.pid <= 0 || o.pid > math.MaxUint32 {
+		return unknown
+	}
 	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(o.pid))
 	if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
 		return dead
@@ -42,7 +48,8 @@ func platformState(o owner) liveness {
 	if err != nil {
 		return unknown
 	}
-	defer windows.CloseHandle(process)
+	// Query-only handle; a close error cannot change the liveness verdict.
+	defer func() { _ = windows.CloseHandle(process) }()
 	created, ok := creationTime(process)
 	if !ok {
 		return unknown

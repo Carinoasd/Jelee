@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "goos": "windows",
-  "total": 1786,
+  "total": 1777,
   "entries": [
     {
       "linter": "errcheck",
@@ -11579,69 +11579,6 @@
       "file": "internal/platform/runtime/setup_integration_test.go",
       "text": "Error return value of `response.Body.Close` is not checked",
       "source": "c3c87db90ba1",
-      "count": 1
-    },
-    {
-      "linter": "errcheck",
-      "file": "internal/platform/scratch/owner_windows.go",
-      "text": "Error return value of `windows.CloseHandle` is not checked",
-      "source": "6af7537c354a",
-      "count": 1
-    },
-    {
-      "linter": "gosec",
-      "file": "internal/platform/scratch/owner_windows.go",
-      "text": "G115: integer overflow conversion int -\u003e uint32",
-      "source": "598dae0db10e",
-      "count": 1
-    },
-    {
-      "linter": "errcheck",
-      "file": "internal/platform/scratch/scratch.go",
-      "text": "Error return value of `held.Close` is not checked",
-      "source": "8a92de797f6c",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/platform/scratch/scratch.go",
-      "text": "exported: comment on exported var ImageStage should be of the form \"ImageStage ...\"",
-      "source": "e5995a82b0f0",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/platform/scratch/scratch.go",
-      "text": "exported: comment on exported var ProbeCheck should be of the form \"ProbeCheck ...\"",
-      "source": "e95cae52cf76",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/platform/scratch/scratch.go",
-      "text": "exported: comment on exported var ServiceProbe should be of the form \"ServiceProbe ...\"",
-      "source": "4a524004236c",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/platform/scratch/scratch.go",
-      "text": "exported: exported function DefaultLimits should have comment or be unexported",
-      "source": "0dadb2048926",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/platform/scratch/scratch.go",
-      "text": "exported: exported var ServiceIgnore should have comment or be unexported",
-      "source": "5de085d45991",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/platform/scratch/scratch_test.go",
-      "text": "redefines-builtin-id: redefinition of the built-in function real",
-      "source": "368f591700a3",
       "count": 1
     },
     {
