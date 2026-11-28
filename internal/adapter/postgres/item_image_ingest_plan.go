@@ -209,7 +209,7 @@ func planItemImages(in ingestInputs) map[string]*ingestWant {
 	return out
 }
 
-// actorFolderName is the Kodi and Jellyfin folder of cast headshots, next to
+// actorFolderName is the Kodi-style folder of cast headshots, next to
 // the media or inside the series and season folders.
 const actorFolderName = ".actors"
 
