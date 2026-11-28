@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | `inventory_scan` | 媒體庫 | `probe`、`nfo`、`ignore`（`mode`／`caseMode`） | 背景優先的庫存掃描，選項與 `PUT /api/v1/libraries/{id}/schedule` 相同 |
 | `metadata_refresh` | 媒體庫 | — | 元資料刷新（[元資料刷新任務](metadata-refresh-jobs.md)），沒有設定提供者時跳過 |
-| `image_refresh` | 媒體庫 | — | 圖片刷新（[圖片刷新任務](image-refresh-jobs.md)），未設定遠端抓取或圖片存放區時跳過 |
+| `image_refresh` | 媒體庫 | — | 圖片刷新（[圖片刷新任務](image-refresh-jobs.md)）：抓取遠端圖片（需設定遠端抓取與圖片存放區），並補填本地與 NFO 圖片的寬高、格式與顏色（G40.7，只需圖片功能）；圖片功能關閉時跳過 |
 | `consistency_check` | 媒體庫 | — | 資料一致性檢查（[一致性檢查](consistency.md)） |
 | `subtitle_cache_cleanup` | 伺服器 | `maxIdleDays`（0＝30 天） | 字幕擷取快取清理（[維護任務](maintenance-jobs.md)），沒有可用快取時跳過 |
 | `backup_reminder` | 伺服器 | `thresholdDays`（0＝`jobs.backupReminderDays`，未設為 7） | 備份提醒（[維護任務](maintenance-jobs.md)） |

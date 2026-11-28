@@ -30,10 +30,13 @@ func prepareImageRefresh(c config.Config, processor *imageadapter.Processor, dev
 	if err != nil {
 		return nil, err
 	}
+	var transport imageadapter.FetchTransport = client
 	if dev != nil {
 		client.AllowPrivateTargets(func() bool { return dev.Effective(devmode.RelaxSSRFStrict) })
+		// G45.5 debug_mock_external: a built-in image, no connection.
+		transport = imageadapter.DevMockTransport(client, func() bool { return dev.Effective(devmode.DebugMockExternal) })
 	}
-	fetcher, err := imageadapter.NewRemoteFetcher(client, imageadapter.FetchOptions{MaxBytes: processor.ItemImageLimit()})
+	fetcher, err := imageadapter.NewRemoteFetcher(transport, imageadapter.FetchOptions{MaxBytes: processor.ItemImageLimit()})
 	if err != nil {
 		return nil, err
 	}
@@ -42,4 +45,20 @@ func prepareImageRefresh(c config.Config, processor *imageadapter.Processor, dev
 		return nil, err
 	}
 	return refresher, nil
+}
+
+// prepareImageFileDescriber builds the library file reader of image_refresh
+// jobs (G40.7): local and NFO rows are read in place to fill their content
+// columns. It needs only the image processor (its staging root, admission
+// and decoder), not remote fetching or the image store, so it also runs in
+// the default local-only image mode. It is nil without the image module.
+func prepareImageFileDescriber(processor *imageadapter.Processor) (app.ItemImageFileReader, error) {
+	if processor == nil {
+		return nil, nil
+	}
+	describer, err := imageadapter.NewItemImageFileDescriber(processor)
+	if err != nil {
+		return nil, err
+	}
+	return describer, nil
 }

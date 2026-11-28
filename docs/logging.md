@@ -31,7 +31,7 @@
 | `JELEE_LOG_MAX_BACKUPS` | `file.maxBackups` | 7 | 0–1000，保留的轮转备份数 |
 | `JELEE_LOG_COMPRESS` | `file.compress` | `true` | 轮转备份是否 gzip 压缩 |
 | `JELEE_LOG_BUFFER_ENTRIES` | `bufferEntries` | 4096 | 0–1048576，每个输出的异步队列长度 |
-| `JELEE_LOG_IP_MODE` | `ipMode` | `redact` | `redact` 删除客户端 IP；`mask` 保留 IPv4 /24 或 IPv6 /48 |
+| `JELEE_LOG_IP_MODE` | `ipMode` | `redact` | `redact` 删除客户端 IP；`mask` 保留 IPv4 /24 或 IPv6 /48；没有写完整地址的选项（只有开发者模式的 `relax_public_ip_hiding` 能临时写出，见下文） |
 | `JELEE_LOG_PATH_MODE` | `pathMode` | `redact` | `redact` 删除路径；`relative` 对位于 `pathRoots` 下的路径只输出相对路径 |
 | `JELEE_LOG_PATH_ROOTS` | `pathRoots` | 空 | 用系统路径分隔符分隔的绝对路径，最多 64 个 |
 | `JELEE_TRACE_SAMPLE_RATE` | `traceSampleRate` | 0.1 | 0–1，只影响 span 记录，普通日志从不采样 |
@@ -382,13 +382,14 @@ code : "db_slow_query" and durationMs > 2000
 
 ## 开发者模式下的日志
 
-开发者模式（见[开发者模式](developer-mode.md)）提供三个日志相关开关：
+开发者模式（见[开发者模式](developer-mode.md)）提供四个日志相关开关：
 
 | 开关 | 效果 |
 | --- | --- |
 | `debug_verbose_logging` | 全局级别临时改为 DEBUG，关闭或会话结束时恢复配置值 |
 | `debug_sql_logging` | 每条 SQL 写一行：语句文本（压成一行、最多 512 字节，不含参数）、耗时、行数、是否失败 |
 | `debug_body_logging`（危险开关） | 每个请求写一行：路由样式、状态码、JSON 请求体与响应体各最多 4 KiB，敏感键名的值替换为 `[redacted]` |
+| `relax_public_ip_hiding`（危险开关） | `clientIp` 键不再按 `ipMode` 删除或掩码，而是写出完整地址（规范形式，去掉端口与 zone）；不是合法地址的值仍写成 `[redacted]`，其他键不受影响 |
 
 这两类日志的字段（`statement`、`durationMicros`、`rows`、`failed`、`route`、`requestBody`、`responseBody`）与代码 `devmode_sql_log`、`devmode_body_log` 在白名单中另有规则（`internal/platform/logging/devlog.go`）：
 
@@ -396,8 +397,9 @@ code : "db_slow_query" and durationMs > 2000
 - 语句与请求体必须由 `logging.DeveloperSQL`、`logging.DeveloperBody` 包装；同名键下的普通字符串（例如别处误用 `statement`）照样写成 `[redacted]`。包装后的值交给普通 handler 输出时也只会显示 `[redacted]`。
 - 放行前**再遮罩一次**：请求体与响应体重新解析 JSON，键名属于密码、令牌、密钥、`authorization`、`cookie`、`dsn`／连接串、`csrf`、`credential`、TOTP（`otp`、`totp`、`totpCode`、`recoveryCode(s)`、`uri`）或以 `password`、`token`、`secret`、`apikey`、`key` 结尾的值，数字形式的 `code`（一次性验证码），以及 `$argon2` 开头、`otpauth:`、`Bearer `／`Basic `、`jdm_`、`whsec_` 开头或带用户名密码的 URL 的值，都替换为 `[redacted]`；SQL 语句文本中的 URL 凭据、`password=…` 一类的赋值、`PASSWORD '…'`、`Authorization` 方案值与服务器签发的令牌格式同样被遮罩，参数占位符 `$1` 保留。
 - 诊断包（`diag export`）重新脱敏时没有开发者开关，这些字段一律写成 `[redacted]`。
+- `relax_public_ip_hiding` 由 `Router.SetDeveloperClientIP` 接到同一个 `Effective` 判断：开关生效期间写出的那几行带完整地址，关闭、过期或被不可开发实例关掉之后立刻恢复 `ipMode`。已经写进文件或转发出去的行不会被改写；`diag export`、`logs tail|filter|export` 重新脱敏时没有开发者开关，会把这些完整地址按 `ipMode` 再删除或掩码一次。
 
-守门测试：`TestDeveloperFieldsVisibleWhileSwitchedOn`、`TestDeveloperFieldsRedactedWhileSwitchedOff`、`TestDeveloperFieldsNeedTheMarker`、`TestMaskSecrets`（`internal/platform/logging/`），`TestQueryLogThroughRouter`（`internal/adapter/postgres/`），`TestDevModeBodyLoggingRedacts`（HTTP，使用正式日志路由），真 PG 端到端 `TestDevModeRuntimePostgres`（启动整个服务，开关打开后 SQL 与请求体可读、密码被遮罩，关闭后不再出现）。
+守门测试：`TestDeveloperFieldsVisibleWhileSwitchedOn`、`TestDeveloperFieldsRedactedWhileSwitchedOff`、`TestDeveloperFieldsNeedTheMarker`、`TestMaskSecrets`、`TestDeveloperClientIP`（`internal/platform/logging/`），`TestQueryLogThroughRouter`（`internal/adapter/postgres/`），`TestDevModeBodyLoggingRedacts`（HTTP，使用正式日志路由），真 PG 端到端 `TestDevModeRuntimePostgres`（启动整个服务，开关打开后 SQL 与请求体可读、密码被遮罩、`clientIp` 为完整地址，关闭后不再出现）。
 
 ## 保留与清理（G46.9）
 

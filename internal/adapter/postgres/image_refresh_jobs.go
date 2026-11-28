@@ -3,6 +3,7 @@ package postgres
 import (
 	"context"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/MoYuanCN/Jelee/internal/app"
@@ -17,10 +18,13 @@ var (
 )
 
 // insertImageRefreshJob creates the job, with the library's candidate count
-// as its progress total, and its progress row together.
+// (remote and library file rows) as its progress total, and its progress
+// row together. The total is an estimate: a runner without remote fetching
+// leaves the remote rows alone and finishes below it.
 func insertImageRefreshJob(ctx context.Context, tx pgx.Tx, library string, actor *string, key, priority string, policy domain.JobPolicy) (domain.Job, error) {
 	job, err := scanJob(tx.QueryRow(ctx, `INSERT INTO jobs(library_id,actor_id,idempotency_key,kind,priority,queue_limit,history_limit,max_entries,max_directories,max_attempts,missing_count_limit,missing_percent_limit,progress_total,progress_total_at) VALUES($1::uuid,$2::uuid,$3,'image_refresh',$4,$5,$6,$7,$8,$9,$10,$11,
- (SELECT count(*) FROM item_images g WHERE g.library_id=$1::uuid AND `+imageRefreshCandidate+`),clock_timestamp()) RETURNING `+jobColumns,
+ (SELECT count(*) FROM item_images g WHERE g.library_id=$1::uuid AND `+imageRefreshCandidate+`)+
+ (SELECT count(*) FROM item_images g WHERE g.library_id=$1::uuid AND `+imageRefreshFileCandidate+`),clock_timestamp()) RETURNING `+jobColumns,
 		library, actor, key, priority, policy.QueueLimit, policy.HistoryLimit, policy.MaxEntries, policy.MaxDirectories, policy.MaxAttempts, policy.MissingCountLimit, policy.MissingPercentLimit))
 	if err != nil {
 		return domain.Job{}, err
@@ -116,15 +120,25 @@ func fencedImageRefresh(ctx context.Context, tx pgx.Tx, l domain.JobLease) (doma
 	return current, nil
 }
 
-// imageRefreshCandidate is the row predicate a refresh may read and write:
+// imageRefreshCandidate is the row predicate a refresh may fetch and write:
 // a remote row without content that no person wrote or locked.
 const imageRefreshCandidate = `g.source_kind='remote' AND g.content_sha256 IS NULL AND NOT g.locked AND NOT g.manual`
 
+// imageRefreshFileCandidate is the row predicate a refresh may read and
+// write in place (G40.7): a local or NFO row naming a library file, with the
+// file size and time the scan recorded, without content, that no person
+// wrote or locked. Only the content columns of such a row are ever written.
+const imageRefreshFileCandidate = `g.source_kind IN ('local','nfo') AND g.root_id IS NOT NULL AND g.content_sha256 IS NULL AND NOT g.locked AND NOT g.manual AND g.source_size IS NOT NULL`
+
+// imageRefreshFailureCurrent holds while the stored failure f concerns the
+// current reference of g: the same URL, or the same file version. A row
+// whose URL or file changed since is a fresh candidate.
+const imageRefreshFailureCurrent = `(f.remote_url=g.remote_url OR f.remote_url IS NULL AND g.remote_url IS NULL AND f.source_size=g.source_size AND f.source_mtime_unix_nano=g.source_mtime_unix_nano)`
+
 // NextImageRefreshBatch implements app.ImageRefreshExecutionRepository.
-// Failures count only for the URL that failed; a row whose URL changed
-// since is a fresh candidate.
-func (s *Store) NextImageRefreshBatch(ctx context.Context, lease domain.JobLease, limit int) ([]domain.ImageRefreshCandidate, error) {
-	if ctx == nil || limit < 1 || limit > 1000 {
+// Failures count only for the URL or file version that failed.
+func (s *Store) NextImageRefreshBatch(ctx context.Context, lease domain.JobLease, limit int, scope domain.ImageRefreshScope) ([]domain.ImageRefreshCandidate, error) {
+	if ctx == nil || limit < 1 || limit > 1000 || !scope.Remote && !scope.Local {
 		return nil, domain.ErrInvalid
 	}
 	tx, err := s.jobTransaction(ctx)
@@ -144,12 +158,19 @@ func (s *Store) NextImageRefreshBatch(ctx context.Context, lease domain.JobLease
 	if err = tx.QueryRow(ctx, `SELECT library_id::text,cursor_image_id::text FROM image_refresh_job_state WHERE job_id=$1::uuid`, lease.Job.ID).Scan(&library, &cursor); err != nil {
 		return nil, storageError(err)
 	}
-	rows, err := tx.Query(ctx, `SELECT g.id::text,g.item_id::text,g.remote_url,
- CASE WHEN f.remote_url=g.remote_url THEN f.failures ELSE 0 END,
- COALESCE(f.remote_url=g.remote_url AND f.retry_at>clock_timestamp(),false)
- FROM item_images g LEFT JOIN item_image_fetch_failures f ON f.image_id=g.id
- WHERE g.library_id=$1::uuid AND `+imageRefreshCandidate+` AND ($2::uuid IS NULL OR g.id>$2::uuid)
- ORDER BY g.id LIMIT $3`, library, cursor, limit)
+	// Each kind reads its own partial index in ID order; the merge keeps
+	// one ascending sequence and one cursor for both.
+	rows, err := tx.Query(ctx, `SELECT g.id::text,g.item_id::text,g.library_id::text,g.image_type,g.image_index,g.source_kind,COALESCE(g.root_id::text,''),COALESCE(r.path,''),
+ COALESCE(g.relative_path,''),COALESCE(g.remote_url,''),g.source_mtime_unix_nano,g.source_size,
+ CASE WHEN `+imageRefreshFailureCurrent+` THEN f.failures ELSE 0 END,
+ COALESCE(`+imageRefreshFailureCurrent+` AND f.retry_at>clock_timestamp(),false)
+ FROM ((SELECT g.id FROM item_images g WHERE $4 AND g.library_id=$1::uuid AND `+imageRefreshCandidate+` AND ($2::uuid IS NULL OR g.id>$2::uuid) ORDER BY g.id LIMIT $3)
+  UNION ALL
+  (SELECT g.id FROM item_images g WHERE $5 AND g.library_id=$1::uuid AND `+imageRefreshFileCandidate+` AND ($2::uuid IS NULL OR g.id>$2::uuid) ORDER BY g.id LIMIT $3)) c
+ JOIN item_images g ON g.id=c.id
+ LEFT JOIN library_roots r ON r.id=g.root_id AND r.library_id=g.library_id
+ LEFT JOIN item_image_fetch_failures f ON f.image_id=g.id
+ ORDER BY g.id LIMIT $3`, library, cursor, limit, scope.Remote, scope.Local)
 	if err != nil {
 		return nil, storageError(err)
 	}
@@ -157,8 +178,17 @@ func (s *Store) NextImageRefreshBatch(ctx context.Context, lease domain.JobLease
 	var batch []domain.ImageRefreshCandidate
 	for rows.Next() {
 		var c domain.ImageRefreshCandidate
-		if err = rows.Scan(&c.ImageID, &c.ItemID, &c.URL, &c.Failures, &c.Deferred); err != nil {
+		var file domain.ItemImage
+		var url string
+		if err = rows.Scan(&c.ImageID, &c.ItemID, &file.LibraryID, &file.Type, &file.Index, &file.SourceKind, &file.RootID, &file.RootPath,
+			&file.RelativePath, &url, &file.SourceModifiedUnixNano, &file.SourceSize, &c.Failures, &c.Deferred); err != nil {
 			return nil, storageError(err)
+		}
+		if file.SourceKind == domain.ImageSourceRemote {
+			c.URL = url
+		} else {
+			file.ID, file.ItemID = c.ImageID, c.ItemID
+			c.File = &file
 		}
 		batch = append(batch, c)
 	}
@@ -171,10 +201,11 @@ func (s *Store) NextImageRefreshBatch(ctx context.Context, lease domain.JobLease
 
 // RecordImageRefresh implements app.ImageRefreshExecutionRepository. Results
 // must be in ascending image order after the cursor. Content and failures
-// are written only while the row still is a candidate with the fetched URL,
-// so a concurrent lock, manual write, URL change or deletion wins and the
-// result counts as skipped. The cursor, counters and the job's progress
-// columns change in the same fenced transaction.
+// are written only while the row still is a candidate with the fetched URL
+// or the read file version, so a concurrent lock, manual write, URL or file
+// change or deletion wins and the result counts as skipped, as does a file
+// that no longer matched its row (Changed). The cursor, counters and the
+// job's progress columns change in the same fenced transaction.
 func (s *Store) RecordImageRefresh(ctx context.Context, lease domain.JobLease, results []domain.ImageRefreshResult) error {
 	if ctx == nil || len(results) == 0 || len(results) > 1000 {
 		return domain.ErrInvalid
@@ -208,6 +239,10 @@ func (s *Store) RecordImageRefresh(ctx context.Context, lease domain.JobLease, r
 			counts.Deferred++
 			continue
 		}
+		if r.Changed {
+			counts.Skipped++
+			continue
+		}
 		applied, err := recordImageRefreshResult(ctx, tx, library, r)
 		switch {
 		case err != nil:
@@ -216,6 +251,11 @@ func (s *Store) RecordImageRefresh(ctx context.Context, lease domain.JobLease, r
 			counts.Skipped++
 		case r.Content != nil:
 			counts.Fetched++
+			if r.Candidate.File != nil {
+				// Reading a library file in place fetched nothing:
+				// images.fetched is about downloaded artwork.
+				continue
+			}
 			if fetchedImages[r.Candidate.ItemID] == 0 {
 				fetchedItems = append(fetchedItems, r.Candidate.ItemID)
 			}
@@ -251,8 +291,9 @@ func (s *Store) RecordImageRefresh(ctx context.Context, lease domain.JobLease, r
 	return storageError(tx.Commit(ctx))
 }
 
-// recordImageRefreshResult writes one fetched or failed result. It reports
-// false when the row is no longer a candidate for that URL.
+// recordImageRefreshResult writes one fetched, read or failed result. It
+// reports false when the row is no longer a candidate for that URL or file
+// version.
 func recordImageRefreshResult(ctx context.Context, tx pgx.Tx, library string, r domain.ImageRefreshResult) (bool, error) {
 	c := r.Candidate
 	// Same order as every image writer: the item, then its image rows.
@@ -262,15 +303,26 @@ func recordImageRefreshResult(ctx context.Context, tx pgx.Tx, library string, r 
 		}
 		return false, err
 	}
+	// The row must still name what was fetched or read: the same URL, or the
+	// same root, path, size and time, and still be a candidate.
+	match, args := `g.remote_url=$4 AND `+imageRefreshCandidate, []any{c.ImageID, c.ItemID, library, c.URL}
+	if f := c.File; f != nil {
+		match = `g.remote_url IS NULL AND g.root_id=$4::uuid AND g.relative_path=$5 AND g.source_size=$6 AND g.source_mtime_unix_nano=$7 AND ` + imageRefreshFileCandidate
+		args = []any{c.ImageID, c.ItemID, library, f.RootID, f.RelativePath, *f.SourceSize, *f.SourceModifiedUnixNano}
+	}
+	match = `g.id=$1::uuid AND g.item_id=$2::uuid AND g.library_id=$3::uuid AND ` + match
+	next := len(args) + 1
 	if r.Content != nil {
 		content := r.Content
 		var width, height *int
 		if content.Width != 0 {
 			width, height = &content.Width, &content.Height
 		}
-		tag, err := tx.Exec(ctx, `UPDATE item_images g SET content_sha256=$4,width=$5,height=$6,format=$7,byte_size=$8,average_color=$9,dominant_color=$12,fetched_at=$10,updated_at=clock_timestamp()
- WHERE g.id=$1::uuid AND g.item_id=$2::uuid AND g.library_id=$11::uuid AND g.remote_url=$3 AND `+imageRefreshCandidate,
-			c.ImageID, c.ItemID, c.URL, content.SHA256, width, height, content.Format, content.Bytes, content.AverageColor, content.FetchedAt, library, content.DominantColor)
+		tag, err := tx.Exec(ctx, `UPDATE item_images g SET content_sha256=$`+strconv.Itoa(next)+`,width=$`+strconv.Itoa(next+1)+`,height=$`+strconv.Itoa(next+2)+
+			`,format=$`+strconv.Itoa(next+3)+`,byte_size=$`+strconv.Itoa(next+4)+`,average_color=$`+strconv.Itoa(next+5)+`,dominant_color=$`+strconv.Itoa(next+6)+
+			`,fetched_at=$`+strconv.Itoa(next+7)+`,updated_at=clock_timestamp()
+ WHERE `+match,
+			append(args, content.SHA256, width, height, content.Format, content.Bytes, content.AverageColor, content.DominantColor, content.FetchedAt)...)
 		if err != nil {
 			return false, storageError(err)
 		}
@@ -285,11 +337,15 @@ func recordImageRefreshResult(ctx context.Context, tx pgx.Tx, library string, r 
 	if f.Status != 0 {
 		status = &f.Status
 	}
-	tag, err := tx.Exec(ctx, `INSERT INTO item_image_fetch_failures(image_id,remote_url,failures,reason,http_status,attempted_at,retry_at)
- SELECT g.id,g.remote_url,$4,$5,$6,n.at,n.at+$7*interval '1 microsecond'
- FROM item_images g CROSS JOIN (SELECT clock_timestamp() AS at) n WHERE g.id=$1::uuid AND g.item_id=$2::uuid AND g.library_id=$8::uuid AND g.remote_url=$3 AND `+imageRefreshCandidate+`
- ON CONFLICT(image_id) DO UPDATE SET remote_url=EXCLUDED.remote_url,failures=EXCLUDED.failures,reason=EXCLUDED.reason,http_status=EXCLUDED.http_status,attempted_at=EXCLUDED.attempted_at,retry_at=EXCLUDED.retry_at`,
-		c.ImageID, c.ItemID, c.URL, r.Failures, f.Reason, status, r.RetryDelay.Microseconds(), library)
+	// The failure is pinned to the reference that failed: the URL of a
+	// remote row, the file size and time of a library file row.
+	tag, err := tx.Exec(ctx, `INSERT INTO item_image_fetch_failures(image_id,remote_url,source_size,source_mtime_unix_nano,failures,reason,http_status,attempted_at,retry_at)
+ SELECT g.id,g.remote_url,CASE WHEN g.remote_url IS NULL THEN g.source_size END,CASE WHEN g.remote_url IS NULL THEN g.source_mtime_unix_nano END,
+  $`+strconv.Itoa(next)+`,$`+strconv.Itoa(next+1)+`,$`+strconv.Itoa(next+2)+`,n.at,n.at+$`+strconv.Itoa(next+3)+`*interval '1 microsecond'
+ FROM item_images g CROSS JOIN (SELECT clock_timestamp() AS at) n WHERE `+match+`
+ ON CONFLICT(image_id) DO UPDATE SET remote_url=EXCLUDED.remote_url,source_size=EXCLUDED.source_size,source_mtime_unix_nano=EXCLUDED.source_mtime_unix_nano,
+  failures=EXCLUDED.failures,reason=EXCLUDED.reason,http_status=EXCLUDED.http_status,attempted_at=EXCLUDED.attempted_at,retry_at=EXCLUDED.retry_at`,
+		append(args, r.Failures, f.Reason, status, r.RetryDelay.Microseconds())...)
 	if err != nil {
 		return false, storageError(err)
 	}

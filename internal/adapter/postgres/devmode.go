@@ -26,6 +26,20 @@ var devAuditEvents = map[devmode.EventKind]string{
 	devmode.EventDangerousConfirmed: "devmode.dangerous_confirmed",
 }
 
+// devToggleSQL is true while the shared developer mode session is active,
+// unexpired by the database clock and has toggle on. Statements use it for
+// relaxations evaluated in SQL (relax_image_lock, relax_public_ip_hiding):
+// they end at the deadline on their own, and the runtime switches the session
+// off on every instance that does not meet the developer mode thresholds, so
+// a production instance sharing the database never applies them. toggle is
+// always a catalogue constant, never input.
+func devToggleSQL(toggle devmode.Toggle) string {
+	if !toggle.Known() {
+		panic("unknown developer mode toggle")
+	}
+	return `EXISTS(SELECT 1 FROM dev_mode_state dz WHERE dz.active AND dz.expires_at>now() AND '` + string(toggle) + `'=ANY(dz.toggles))`
+}
+
 const devStateColumns = `active,enabled_at,expires_at,source,toggles,version`
 
 func scanDevRecord(row pgx.Row) (devmode.Record, error) {

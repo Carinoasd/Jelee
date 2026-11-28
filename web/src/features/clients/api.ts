@@ -12,6 +12,8 @@ export type RuleDimension = ClientRule["dimension"];
 export type RuleMatch = ClientRule["match"];
 export type RuleAction = ClientRule["action"];
 export type RuleIntent = NonNullable<ClientRule["intent"]>;
+export type RuleScopeKind = ClientRule["scopeKind"];
+export type UserGroup = components["schemas"]["UserGroup"];
 export type KnownClient = components["schemas"]["KnownClient"];
 export type KnownClientPage = components["schemas"]["KnownClientPage"];
 export type KnownClientUpdate = components["schemas"]["KnownClientUpdate"];
@@ -31,6 +33,15 @@ export type StatsPeriod = (typeof statsPeriods)[number];
 /** Observe and shadow rules record hits but do not enforce their intent. */
 export function isObserving(rule: Pick<ClientRule, "action">): boolean {
   return rule.action === "observe" || rule.action === "shadow";
+}
+
+/**
+ * A library scope only takes a deny (or an observe/shadow rule whose intent
+ * is deny): it hides the libraries from matching clients instead of refusing
+ * the request, which the server checks too.
+ */
+export function libraryScopeAllowed(rule: Pick<ClientRule, "action" | "intent">): boolean {
+  return rule.action === "deny" || (isObserving(rule) && (rule.intent ?? "deny") === "deny");
 }
 
 export async function getPolicy(client: ApiClient): Promise<ClientPolicy> {
@@ -123,4 +134,41 @@ export async function listHits(client: ApiClient, mode: HitMode | "", cursor = "
 export async function downloadHits(client: ApiClient, mode: HitMode | ""): Promise<void> {
   const query = mode === "" ? {} : { mode };
   await downloadAttachment(client.GET("/api/v1/client-control/hits/export", { params: { query }, parseAs: "blob" }), "client-control-hits.json");
+}
+
+/** Every user group by name, with its member count. */
+export async function listUserGroups(client: ApiClient): Promise<readonly UserGroup[]> {
+  const body = await call(client.GET("/api/v1/user-groups", {}));
+  return body.data;
+}
+
+/** One group with its members' user IDs. */
+export async function getUserGroup(client: ApiClient, id: string): Promise<UserGroup> {
+  const body = await call(client.GET("/api/v1/user-groups/{id}", { params: { path: { id } } }));
+  return body.data;
+}
+
+export async function createUserGroup(client: ApiClient, name: string): Promise<UserGroup> {
+  const body = await call(client.POST("/api/v1/user-groups", { body: { name } }));
+  return body.data;
+}
+
+export async function renameUserGroup(client: ApiClient, id: string, name: string): Promise<UserGroup> {
+  const body = await call(client.PATCH("/api/v1/user-groups/{id}", { params: { path: { id } }, body: { name } }));
+  return body.data;
+}
+
+/** Refused with 409 user_group_in_use while a rule is scoped to the group. */
+export async function deleteUserGroup(client: ApiClient, id: string): Promise<void> {
+  await callNoContent(client.DELETE("/api/v1/user-groups/{id}", { params: { path: { id } } }));
+}
+
+export async function addUserGroupMember(client: ApiClient, id: string, userId: string): Promise<UserGroup> {
+  const body = await call(client.PUT("/api/v1/user-groups/{id}/members/{userId}", { params: { path: { id, userId } }, body: {} }));
+  return body.data;
+}
+
+export async function removeUserGroupMember(client: ApiClient, id: string, userId: string): Promise<UserGroup> {
+  const body = await call(client.DELETE("/api/v1/user-groups/{id}/members/{userId}", { params: { path: { id, userId } } }));
+  return body.data;
 }

@@ -1,10 +1,10 @@
 # 图片资产（G40）
 
-本文是图片功能的总览：支持的图片类型与来源、选图顺序、存储、HTTP 接口、管理接口、图片元数据、处理与资源上限、清理，以及尚未完成的部分。各专题的细节与验收证据见文末“相关文档”。本文内容按 2026-10-29 的代码核对（`internal/domain/item_images.go`、`internal/domain/images.go`、`internal/app/images.go`、`internal/app/images_admin.go`、`internal/adapter/images/`（输出格式、裁切与取色在 `pipeline.go`）、`internal/adapter/http/images.go`、`internal/adapter/http/images_admin.go`、`internal/adapter/compat/images.go`、`internal/platform/config/images.go`、`internal/app/image_refresh_worker.go`、`internal/adapter/images/refresh.go`、`internal/platform/telemetry/images.go`）。
+本文是图片功能的总览：支持的图片类型与来源、选图顺序、存储、HTTP 接口、管理接口、图片元数据、处理与资源上限、清理，以及尚未完成的部分。各专题的细节与验收证据见文末“相关文档”。本文内容按 2026-10-29 的代码核对，2026-11-28 补演员头像与本地内容补填（`internal/domain/item_images.go`、`internal/domain/images.go`、`internal/app/images.go`、`internal/app/images_admin.go`、`internal/adapter/images/`（输出格式、裁切与取色在 `pipeline.go`）、`internal/adapter/http/images.go`、`internal/adapter/http/images_admin.go`、`internal/adapter/compat/images.go`、`internal/platform/config/images.go`、`internal/app/image_refresh_worker.go`、`internal/adapter/images/refresh.go`、`internal/adapter/images/describe_file.go`、`internal/platform/telemetry/images.go`）。
 
 ## 类型与槽位（G40.1）
 
-每个条目按“类型＋序号”划分槽位。支持 15 种类型：Primary、Backdrop、Logo、ClearLogo、Banner、ClearArt、Art、Disc、Thumb、Landscape、Chapter、Box、BoxRear、Menu、Profile；`Fanart` 视为 `Backdrop` 的别名。只有 Backdrop 与 Chapter 允许序号大于 0（0–9999），其他类型只有序号 0。数据库中的 CHECK 约束（`item_images`，迁移 `000058_item_images`）与领域代码使用同一份类型表。
+每个条目按“类型＋序号”划分槽位。支持 15 种类型：Primary、Backdrop、Logo、ClearLogo、Banner、ClearArt、Art、Disc、Thumb、Landscape、Chapter、Box、BoxRear、Menu、Profile；`Fanart` 视为 `Backdrop` 的别名。只有 Backdrop、Chapter 与 Profile 允许序号大于 0（0–9999），其他类型只有序号 0。Profile 是演员头像：序号是演员在条目 `actors` 事实中的位置（迁移 000116，暂定编号；来源见[图片扫描入库](image-ingest.md#演員頭像g401)）。数据库中的 CHECK 约束（`item_images`，迁移 `000058_item_images`、000116）与领域代码使用同一份类型表。
 
 ## 来源与选图顺序（G40.3、G40.4、G40.10）
 
@@ -24,7 +24,9 @@
 
 扫描入库（G40.2、G40.3）已实现：每次 catalog sync 完成后，条目目录中按 G40.2 命名的图片写成 `local` 行，NFO art 中 root 内的相对路径写成 `nfo` 行、`https://` 网址写成 `remote` 行（只记录，不抓取）；季图挂到季条目，`season-all-*` 展开到各季，一个目录有多部电影时不采用 `poster.jpg` 这类共用名称。重扫幂等；文件消失时扫描写入的非锁定、非手动 `local`／`nfo` 行被移除，锁定或手动（`item_images.manual`，迁移 000094）的行从不改动，用户的图片文件从不修改或删除。设计与验证见[图片扫描入库](image-ingest.md)。
 
-远程抓取（G40.9）已实现：`image_refresh` 任务把媒体库中未锁定、非手动、尚无内容的 `remote` 行抓进持久存放区并回填内容字段；锁定与手动行从不被选取或改写，每行失败单独记录原因与重试时间（不影响其他行），可取消、可续跑，重跑幂等。默认是“仅本地图片”模式（`JELEE_ENABLE_IMAGE_FETCH=false`），不发出任何图片请求、刷新任务不能提交。设计与验证见[图片刷新任务](image-refresh-jobs.md)。
+演员头像（G40.1）：条目目录（单集再加季与剧集目录）中 `.actors/<演员名>.<扩展名>`（Kodi／Jellyfin 命名，空格可写成下划线，不区分大小写）写成 `local` 行，NFO `<actor><thumb>` 的 root 内相对路径写成 `nfo` 行、`https://` 网址写成 `remote` 行（由刷新任务抓取）；第 N 位演员是 `Profile/N`。通过 `/images/Profile/{id}?index=N` 与兼容层 `/compat/Items/{id}/Images/Profile/N` 取图；列表的图片 tag 不包含 Profile。TMDB 没有保存演职员，未接。
+
+远程抓取（G40.9）已实现：`image_refresh` 任务把媒体库中未锁定、非手动、尚无内容的 `remote` 行抓进持久存放区并回填内容字段；锁定与手动行从不被选取或改写，每行失败单独记录原因与重试时间（不影响其他行），可取消、可续跑，重跑幂等。默认是“仅本地图片”模式（`JELEE_ENABLE_IMAGE_FETCH=false`），不发出任何图片请求，刷新任务只补填本地与 NFO 行。设计与验证见[图片刷新任务](image-refresh-jobs.md)。
 
 内嵌封面提取默认关闭，用 `JELEE_ENABLE_EMBEDDED_COVERS=true` 开启；它只写 Primary 槽位的 `embedded` 行，槽位已锁定或已有其他来源时跳过，每次尝试的结果记录在 `item_embedded_cover_attempts`（迁移 080）。
 
@@ -66,7 +68,7 @@
 | `GET`／`HEAD /compat/Items/{itemId}/Images/{imageType}[/{imageIndex}]` | 兼容层接口，见[兼容矩阵](compat-matrix.md)。`Width`／`MaxWidth`／`FillWidth` 等取最小值，上限 2048；`FillWidth` 与 `FillHeight` 同时给时是填满裁切，只给一个时仍只当上限；`Format=Webp` 输出 WebP、`Jpg` 输出 JPEG，其他上游名称与未开放的格式用默认格式；上游的 Logo、Art、Thumb 映射到对应的 Jelee 槽位 |
 | `GET /api/v1/metadata/tmdb/{movies\|series}/{id}/images` | 管理员查看 TMDB 图片候选，按媒体库的图片语言偏好排序，不下载图片，见 [TMDB 图片偏好](tmdb-image-preferences.md) |
 | `GET /api/v1/metadata/tmdb/series/{id}/seasons/{season}/images`、`…/episodes/{episode}/images` | 同上，季海报与单集剧照候选 |
-| `POST /api/v1/libraries/{id}/images/refresh` | 管理员提交[图片刷新任务](image-refresh-jobs.md)；未开启远程抓取或没有存放区时 404 `image_unavailable` |
+| `POST /api/v1/libraries/{id}/images/refresh` | 管理员提交[图片刷新任务](image-refresh-jobs.md)：开启远程抓取与存放区时抓取远程行，并补填本地／NFO 行的内容；图片功能关闭时 404 `image_unavailable` |
 | `GET /api/v1/jobs/{id}/image-refresh` | 刷新任务的游标与计数（fetched、failed、deferred、skipped） |
 | `GET /api/v1/jobs/{id}/images` | 扫描任务的图片清单统计（新增、变化、未变、缺失），不是图片管理接口 |
 | `GET /api/v1/items/{id}/images` | 管理员列出条目的全部图片行，见[管理接口](#管理接口g4010g4011) |
@@ -122,8 +124,8 @@
 
 - 管理员上传：上传本来就完整解码一次，颜色随同写入 `upload` 行。
 - 内嵌封面（`JELEE_ENABLE_EMBEDDED_COVERS`）：存入存放区后以 `DescribeStoredImage` 再检查一次并取色；处理槽满或失败只是不记颜色，不影响封面本身。
-- 图片刷新（`image_refresh`）抓到远程图片后可调用同一个 `DescribeStoredImage`。
-- 扫描入库不读文件（只写路径与文件属性），所以 `local`／`nfo` 行在被读取前没有内容栏。
+- 图片刷新（`image_refresh`）抓到远程图片后，与上传相同地完整解码一次并取色。
+- 本地与 NFO 图片（G40.7 背景补填）：扫描入库不读文件（只写路径与文件属性），由 `image_refresh` 任务在原处读取没有内容的 `local`／`nfo` 行（受限打开、不跟随符号链接；先比对文件属性，不是扫描记录的大小与 mtime 时不读文件、计为跳过），用同一个解码与取样函数写入全部内容栏；不复制到存放区，也不需要远程抓取或存放区，默认的“仅本地图片”模式下同样可用。读不到或不是图片的文件逐行记录稳定原因（`not_found`、`unsupported`、`too_large`、`busy`、`timeout`、`unavailable`）并延后重试，不中断任务。可用[任务排程](job-schedules.md)定期执行。细节见[图片刷新任务](image-refresh-jobs.md#本地與-nfo-圖片的內容補填g407)。
 
 管理接口的列表以 `averageColor`、`dominantColor`（`#rrggbb`）、`format`、`width`、`height`、`bytes`、`fetchedAt` 返回，未知的栏位省略。元数据导出包含主色调；没有这一栏的旧备份导入后主色调为未知。
 
@@ -198,10 +200,11 @@ rate(jelee_images_variants_generated_total[5m])
 ## 尚未完成
 
 - 图片管理只有 HTTP 接口，没有 CLI 命令，前端条目页也还没有操作入口。删除扫描写入的行只删除引用，文件仍在时下次扫描会重新加入；没有“不再采用此文件”的记录。
-- 手动或锁定、但还没有内容的 `remote` 行不会被刷新任务抓取，请求时不可用；图片刷新没有自动排程，也没有 CLI 命令。
+- 手动或锁定、但还没有内容的 `remote` 行不会被刷新任务抓取，请求时不可用；图片刷新可用通用任务排程定期执行，但没有 CLI 命令。
 - 不支持 AVIF 输出与解码；WebP 只有无损输出（没有可靠的纯 Go 有损编码器，见 [ADR 0010](adr/0010-image-output-formats.md)），也不按 `Accept` 自动协商。
 - 焦点只有自动的智能裁切，不能为单张图片手动指定焦点坐标。
-- 扫描入库不读文件，`local`／`nfo` 行要等有程序读取内容（例如图片刷新）后才有宽高、格式与颜色。
+- `local`／`nfo` 行要等图片刷新任务（手动送件或排程）读过之后才有宽高、格式与颜色；十万张本地图片的补填时间与内存尚未量测。
+- 演员头像按条目与演员位置存放，没有独立的人物实体；兼容层的条目还没有 `People`，TMDB 演职员没有保存（见[图片扫描入库](image-ingest.md#演員頭像g401)）。
 - WebP 输出与裁切的负载、Windows 与真实客户端验证见[拥有者核对清单](owner-verification-queue.md) B9、C26、D27。
 - 章节图只能从 MP4/MOV 章节图轨提取，不从视频帧生成（ADR 0007），Matroska 不提取；正式受保护镜像内的真实 ffprobe 实测尚未执行。
 - 24 小时长测尚未通过，见[图片长测](image-soak.md)。
@@ -211,7 +214,7 @@ rate(jelee_images_variants_generated_total[5m])
 | 文档 | 内容 |
 | --- | --- |
 | [本地图片](local-images.md) | 本地 Primary 海报的启用、解码、缩放、缓存与资产取图 |
-| [图片刷新任务](image-refresh-jobs.md) | `image_refresh` 远程抓取的启用、选行规则、失败隔离与重试、取消与续跑、验证 |
+| [图片刷新任务](image-refresh-jobs.md) | `image_refresh` 远程抓取与本地／NFO 内容补填的启用、选行规则、失败隔离与重试、取消与续跑、验证 |
 | [图片扫描入库](image-ingest.md) | catalog sync 把命名图片与 NFO art 写入 `item_images` 的挂载点、规则与验证 |
 | [图片内存](image-memory.md) | 10 万张本地图片的内存验收与预算 |
 | [大图内存回收](image-reclaim-pressure.md) | 大图处理后 RSS 不回落的根因与修复 |

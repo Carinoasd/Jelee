@@ -3,6 +3,8 @@ package postgres
 import (
 	"fmt"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -139,5 +141,36 @@ func TestMetadataBackupKindsAreWired(t *testing.T) {
 	problems := metadataBackupClassificationProblems(probe)
 	if len(problems) == 0 || !strings.Contains(strings.Join(problems, "\n"), "brand_new_table is not classified") {
 		t.Fatalf("an unclassified table passed the guard: %v", problems)
+	}
+}
+
+// docs/backup-restore.md names every skip and limit reason an import can
+// report, and the record kinds added after format version 2 was frozen
+// (G36.4, G49.8): a reason the report shows must be explained there.
+func TestBackupRestoreDocumentsImportReasons(t *testing.T) {
+	doc, err := os.ReadFile(filepath.Join("..", "..", "..", "docs", "backup-restore.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source, err := os.ReadFile("metadata_import.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"user_version_preference", "user_favorite", "user_group"}
+	for _, step := range metadataApply {
+		if step.special != "" {
+			want = append(want, step.special)
+		}
+	}
+	for _, m := range regexp.MustCompile(`limit\("[a-z_]+", "([a-z_]+)"\)`).FindAllSubmatch(source, -1) {
+		want = append(want, string(m[1]))
+	}
+	if len(want) < 10 {
+		t.Fatalf("found only %v; the reason patterns no longer match metadata_import.go", want)
+	}
+	for _, name := range want {
+		if !strings.Contains(string(doc), "`"+name+"`") {
+			t.Errorf("docs/backup-restore.md does not mention `%s`", name)
+		}
 	}
 }

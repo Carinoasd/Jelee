@@ -47,10 +47,17 @@ var itemImageExtensions = [...]string{".jpg", ".jpeg", ".png", ".webp", ".avif",
 
 func ValidItemImageType(value string) bool { return itemImageTypes[value] }
 
-// ValidItemImageSlot accepts a non-zero index only for gallery types.
+// ValidItemImageSlot accepts a non-zero index only for gallery types:
+// Backdrop, Chapter and Profile, whose index is the position of the actor in
+// the item's actors fact (G40.1 cast headshots).
 func ValidItemImageSlot(imageType string, index int) bool {
 	return ValidItemImageType(imageType) && index >= 0 && index <= ItemImageMaxIndex &&
-		(index == 0 || imageType == "Backdrop" || imageType == "Chapter")
+		(index == 0 || ItemImageGalleryType(imageType))
+}
+
+// ItemImageGalleryType reports whether a type holds more than one image.
+func ItemImageGalleryType(imageType string) bool {
+	return imageType == "Backdrop" || imageType == "Chapter" || imageType == "Profile"
 }
 
 func ValidItemImageSourceKind(value string) bool {
@@ -137,7 +144,8 @@ const (
 
 // ItemImageSummary is the selected usable source of one image slot (G40.10
 // order), as listings need it: enough to name a version and an aspect ratio,
-// never a path or URL. Chapter slots are not summarized.
+// never a path or URL. Chapter and Profile slots are not summarized: they
+// describe chapters and cast members, not the item itself.
 type ItemImageSummary struct {
 	ItemID, Type string
 	Index        int

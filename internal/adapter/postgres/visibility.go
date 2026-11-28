@@ -27,7 +27,8 @@ import (
 //  0. The request restriction (G48.5, G47): a library with enabled network
 //     rules is visible only to requests one of them matches (administrators
 //     only answer to rules with include_admins), and a client control
-//     restrict_libraries decision limits the request to its libraries. It
+//     restrict_libraries decision limits the request to its libraries, and
+//     the libraries of library-scoped client control denies are hidden. It
 //     applies to every principal, guests included; nothing below widens it.
 //  1. The library grant. Administrators see every library; a share guest
 //     (G48.6) sees only the live share's library, and for an item share
@@ -93,8 +94,9 @@ func shareItemSQL(item string) string {
 // (G48.5, G47). The libraries hidden from the request are an uncorrelated
 // subquery of the request parameter, so PostgreSQL computes them once per
 // statement (InitPlan) and each row only compares its library with that
-// array: the libraries whose network rules the request fails, and with a
-// client control library set every library outside it.
+// array: the libraries whose network rules the request fails, with a
+// client control library set every library outside it, and the libraries
+// of library-scoped client control denies.
 func requestLibrarySQL(rq, column string) string {
 	return `(` + column + ` <> ALL(CASE WHEN u.is_admin THEN ` + requestHiddenSQL(rq, true) + ` ELSE ` + requestHiddenSQL(rq, false) + ` END))`
 }
@@ -103,7 +105,8 @@ func requestLibrarySQL(rq, column string) string {
 // administrator (admins) or anyone else.
 func requestHiddenSQL(rq string, admins bool) string {
 	return `ARRAY(` + networkHiddenSQL(rq, admins) + `
- UNION ALL SELECT vz_b.id FROM libraries vz_b WHERE jsonb_typeof(` + rq + `::jsonb->'libraries')='array' AND NOT (` + rq + `::jsonb->'libraries') ? vz_b.id::text)`
+ UNION ALL SELECT vz_b.id FROM libraries vz_b WHERE jsonb_typeof(` + rq + `::jsonb->'libraries')='array' AND NOT (` + rq + `::jsonb->'libraries') ? vz_b.id::text
+ UNION ALL SELECT vz_b.id FROM libraries vz_b WHERE jsonb_typeof(` + rq + `::jsonb->'hidden')='array' AND (` + rq + `::jsonb->'hidden') ? vz_b.id::text)`
 }
 
 // networkHiddenSQL selects the libraries whose enabled network rules all
@@ -163,7 +166,8 @@ const guestReadOnlySQL = `COALESCE((SELECT vz_s.read_only FROM share_links vz_s 
 const shareStreamsSQL = `COALESCE((SELECT vz_s.max_streams::int FROM share_links vz_s WHERE vz_s.id=u.share_id),0)`
 
 // requestScopeArg binds the request parameter of the predicates: the
-// network attributes and client control library set the HTTP layer
+// network attributes, the client control library set and the libraries
+// library-scoped client control denies hide, which the HTTP layer
 // attached to the principal of ctx. Without one it is NULL, and network
 // rules then fail closed.
 func requestScopeArg(ctx context.Context) any {
@@ -189,6 +193,15 @@ func requestScopeArg(ctx context.Context) any {
 			}
 		}
 		scope["libraries"] = libraries
+	}
+	if len(p.Request.HiddenLibraries) > 0 {
+		hidden := make([]string, 0, len(p.Request.HiddenLibraries))
+		for _, id := range p.Request.HiddenLibraries {
+			if domain.ValidID(id) && !slices.Contains(hidden, id) {
+				hidden = append(hidden, id)
+			}
+		}
+		scope["hidden"] = hidden
 	}
 	data, err := json.Marshal(scope)
 	if err != nil {

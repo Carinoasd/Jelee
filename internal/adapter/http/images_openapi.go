@@ -14,7 +14,7 @@ func imageSpecification(paths map[string]any, cfg config.Config) {
 		op["parameters"] = []any{
 			map[string]any{"name": "type", "in": "path", "required": true, "schema": map[string]any{"type": "string", "enum": []string{"Primary", "Backdrop", "Fanart", "Logo", "ClearLogo", "Banner", "ClearArt", "Art", "Disc", "Thumb", "Landscape", "Chapter", "Box", "BoxRear", "Menu", "Profile"}}, "description": "Image type. Fanart is an alias of Backdrop."},
 			idParameter(),
-			map[string]any{"name": "index", "in": "query", "schema": map[string]any{"type": "integer", "minimum": 0, "maximum": 9999, "default": 0}, "description": "Gallery position. Only Backdrop (Fanart) and Chapter accept a non-zero index."},
+			map[string]any{"name": "index", "in": "query", "schema": map[string]any{"type": "integer", "minimum": 0, "maximum": 9999, "default": 0}, "description": "Gallery position. Only Backdrop (Fanart), Chapter and Profile accept a non-zero index; a Profile index is the position of the actor in the item's actors fact (cast headshots)."},
 			map[string]any{"name": "tag", "in": "query", "schema": map[string]any{"type": "string", "pattern": "^[0-9A-Fa-f]{1,128}$"}, "description": "Lowercase hexadecimal SHA-256 of the original image. When it matches, the response is served with Cache-Control: private, max-age=31536000, immutable; otherwise the private revalidated policy applies."},
 			map[string]any{"name": "width", "in": "query", "schema": map[string]any{"type": "integer", "minimum": 1, "maximum": 2048}, "description": "Maximum fitted width. The configured output dimension budget is also enforced."},
 			map[string]any{"name": "height", "in": "query", "schema": map[string]any{"type": "integer", "minimum": 1, "maximum": 2048}, "description": "Maximum fitted height. The configured output dimension budget is also enforced."},
@@ -81,7 +81,7 @@ func imageAdminSpecification(paths, schemas map[string]any, cfg config.Config) {
 		return map[string]any{"application/json": map[string]any{"schema": objectSchema(map[string]any{"data": schema}, "data")}}
 	}
 	typeParam := map[string]any{"name": "type", "in": "path", "required": true, "schema": map[string]any{"type": "string", "enum": types}, "description": "Image type. Fanart is an alias of Backdrop."}
-	index := map[string]any{"name": "index", "in": "query", "schema": map[string]any{"type": "integer", "minimum": 0, "maximum": domain.ItemImageMaxIndex, "default": 0}, "description": "Gallery position, as for /images. Only Backdrop (Fanart) and Chapter accept a non-zero index."}
+	index := map[string]any{"name": "index", "in": "query", "schema": map[string]any{"type": "integer", "minimum": 0, "maximum": domain.ItemImageMaxIndex, "default": 0}, "description": "Gallery position, as for /images. Only Backdrop (Fanart), Chapter and Profile accept a non-zero index; a Profile index is the position of the actor in the item's actors fact."}
 	confirm := func(description string) map[string]any {
 		return map[string]any{"name": "confirm", "in": "query", "schema": map[string]any{"type": "boolean", "default": false}, "description": description}
 	}

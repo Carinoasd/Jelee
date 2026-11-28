@@ -41,6 +41,9 @@ const (
 	bkRule2     = "b0000000-0000-4000-8000-000000000072"
 	bkRule3     = "b0000000-0000-4000-8000-000000000073"
 	bkNetRule   = "b0000000-0000-4000-8000-000000000074"
+	bkGroup     = "b0000000-0000-4000-8000-000000000076"
+	bkRule4     = "b0000000-0000-4000-8000-000000000077"
+	bkRule5     = "b0000000-0000-4000-8000-000000000078"
 	bkShare     = "b0000000-0000-4000-8000-000000000075"
 	bkWebhook   = "b0000000-0000-4000-8000-000000000081"
 	bkCollect   = "b0000000-0000-4000-8000-000000000091"
@@ -142,6 +145,13 @@ func seedMetadataBackup(t testing.TB, ctx context.Context, s *Store, episodes in
  VALUES ('` + bkRule2 + `','header','X-Client','prefix','legacy',true,'observe','rate_limit',30,60,'user',ARRAY['` + bkKid + `'],'08:00','20:00',ARRAY[1,2,5]::smallint[],'Asia/Taipei','2026-09-06T00:00:00Z','2026-09-07T00:00:00Z')`},
 		{"restrict libraries rule", `INSERT INTO client_rules(id,dimension,match_kind,pattern,action,libraries,created_at,updated_at)
  VALUES ('` + bkRule3 + `','ip','cidr','0.0.0.0/0','restrict_libraries',ARRAY['` + bkLibMovies + `']::uuid[],'2026-09-06T00:00:00Z','2026-09-06T00:00:00Z')`},
+		// User groups and the library and group scopes (G47.4).
+		{"user group", `INSERT INTO user_groups(id,name,created_by,created_at,updated_at) VALUES ('` + bkGroup + `','Kids','` + bkAdmin + `','2026-09-06T00:00:00Z','2026-09-06T00:00:00Z')`},
+		{"group member", `INSERT INTO user_group_members(user_id,group_id) VALUES ('` + bkKid + `','` + bkGroup + `')`},
+		{"group rule", `INSERT INTO client_rules(id,dimension,match_kind,pattern,action,scope_kind,scope_values,created_at,updated_at)
+ VALUES ('` + bkRule4 + `','user_agent','prefix','Kiosk','deny','user_group',ARRAY['` + bkGroup + `'],'2026-09-06T00:00:00Z','2026-09-06T00:00:00Z')`},
+		{"library scope rule", `INSERT INTO client_rules(id,dimension,match_kind,pattern,action,intent,scope_kind,scope_values,created_at,updated_at)
+ VALUES ('` + bkRule5 + `','user_agent','prefix','Kiosk','observe','deny','library',ARRAY['` + bkLibShows + `'],'2026-09-06T00:00:00Z','2026-09-06T00:00:00Z')`},
 		{"network rule", `INSERT INTO library_network_rules(id,library_id,network,cidrs,client_kinds,include_admins,note,created_by,created_at,updated_at)
  VALUES ('` + bkNetRule + `','` + bkLibMovies + `','lan',ARRAY['10.0.0.0/8','2001:db8::/32']::cidr[],ARRAY['native'],true,'home only','` + bkAdmin + `','2026-09-06T00:00:00Z','2026-09-07T00:00:00Z')`},
 		// A share, its guest account and the guest's progress never leave
@@ -388,7 +398,8 @@ func TestMetadataBackupDrillPostgres(t *testing.T) {
 		{"setup marked complete (adopted)", `SELECT count(*) FROM setup_state WHERE adopted AND completed_at IS NOT NULL`, 1},
 		{"admin password hash restored", `SELECT count(*) FROM users WHERE name='admin' AND password_hash IS NOT NULL`, 1},
 		{"watch state for watched schedule", `SELECT count(*) FROM scan_watch_state`, 1},
-		{"client rule hit counters restart", `SELECT count(*) FROM client_rules WHERE hit_count=0`, 3},
+		{"client rule hit counters restart", `SELECT count(*) FROM client_rules WHERE hit_count=0`, 5},
+		{"group rule and its group restored", `SELECT count(*) FROM client_rules r JOIN user_groups g ON g.id::text=ANY(r.scope_values) JOIN user_group_members m ON m.group_id=g.id WHERE r.scope_kind='user_group'`, 1},
 		{"metadata.imported audit rows", `SELECT count(*) FROM audit_logs WHERE event='metadata.imported' AND target_ref=$1`, 2},
 		{"restored retention audited once", `SELECT count(*) FROM audit_logs WHERE event='audit.retention_changed' AND after_state->>'auditDays'='400'`, 1},
 		{"site documents get a new revision", `SELECT count(*) FROM site_appearance a,site_plugins p WHERE a.revision=1 AND p.revision=1`, 1},
@@ -461,6 +472,8 @@ func TestMetadataBackupMapsExistingCatalogPostgres(t *testing.T) {
 	bkExec(t, ctx, target, "item", `INSERT INTO items(id,library_id,title,kind) VALUES ($1,$2,'s01e01','Episode')`, item, lib)
 	bkExec(t, ctx, target, "source", `INSERT INTO media_sources(id,item_id,library_id,root_id,relative_path,content_type) VALUES ($1,$2,$3,$4,'Show/Season 1/S01E01.mp4','video/mp4')`, src, item, lib, root)
 	bkExec(t, ctx, target, "user", `INSERT INTO users(id,name,is_admin) VALUES ($1,'ADMIN',true)`, user)
+	// Another group of the target holds the exported group's name (G47.4).
+	bkExec(t, ctx, target, "group", `INSERT INTO user_groups(id,name) VALUES ('c0000000-0000-4000-8000-000000000051','KIDS')`)
 	report, err := importMetadataDoc(ctx, target, doc, domain.MetadataImportOptions{})
 	if err != nil {
 		t.Fatalf("import: %v %v", err, report.ConflictTotals)
@@ -486,6 +499,17 @@ func TestMetadataBackupMapsExistingCatalogPostgres(t *testing.T) {
 	}
 	if n := bkCount(t, ctx, target, `SELECT revision FROM item_metadata_state WHERE item_id=$1`, item); n < 3 {
 		t.Fatalf("remapped item revision not bumped: %d", n)
+	}
+	// A library scope follows its library; a rule scoped to a group the
+	// target could not take is left out instead of applying to nobody.
+	if n := bkCount(t, ctx, target, `SELECT count(*) FROM client_rules WHERE id=$1 AND scope_values=ARRAY[$2]`, bkRule5, lib); n != 1 {
+		t.Fatal("library scope not mapped onto the existing library")
+	}
+	if k := report.Kinds["user_group"]; k == nil || k.Skipped["user_group_name_taken"] != 1 {
+		t.Fatalf("group name collision not reported: %+v", report.Kinds["user_group"])
+	}
+	if k := report.Kinds["client_rule"]; k == nil || k.Skipped["unresolved_reference"] != 1 || bkCount(t, ctx, target, `SELECT count(*) FROM client_rules WHERE id=$1`, bkRule4) != 0 {
+		t.Fatalf("rule of a skipped group: %+v", report.Kinds["client_rule"])
 	}
 	// Idempotent on a remapped target too.
 	second, err := importMetadataDoc(ctx, target, doc, domain.MetadataImportOptions{})

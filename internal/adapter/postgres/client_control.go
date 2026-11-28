@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/MoYuanCN/Jelee/internal/domain"
+	"github.com/MoYuanCN/Jelee/internal/platform/devmode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -488,6 +489,9 @@ func (s *Store) GetClientRule(ctx context.Context, actor domain.Actor, id string
 
 // insertClientRule writes a validated rule and enforces the limits.
 func insertClientRule(ctx context.Context, tx pgx.Tx, actor domain.Actor, in domain.ClientRuleInput) (domain.ClientRule, error) {
+	if err := checkClientRuleGroups(ctx, tx, in); err != nil {
+		return domain.ClientRule{}, err
+	}
 	args := append(clientRuleArgs(in), nullableID(actor.UserID))
 	r, err := scanClientRule(tx.QueryRow(ctx, `INSERT INTO client_rules(`+clientRuleWrite+`,created_by) VALUES(`+clientRuleValues+`,$22::uuid) RETURNING `+clientRuleColumns, args...))
 	if err != nil {
@@ -548,6 +552,9 @@ func (s *Store) UpdateClientRule(ctx context.Context, actor domain.Actor, id str
 	}
 	if sameClientRule(old, in) {
 		return old, storageError(tx.Commit(ctx))
+	}
+	if err = checkClientRuleGroups(ctx, tx, in); err != nil {
+		return domain.ClientRule{}, err
 	}
 	args := append(clientRuleArgs(in), id)
 	r, err := scanClientRule(tx.QueryRow(ctx, `UPDATE client_rules SET (`+clientRuleWrite+`,updated_at)=(`+clientRuleValues+`,now()) WHERE id=$22::uuid RETURNING `+clientRuleColumns, args...))
@@ -637,8 +644,12 @@ func (s *Store) SetClientRuleEnforcing(ctx context.Context, actor domain.Actor, 
 }
 
 // clientHitColumns mask the address to its /24 or /48 network (G47.9).
-const clientHitColumns = `id,bucket,COALESCE(rule_id::text,''),mode,action,surface,COALESCE(user_id::text,''),
- COALESCE(network(set_masklen(ip,CASE WHEN family(ip)=4 THEN 24 ELSE 48 END))::text,''),user_agent,app_name,hits`
+// While developer mode relax_public_ip_hiding is effective (G45.4) the
+// network is the full address (/32 or /128); the stored row is the same
+// either way, so the mask applies again from the next read.
+var clientHitColumns = `id,bucket,COALESCE(rule_id::text,''),mode,action,surface,COALESCE(user_id::text,''),
+ COALESCE(network(set_masklen(ip,CASE WHEN ` + devToggleSQL(devmode.RelaxPublicIPHiding) + ` THEN CASE WHEN family(ip)=4 THEN 32 ELSE 128 END
+ WHEN family(ip)=4 THEN 24 ELSE 48 END))::text,''),user_agent,app_name,hits`
 
 const clientHitWhere = `(NULLIF($1,'')::uuid IS NULL OR rule_id=NULLIF($1,'')::uuid) AND ($2='' OR mode=$2)
  AND ($3::timestamptz IS NULL OR bucket>=$3) AND ($4::timestamptz IS NULL OR bucket<$4)`

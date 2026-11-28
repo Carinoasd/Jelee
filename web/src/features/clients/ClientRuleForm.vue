@@ -9,18 +9,33 @@ import UiSelectField from "@/components/ui/UiSelectField.vue";
 import UiTextField from "@/components/ui/UiTextField.vue";
 import { errorMessageKey } from "@/features/errors/messages";
 import { useClientRulesStore } from "@/stores/clientsRules";
+import { useUserGroupsStore } from "@/stores/clientsGroups";
 import { useLibrariesStore } from "@/stores/libraries";
-import { isObserving, type ClientRule, type ClientRuleInput, type RuleAction, type RuleDimension, type RuleIntent, type RuleMatch } from "./api";
-import { asApiError, dimensionKeys, intentKeys, matchKeys, ruleActionKeys } from "./labels";
+import { useUsersStore } from "@/stores/users";
+import {
+  isObserving,
+  libraryScopeAllowed,
+  type ClientRule,
+  type ClientRuleInput,
+  type RuleAction,
+  type RuleDimension,
+  type RuleIntent,
+  type RuleMatch,
+  type RuleScopeKind,
+} from "./api";
+import { asApiError, clientKindKeys, dimensionKeys, intentKeys, matchKeys, ruleActionKeys, scopeKeys } from "./labels";
 
-// Creates or edits one rule. The form covers the global scope without a time
-// window; when an existing rule has a scope or window, both are sent back
-// unchanged so saving here never widens or drops them.
+// Creates or edits one rule, including its scope (G47.4): global, users,
+// user groups, libraries or the server-issued client kind. The form has no
+// time window editor; an existing rule's window is sent back unchanged so
+// saving here never drops it.
 const props = defineProps<{ rule: ClientRule | null }>();
 const emit = defineEmits<{ saved: [rule: ClientRule]; cancel: [] }>();
 const { t } = useI18n();
 const store = useClientRulesStore();
 const libraries = useLibrariesStore();
+const users = useUsersStore();
+const groups = useUserGroupsStore();
 const root = useTemplateRef<HTMLElement>("root");
 
 interface FormState {
@@ -37,6 +52,8 @@ interface FormState {
   requests: string;
   periodSeconds: string;
   libraries: string[];
+  scopeKind: RuleScopeKind;
+  scopeValues: string[];
 }
 
 const source = props.rule;
@@ -54,11 +71,13 @@ const form = reactive<FormState>({
   requests: String(source?.rateLimit?.requests ?? 60),
   periodSeconds: String(source?.rateLimit?.periodSeconds ?? 60),
   libraries: [...(source?.libraries ?? [])],
+  scopeKind: source?.scopeKind ?? "global",
+  scopeValues: [...(source?.scopeValues ?? [])],
 });
 const submitted = shallowRef(false);
 const saving = shallowRef(false);
 const serverError = shallowRef<ApiError | null>(null);
-const keepsScope = source !== null && (source.scopeKind !== "global" || source.window !== undefined);
+const keepsWindow = source?.window !== undefined;
 
 function options<K extends string>(keys: Readonly<Record<K, string>>) {
   return (Object.keys(keys) as K[]).map((value) => ({ value, label: t(keys[value]) }));
@@ -68,6 +87,7 @@ const dimensionOptions = computed(() => options(dimensionKeys));
 const matchOptions = computed(() => options(matchKeys));
 const actionOptions = computed(() => options(ruleActionKeys));
 const intentOptions = computed(() => options(intentKeys));
+const scopeOptions = computed(() => options(scopeKeys));
 
 const observing = computed(() => isObserving({ action: form.action as RuleAction }));
 const limited = computed(() => form.action === "rate_limit" || (observing.value && form.intent === "rate_limit"));
@@ -82,6 +102,52 @@ const libraryChoices = computed(() => {
 
 function toggleLibrary(id: string, on: boolean) {
   form.libraries = on ? [...form.libraries.filter((entry) => entry !== id), id] : form.libraries.filter((entry) => entry !== id);
+}
+
+/** The values the chosen scope offers, plus chosen IDs no list has (shown by ID). */
+const scopeChoices = computed(() => {
+  let known: { id: string; name: string }[];
+  switch (form.scopeKind) {
+    case "user":
+      known = users.users.map((user) => ({ id: user.id, name: user.displayName || user.name }));
+      break;
+    case "user_group":
+      known = groups.groups.map((group) => ({ id: group.id, name: group.name }));
+      break;
+    case "library":
+      known = libraries.libraries.map((library) => ({ id: library.id, name: library.name }));
+      break;
+    case "client_kind":
+      known = (["web", "native"] as const).map((kind) => ({ id: kind, name: t(clientKindKeys[kind]) }));
+      break;
+    default:
+      return [];
+  }
+  const missing = form.scopeValues.filter((id) => !known.some((entry) => entry.id === id)).map((id) => ({ id, name: id }));
+  return [...known, ...missing];
+});
+
+function toggleScopeValue(id: string, on: boolean) {
+  form.scopeValues = on ? [...form.scopeValues.filter((entry) => entry !== id), id] : form.scopeValues.filter((entry) => entry !== id);
+}
+
+function loadScopeChoices(kind: RuleScopeKind) {
+  if (kind === "user" && users.state.status === "idle") {
+    void users.load();
+  } else if (kind === "user_group") {
+    void groups.ensure();
+  } else if (kind === "library") {
+    void libraries.ensureAll();
+  }
+}
+
+function changeScope(kind: string) {
+  const next = kind as RuleScopeKind;
+  if (next !== form.scopeKind) {
+    form.scopeKind = next;
+    form.scopeValues = [];
+  }
+  loadScopeChoices(next);
 }
 
 function integer(value: string, min: number, max: number): number | null {
@@ -101,6 +167,12 @@ const errors = computed(() => {
     requests: limited.value && integer(form.requests, 1, 1000000) === null ? range(1, 1000000) : null,
     periodSeconds: limited.value && integer(form.periodSeconds, 1, 86400) === null ? range(1, 86400) : null,
     libraries: restricting.value && form.libraries.length === 0 ? t("clients.ruleForm.librariesRequired") : null,
+    scope:
+      form.scopeKind !== "global" && form.scopeValues.length === 0
+        ? t("clients.ruleForm.scopeRequired")
+        : form.scopeKind === "library" && !libraryScopeAllowed({ action: form.action as RuleAction, intent: form.intent as RuleIntent })
+          ? t("clients.ruleForm.libraryScopeDeny")
+          : null,
   };
 });
 const valid = computed(() => Object.values(errors.value).every((message) => message === null));
@@ -116,8 +188,8 @@ function input(): ClientRuleInput {
     caseFold: form.caseFold,
     enabled: form.enabled,
     note: form.note,
-    scopeKind: source?.scopeKind ?? "global",
-    scopeValues: source?.scopeValues ?? [],
+    scopeKind: form.scopeKind,
+    scopeValues: form.scopeKind === "global" ? [] : [...form.scopeValues],
   };
   if (form.dimension === "header") {
     body.header = form.header.trim();
@@ -168,6 +240,7 @@ async function submit() {
 onMounted(() => {
   root.value?.querySelector<HTMLElement>("h3")?.focus();
   void libraries.ensureAll();
+  loadScopeChoices(form.scopeKind);
 });
 </script>
 
@@ -176,7 +249,7 @@ onMounted(() => {
     <h3 id="clients-rule-form-title" tabindex="-1">
       {{ rule === null ? t("clients.ruleForm.createTitle") : t("clients.ruleForm.editTitle") }}
     </h3>
-    <p class="jl-cc-muted">{{ keepsScope ? t("clients.ruleForm.scopeKept") : t("clients.ruleForm.scopeGlobal") }}</p>
+    <p v-if="keepsWindow" class="jl-cc-muted">{{ t("clients.ruleForm.windowKept") }}</p>
     <div class="jl-cc-grid">
       <UiSelectField v-model="form.dimension" :label="t('clients.ruleForm.dimension')" :options="dimensionOptions" :hint="t('clients.ruleForm.dimensionHint')" />
       <UiTextField
@@ -226,6 +299,34 @@ onMounted(() => {
         />
         <p v-if="libraryChoices.length === 0" class="jl-cc-muted">{{ t("clients.ruleForm.librariesEmpty") }}</p>
         <p v-if="shown(errors.libraries)" id="clients-rule-libraries-error" class="jl-cc-error" role="alert">{{ errors.libraries }}</p>
+      </fieldset>
+      <UiSelectField
+        :model-value="form.scopeKind"
+        :label="t('clients.ruleForm.scope')"
+        :options="scopeOptions"
+        :hint="t('clients.ruleForm.scopeHint')"
+        @update:model-value="changeScope"
+      />
+      <fieldset
+        v-if="form.scopeKind !== 'global'"
+        class="jl-cc-fieldset jl-cc-wide"
+        :aria-describedby="shown(errors.scope) ? 'clients-rule-scope-error' : undefined"
+      >
+        <legend>{{ t(scopeKeys[form.scopeKind]) }}</legend>
+        <p v-if="form.scopeKind === 'library'" class="jl-cc-muted">{{ t("clients.ruleForm.scopeLibraryHint") }}</p>
+        <p v-else-if="form.scopeKind === 'user_group'" class="jl-cc-muted">{{ t("clients.ruleForm.scopeGroupHint") }}</p>
+        <UiCheckbox
+          v-for="choice in scopeChoices"
+          :key="choice.id"
+          :model-value="form.scopeValues.includes(choice.id)"
+          :label="choice.name"
+          @update:model-value="toggleScopeValue(choice.id, $event)"
+        />
+        <p v-if="scopeChoices.length === 0" class="jl-cc-muted">{{ t("clients.ruleForm.scopeEmpty") }}</p>
+        <UiButton v-if="form.scopeKind === 'user' && users.nextCursor !== ''" variant="ghost" @click="users.loadMore()">
+          {{ t("clients.ruleForm.scopeMoreUsers") }}
+        </UiButton>
+        <p v-if="shown(errors.scope)" id="clients-rule-scope-error" class="jl-cc-error" role="alert">{{ errors.scope }}</p>
       </fieldset>
       <UiTextField
         v-model="form.priority"

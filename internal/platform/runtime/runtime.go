@@ -355,14 +355,20 @@ func newWithLifetime(cfg config.Config, logger *slog.Logger, lifetime *lifetime)
 			if service, err = app.NewJobsWithNFOApply(service, store); err != nil {
 				return nil, err
 			}
-			// G40.9: refresh jobs are admitted only where remote fetching and
-			// the image store are configured; every runner claims them, so a
-			// job queued under another configuration fails instead of waiting.
+			// G40.9, G40.7: refresh jobs fetch remote rows where remote
+			// fetching and the image store are configured and read local and
+			// NFO rows wherever the image module runs; they are admitted
+			// where either is possible. Every runner claims them, so a job
+			// queued under another configuration fails instead of waiting.
 			refresher, err := prepareImageRefresh(c, processor, dev)
 			if err != nil {
 				return nil, err
 			}
-			if service, err = app.NewJobsWithImageRefresh(service, store, refresher != nil); err != nil {
+			describer, err := prepareImageFileDescriber(processor)
+			if err != nil {
+				return nil, err
+			}
+			if service, err = app.NewJobsWithImageRefresh(service, store, refresher != nil || describer != nil); err != nil {
 				return nil, err
 			}
 			// G13.6, G14.4: metadata refreshes are admitted only with a
@@ -466,6 +472,9 @@ func newWithLifetime(cfg config.Config, logger *slog.Logger, lifetime *lifetime)
 			refreshWorker, err := app.NewImageRefreshWorker(refresher, store, time.Duration(p.DatabaseTimeoutSeconds)*time.Second)
 			if err != nil {
 				return nil, err
+			}
+			if describer != nil {
+				refreshWorker = refreshWorker.WithFileReader(describer)
 			}
 			opts.ImageRefresh = &jobworker.ImageRefreshOptions{Worker: refreshWorker, Repository: store}
 			metadataWorker, err := app.NewMetadataRefreshWorker(refreshMetadata, store, time.Duration(p.DatabaseTimeoutSeconds)*time.Second)
@@ -725,6 +734,9 @@ type lifetime struct {
 	queryLog *postgres.QueryLog
 	levels   logLevels
 	devLogs  devLogs
+	// tmdb is the TMDB adapter, when a key is configured, for the developer
+	// mode debug_mock_external toggle.
+	tmdb interface{ UseDevMock(enabled func() bool) }
 	// logs is the process log router; logSync applies the stored level
 	// overrides and log retention to it (G46.2, G46.9).
 	logs        *logging.Router

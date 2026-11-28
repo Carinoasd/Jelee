@@ -13,7 +13,7 @@ import { useClientRulesStore } from "@/stores/clientsRules";
 import { useToastStore } from "@/stores/toasts";
 import { isObserving, type ClientRule } from "./api";
 import ClientRuleForm from "./ClientRuleForm.vue";
-import { asApiError, dimensionKeys, intentKeys, matchKeys, ruleActionKeys } from "./labels";
+import { asApiError, dimensionKeys, intentKeys, matchKeys, ruleActionKeys, scopeKeys } from "./labels";
 
 const { t, locale } = useI18n();
 const store = useClientRulesStore();
@@ -103,7 +103,8 @@ async function act(work: () => Promise<unknown>, success: string) {
                   <span class="jl-cc-muted">{{ t(matchKeys[rule.match]) }}</span>
                   <span v-if="rule.match !== 'absent'" class="jl-cc-code"> {{ rule.pattern }}</span>
                   <UiBadge v-if="rule.caseFold">{{ t("clients.rules.caseFold") }}</UiBadge>
-                  <UiBadge v-if="rule.scopeKind !== 'global' || rule.window">{{ t("clients.rules.scoped") }}</UiBadge>
+                  <UiBadge v-if="rule.scopeKind !== 'global'">{{ t("clients.rules.scope", { scope: t(scopeKeys[rule.scopeKind]), count: rule.scopeValues.length }) }}</UiBadge>
+                  <UiBadge v-if="rule.window">{{ t("clients.rules.windowed") }}</UiBadge>
                   <span v-if="rule.note" class="jl-cc-muted"><br />{{ rule.note }}</span>
                 </th>
                 <td>

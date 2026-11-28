@@ -134,7 +134,7 @@ func diagnose(ctx context.Context, project string, spec tools.FFprobeSpecificati
 		return fail("temporary_unavailable")
 	}
 	defer func() {
-		if err := root.RemoveAll(temporary); err != nil {
+		if err := retryCleanup(runtime.GOOS, func() error { return root.RemoveAll(temporary) }, time.Sleep); err != nil {
 			result.State = "unavailable"
 			result.Reason = "cleanup_failed"
 		}
@@ -282,4 +282,30 @@ func runVersion(ctx context.Context, path, temp string) ([]byte, error) {
 	}
 	result, err := runner.Run(ctx, process.Request{Tool: "ffprobe", Operation: "version"})
 	return result.Stdout, err
+}
+
+// cleanupRetryDelays bounds how long the diagnosis waits for Windows to let
+// go of the executable copy it just ran: the image section of an exited
+// process and on-access scanners can keep the file in use for a moment, so a
+// single RemoveAll right after the version check can fail spuriously. The
+// total wait is 750ms; a copy that still cannot be removed is reported as
+// cleanup_failed exactly as before.
+var cleanupRetryDelays = []time.Duration{50 * time.Millisecond, 100 * time.Millisecond, 200 * time.Millisecond, 400 * time.Millisecond}
+
+// retryCleanup runs remove once, and on Windows retries it after each of the
+// cleanupRetryDelays while it keeps failing. Other platforms release the file
+// with the process, so they never retry.
+func retryCleanup(goos string, remove func() error, sleep func(time.Duration)) error {
+	err := remove()
+	if goos != "windows" {
+		return err
+	}
+	for _, delay := range cleanupRetryDelays {
+		if err == nil {
+			return nil
+		}
+		sleep(delay)
+		err = remove()
+	}
+	return err
 }

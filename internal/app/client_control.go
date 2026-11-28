@@ -27,6 +27,13 @@ type ClientControlRepository interface {
 	UpdateKnownClient(context.Context, domain.Actor, string, domain.KnownClientUpdate) (domain.KnownClient, error)
 	BlockKnownClient(context.Context, domain.Actor, string) (domain.ClientRule, error)
 	KickKnownClient(context.Context, domain.Actor, string) (int64, error)
+	ListUserGroups(context.Context, domain.Actor) ([]domain.UserGroup, error)
+	GetUserGroup(context.Context, domain.Actor, string) (domain.UserGroup, error)
+	CreateUserGroup(ctx context.Context, actor domain.Actor, name string) (domain.UserGroup, error)
+	RenameUserGroup(ctx context.Context, actor domain.Actor, id, name string) (domain.UserGroup, error)
+	DeleteUserGroup(context.Context, domain.Actor, string) error
+	AddUserGroupMember(ctx context.Context, actor domain.Actor, groupID, userID string) (domain.UserGroup, error)
+	RemoveUserGroupMember(ctx context.Context, actor domain.Actor, groupID, userID string) (domain.UserGroup, error)
 }
 
 // ClientRuleValidator compiles one rule with the request engine and reports
@@ -206,4 +213,69 @@ func (c *ClientControl) KickClient(ctx context.Context, actor domain.Actor, id s
 		return 0, domain.ErrNotFound
 	}
 	return c.repository.KickKnownClient(ctx, actor, id)
+}
+
+// UserGroups lists every user group by name (G47.4).
+func (c *ClientControl) UserGroups(ctx context.Context, actor domain.Actor) ([]domain.UserGroup, error) {
+	if !validActor(actor) {
+		return nil, domain.ErrUnauthenticated
+	}
+	return c.repository.ListUserGroups(ctx, actor)
+}
+
+// UserGroup reads one group with its members.
+func (c *ClientControl) UserGroup(ctx context.Context, actor domain.Actor, id string) (domain.UserGroup, error) {
+	if !validTarget(actor, id) {
+		return domain.UserGroup{}, domain.ErrNotFound
+	}
+	return c.repository.GetUserGroup(ctx, actor, id)
+}
+
+// CreateUserGroup adds a group; the name is trimmed first.
+func (c *ClientControl) CreateUserGroup(ctx context.Context, actor domain.Actor, name string) (domain.UserGroup, error) {
+	if !validActor(actor) {
+		return domain.UserGroup{}, domain.ErrUnauthenticated
+	}
+	name = domain.NormalizeUserGroupName(name)
+	if !domain.ValidUserGroupName(name) {
+		return domain.UserGroup{}, domain.ErrInvalid
+	}
+	return c.repository.CreateUserGroup(ctx, actor, name)
+}
+
+// RenameUserGroup changes a group's name.
+func (c *ClientControl) RenameUserGroup(ctx context.Context, actor domain.Actor, id, name string) (domain.UserGroup, error) {
+	if !validTarget(actor, id) {
+		return domain.UserGroup{}, domain.ErrNotFound
+	}
+	name = domain.NormalizeUserGroupName(name)
+	if !domain.ValidUserGroupName(name) {
+		return domain.UserGroup{}, domain.ErrInvalid
+	}
+	return c.repository.RenameUserGroup(ctx, actor, id, name)
+}
+
+// DeleteUserGroup removes a group that no client rule is scoped to.
+func (c *ClientControl) DeleteUserGroup(ctx context.Context, actor domain.Actor, id string) error {
+	if !validTarget(actor, id) {
+		return domain.ErrNotFound
+	}
+	return c.repository.DeleteUserGroup(ctx, actor, id)
+}
+
+// AddUserGroupMember adds an account to a group; it applies to the
+// account's next request.
+func (c *ClientControl) AddUserGroupMember(ctx context.Context, actor domain.Actor, groupID, userID string) (domain.UserGroup, error) {
+	if !validTarget(actor, groupID) || !domain.ValidID(userID) {
+		return domain.UserGroup{}, domain.ErrNotFound
+	}
+	return c.repository.AddUserGroupMember(ctx, actor, groupID, userID)
+}
+
+// RemoveUserGroupMember removes an account from a group.
+func (c *ClientControl) RemoveUserGroupMember(ctx context.Context, actor domain.Actor, groupID, userID string) (domain.UserGroup, error) {
+	if !validTarget(actor, groupID) || !domain.ValidID(userID) {
+		return domain.UserGroup{}, domain.ErrNotFound
+	}
+	return c.repository.RemoveUserGroupMember(ctx, actor, groupID, userID)
 }

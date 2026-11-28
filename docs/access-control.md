@@ -26,7 +26,7 @@
 | 未分級策略 | `users.block_unrated`（NULL＝跟隨全域）、`access_policy.block_unrated` | 同上；全域：`PUT /api/v1/access/policy` | 只在有上限時生效：條目與祖先都沒有可辨識分級時，是否隱藏 |
 | 管理員是否受限 | `access_policy.restrict_admins`（預設 `false`） | `PUT /api/v1/access/policy` | 開啟後，管理員也套用自己的條目規則、標籤封鎖與分級上限；媒體庫授權永遠不限制管理員 |
 | 網路限制（G48.5） | `library_network_rules`（媒體庫 × 條件） | 管理員：`/api/v1/access/network-rules` | 每請求的外圈：某庫有啟用中的規則時，只有符合其中至少一條的請求看得到該庫 |
-| 客戶端管控庫限制（G47） | `client_rules`（`restrict_libraries`＋`libraries`） | 管理員：`/api/v1/client-control/rules` | 每請求的外圈：閘門判定後，本請求只看得到列出的庫（多條取交集） |
+| 客戶端管控庫限制（G47） | `client_rules`（`restrict_libraries`＋`libraries`；按庫範圍的 `deny`：`scope_kind='library'`） | 管理員：`/api/v1/client-control/rules` | 每請求的外圈：閘門判定後，本請求只看得到列出的庫（多條取交集），並看不到按庫拒絕的庫（多條取聯集，G47.4） |
 | 分享範圍（G48.6） | `share_links`＋訪客帳號 `users.share_id` | 管理員：`/api/v1/shares` | 訪客的「媒體庫授權」：只有分享的整庫，或分享條目與其子孫 |
 
 ### 分級資料來源
@@ -48,6 +48,7 @@
 0. **請求限制**（G48.5、G47，作用於任何人，包括訪客；本節之後的規則都不能擴大它）：
    - 網路限制：i 的庫有啟用中的網路規則，而 r 不符合其中任何一條 → 隱藏。管理員只受 `includeAdmins` 的規則限制（管理員的「有效規則」為空時視為不限制）。
    - 客戶端管控 `restrict_libraries`：閘門對 r 判定出庫集合時，i 的庫不在集合內 → 隱藏。此動作是否適用由 G47 自己的優先序、`allow` 與豁免（管理員、環回）決定；它與網路限制同時成立（交集），G47 的 `allow` 只會停住較低優先序的 G47 規則，**不會**放寬網路限制。開發者模式不放寬兩者。
+   - 客戶端管控按庫範圍的 `deny`（G47.4）：閘門對 r 判定出的隱藏庫包含 i 的庫 → 隱藏。適用與否同樣由 G47 的優先序、`allow` 與豁免決定，見[客戶端管控](client-control.md#按媒體庫作用範圍g474)。
 1. **媒體庫授權**：u 不是管理員且 i 的庫不在 u 的授權中 → 隱藏；u 是分享訪客時，授權就是分享範圍（見下）。後面任何規則（包括 `allow`）都不能擴大此邊界。
 2. **快速通過**：u 沒有任何限制（`users.content_filtered=false`），或 u 是管理員且 `restrict_admins=false` → 可見。
 3. **限制時段**：本請求的時刻落在 u 的某個時段內：沒有分級上限的時段 → 隱藏；有上限的時段把第 7 步的上限收緊為 `min(u 的上限, 時段上限)`（多個時段同時成立取最小）。`allow` 規則不能越過這一步。
@@ -254,7 +255,7 @@ Webhook 端點只有管理員能建立（G12），接收端屬管理層級，載
 ## 驗收
 
 - 權限矩陣 `TestContentAccessMatrixPostgres`：14 個情境（無規則、上限 13／16、使用者／全域未分級策略與覆寫、標籤封鎖、子樹隱藏、近者允許、近者隱藏、允許蓋過分級、允許不擴大庫授權、管理員預設不受限、`restrict_admins`），每個情境讀 viewer／peer／admin 三個使用者的 ListItems（分頁）、瀏覽、搜尋、繼續觀看、使用者資料、統計，以及逐條目的 GetItem、GetBrowseItem、GetItemDetails、ListItemImages、ListItemSources、SetPlayed、Resolve（直投）、ResolveImageSource，全部必須與預期集合一致；隱藏與不存在同為 not found。
-- 全路由遍歷 `TestAccessLeakHiddenContentPostgres`：九種隱藏機制（媒體庫授權、條目規則、分級、標籤、關鍵字〔全形關鍵字 `ｑＸ７`〕、限制時段〔遍歷以 `WithAccessClock` 固定在週三 18:30 台北，時段 18:00–19:00 上限 13〕、網路限制、G47 `restrict_libraries`、分享範圍外）× 三種隱藏狀態模式（預設 404、明示 404、設定 403），零洩漏。分享範圍機制以原生訪客權杖遍歷：白名單內的路由照一般檢查（可見對照 200、隱藏與不存在同狀態），白名單外的路由必須 403 `share_forbidden`（相容層 401）且不含任何標記。
+- 全路由遍歷 `TestAccessLeakHiddenContentPostgres`：十種隱藏機制（媒體庫授權、條目規則、分級、標籤、關鍵字〔全形關鍵字 `ｑＸ７`〕、限制時段〔遍歷以 `WithAccessClock` 固定在週三 18:30 台北，時段 18:00–19:00 上限 13〕、網路限制、G47 `restrict_libraries`、G47 按庫範圍拒絕〔`client_library_scope`〕、分享範圍外）× 三種隱藏狀態模式（預設 404、明示 404、設定 403），零洩漏。分享範圍機制以原生訪客權杖遍歷：白名單內的路由照一般檢查（可見對照 200、隱藏與不存在同狀態），白名單外的路由必須 403 `share_forbidden`（相容層 401）且不含任何標記。
 - 網路與分享矩陣 `TestNetworkAccessMatrixPostgres`（11 個情境：無規則、僅區網〔RFC 1918、ULA、環回、IPv4 對映、連結本地、無位址〕、僅外網、CIDR〔IPv4／IPv6〕、工作階段種類、條件且／規則或、停用規則、`includeAdmins`、`allow` 條目規則不能越過、G47 庫集合〔含空集合與管理員〕、G47＋網路交集），`TestShareGuestMatrixPostgres`（整庫、劇集、季、他庫條目分享；訪客內容規則；訪客＋網路規則；直投與分享上限；網頁訪客不能直投；過期、撤銷、二次撤銷、未知權杖；稽核；訪客帳號不出現在帳號管理），全部經同一組 store 表面（列表、瀏覽、搜尋、繼續觀看、使用者資料、統計、單筆、詳情、圖片、來源、標記、直投、圖片來源）。
 - HTTP 端到端 `TestShareGuestsOverHTTP`（真 PostgreSQL＋loopback TCP）：建立與驗證、網頁／原生兌換、瀏覽器擋原生兌換、訪客閘門、全站同時播放開關關閉下分享上限仍生效（第二個直投 429）、撤銷後進行中的下載在約 1 秒內斷流（檢查間隔 1 秒）、存取紀錄、唯讀分享、未允許播放的分享、經可信代理判定的區網／外網。
 - 遷移 `TestShareNetworkMigrationRoundTrip`：有網路規則、有 `restrict_libraries` 規則、有有效分享時都拒絕降級；全部清除（分享撤銷）後 down／up，訪客帳號隨之刪除，稽核保留。

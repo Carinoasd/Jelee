@@ -29,6 +29,9 @@ type providerImage struct {
 }
 
 func (t *TMDB) Images(ctx context.Context, resource string, id int32, languages []string) (domain.MetadataImages, error) {
+	if m := t.mocked(); m != nil {
+		return m.Images(ctx, resource, id, languages)
+	}
 	if err := ctx.Err(); err != nil {
 		return domain.MetadataImages{}, err
 	}
@@ -47,6 +50,9 @@ func (t *TMDB) Images(ctx context.Context, resource string, id int32, languages 
 // EpisodeImages lists season posters (episode 0) or episode stills of one
 // series with the same governance, validation and cache as Images.
 func (t *TMDB) EpisodeImages(ctx context.Context, series, season, episode int32, languages []string) (domain.MetadataImages, error) {
+	if m := t.mocked(); m != nil {
+		return m.EpisodeImages(ctx, series, season, episode, languages)
+	}
 	if err := ctx.Err(); err != nil {
 		return domain.MetadataImages{}, err
 	}
