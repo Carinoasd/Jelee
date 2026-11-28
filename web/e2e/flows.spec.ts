@@ -129,6 +129,45 @@ test.describe("two-step confirmation", () => {
   });
 });
 
+test.describe("jobs page", () => {
+  test("lists jobs with progress and cancels a running job only after confirmation", async ({ page, api }) => {
+    await page.goto("/admin/jobs");
+    await settle(page);
+    await expect(page.locator("#main h1")).toHaveText("Jobs");
+    const row = page.locator("tr", { hasText: "Metadata refresh" });
+    await expect(row).toContainText("40 of 100");
+    await expect(row).toContainText("About 10 min 0 s left");
+    await expect(page.locator("tr", { hasText: "scan_root_unavailable" })).toContainText("Retry");
+    await expect(page.getByText("Every 1 h")).toBeVisible();
+    expect(await accessibilityProblems(page)).toEqual([]);
+    expect(await contrastProblems(page)).toEqual([]);
+
+    const cancels = () => api.writes.filter((write) => write.path.endsWith("/cancel"));
+    await row.getByRole("button", { name: "Cancel job", exact: true }).press("Enter");
+    const confirm = row.getByRole("button", { name: "Yes, cancel job" });
+    await expect(confirm).toBeFocused();
+    expect(cancels()).toEqual([]);
+    await confirm.press("Enter");
+    await expect.poll(() => cancels().map((write) => write.path)).toEqual(["/api/v1/jobs/" + ids.job + "/cancel"]);
+    await expect(row).toContainText("(cancel requested)");
+  });
+});
+
+test.describe("settings file", () => {
+  test("a file of another format is refused with nothing sent", async ({ page, api }) => {
+    await page.goto("/settings");
+    await settle(page);
+    await page.getByLabel("Import settings file").setInputFiles({
+      name: "site.json",
+      mimeType: "application/json",
+      buffer: Buffer.from(JSON.stringify({ format: "jelee.site-settings", version: 1 })),
+    });
+    await expect(page.getByText("This file was not imported; nothing changed.")).toBeVisible();
+    await expect(page.getByText("This is not a Jelee user settings file")).toBeVisible();
+    expect(api.writes).toEqual([]);
+  });
+});
+
 /** Problems a dependency-free scan finds; see docs/frontend-adr.md. */
 async function accessibilityProblems(page: Page): Promise<string[]> {
   return page.evaluate(() => {

@@ -22,6 +22,7 @@ export const ids = {
   rule: id(40),
   client: id(50),
   share: id(60),
+  job: id(70),
 } as const;
 
 export const adminUser: Schemas["User"] = {
@@ -296,3 +297,60 @@ export const setupState: Schemas["SetupState"] = {
   tmdb: { enabled: false },
   toolchain: { acceptDegraded: false, available: ["ffprobe"], missing: [] },
 };
+
+/** The jobs page (G13.1, G13.3): one running job with an ETA, one failure. */
+export const jobs: Schemas["Job"][] = [
+  {
+    id: ids.job,
+    libraryId: ids.movies,
+    kind: "metadata_refresh",
+    state: "running",
+    priority: "manual",
+    attempts: 1,
+    cancelRequested: false,
+    files: 40,
+    directories: 0,
+    skipped: 0,
+    bytes: 0,
+    missing: 0,
+    reviewRequired: false,
+    createdAt: day(0),
+    startedAt: day(0),
+    progress: { done: 40, total: 100, totalKnownAt: day(0), percent: 40, etaSeconds: 600, etaBasis: "throughput" },
+  },
+  {
+    id: id(71),
+    libraryId: ids.shows,
+    kind: "inventory_scan",
+    state: "failed",
+    priority: "background",
+    attempts: 3,
+    cancelRequested: false,
+    files: 12,
+    directories: 3,
+    skipped: 0,
+    bytes: 1024,
+    missing: 0,
+    reviewRequired: false,
+    errorCode: "scan_root_unavailable",
+    createdAt: day(-1),
+    finishedAt: day(-1),
+    progress: { done: 3, total: null, totalKnownAt: null, percent: null, etaSeconds: null, etaBasis: "finished" },
+  },
+];
+
+export const jobSchedules: Schemas["JobSchedule"][] = [
+  {
+    id: id(72),
+    kind: "inventory_scan",
+    libraryId: ids.movies,
+    revision: 2,
+    enabled: true,
+    timing: { mode: "interval", intervalSeconds: 3600, cron: "", timezone: "UTC" },
+    window: { start: "", end: "" },
+    params: {},
+    nextDue: day(1),
+    createdAt: day(-10),
+    updatedAt: day(-10),
+  },
+];
