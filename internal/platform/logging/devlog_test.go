@@ -170,3 +170,34 @@ func TestMaskSecrets(t *testing.T) {
 		}
 	}
 }
+
+// TestDeveloperClientIP is G45.4 relax_public_ip_hiding: while the switch
+// reports true, clientIp is written as the full canonical address in either
+// ipMode; anything that is not an address stays redacted, and the mode
+// applies again as soon as the switch reports false.
+func TestDeveloperClientIP(t *testing.T) {
+	for _, mode := range []IPMode{IPRedact, IPMask} {
+		r, out := openTest(t, Options{IPMode: mode})
+		var on atomic.Bool
+		r.SetDeveloperClientIP(on.Load)
+		r.Logger().Info("client seen", "clientIp", "203.0.113.77")
+		on.Store(true)
+		for _, ip := range []string{"203.0.113.78", "[2001:db8::1]:443", "::ffff:192.0.2.9", "fe80::1%eth0", "not-an-ip"} {
+			r.Logger().Info("client seen", "clientIp", ip)
+		}
+		r.Logger().Info("client seen", "other", "203.0.113.79")
+		on.Store(false)
+		r.Logger().Info("client seen", "clientIp", "203.0.113.80")
+		got := flushed(t, r, out)
+		for _, want := range []string{`"clientIp":"203.0.113.78"`, `"clientIp":"2001:db8::1"`, `"clientIp":"192.0.2.9"`, `"clientIp":"fe80::1"`} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s: missing %s in %s", mode, want, got)
+			}
+		}
+		for _, leaked := range []string{"203.0.113.77", "203.0.113.79", "203.0.113.80", "eth0", "not-an-ip"} {
+			if strings.Contains(got, leaked) {
+				t.Errorf("%s: %s written: %s", mode, leaked, got)
+			}
+		}
+	}
+}

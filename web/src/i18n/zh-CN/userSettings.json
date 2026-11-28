@@ -1,0 +1,57 @@
+{
+  "userSettings": {
+    "title": "设置文件",
+    "intro": "把你的主题、密度、显示选择、版面、语言与播放默认值存成文件，或从这种文件载入。插件属于全站设置，不包含在内。",
+    "export": "导出设置",
+    "import": "导入设置文件",
+    "rejected": "未导入这个文件，没有任何变更。",
+    "apply": "套用这些变更",
+    "imported": "设置已导入。",
+    "partial": "保存{part}失败。",
+    "partialDone": "已保存：{parts}。",
+    "parts": {
+      "preferences": "界面偏好",
+      "locale": "语言",
+      "trackDefaults": "音轨与字幕默认值",
+      "versionDefaults": "版本默认值"
+    },
+    "preview": {
+      "title": "这个文件会变更的项目",
+      "same": "文件与目前设置相同。",
+      "setting": "项目",
+      "from": "目前",
+      "to": "文件中",
+      "unset": "（未设置）",
+      "layout": "自定义，{count} 个保存的预设"
+    },
+    "rows": {
+      "locale": "语言",
+      "theme": "主题",
+      "density": "密度（旧客户端）",
+      "palette": "主题预设",
+      "pageDensity": "密度",
+      "posterRatio": "海报比例",
+      "posterSize": "海报大小",
+      "listDensity": "列表密度",
+      "view": "默认视图",
+      "layout": "版面",
+      "trackDefaults": "音轨与字幕默认值",
+      "versionDefaults": "版本默认值"
+    },
+    "issues": {
+      "notJson": "文件不是合法的 JSON。",
+      "tooLarge": "文件超过 64 KiB。",
+      "notObject": "文件必须是一个 JSON 对象。",
+      "format": "这不是 Jelee 用户设置文件（format 应为 jelee.user-settings）。",
+      "newerVersion": "文件来自较新的 Jelee；此版本只读取第 1 版。",
+      "version": "不支持的文件版本。",
+      "unknown": "不是已知的设置。",
+      "missing": "为必填项目。",
+      "type": "类型不对。",
+      "value": "的值不在允许范围内。",
+      "duplicate": "重复出现。",
+      "tooMany": "项目过多。",
+      "tooLong": "过大。"
+    }
+  }
+}

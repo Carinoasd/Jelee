@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, shallowRef, watch } from "vue";
+import { computed, defineAsyncComponent, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 import { ApiError, networkError } from "@/api/errors";
@@ -10,6 +10,7 @@ import UiSelectField from "@/components/ui/UiSelectField.vue";
 import UiTextField from "@/components/ui/UiTextField.vue";
 import { errorMessageKey } from "@/features/errors/messages";
 import PluginOutlet from "@/plugins/host/PluginOutlet.vue";
+import { loadLazyMessages } from "@/i18n";
 import { isLocale, supportedLocales, type Locale } from "@/i18n/locales";
 import { useLocaleSync } from "@/i18n/useLocaleSync";
 import { useAuthStore } from "@/stores/auth";
@@ -28,6 +29,11 @@ const auth = useAuthStore();
 const settings = useSettingsStore();
 const toasts = useToastStore();
 const { locale, setLocale } = useLocaleSync();
+// The settings file (G33.3) loads with its own chunk and messages.
+const i18nGlobal = useI18n({ useScope: "global" });
+const UserSettingsFile = defineAsyncComponent(
+  async () => (await Promise.all([import("./UserSettingsFile.vue"), loadLazyMessages(i18nGlobal, "userSettings")]))[0],
+);
 
 const localeKey: Readonly<Record<Locale, string>> = {
   "zh-CN": "common.localeNames.zhCN",
@@ -196,6 +202,8 @@ async function changePassword() {
     </template>
 
     <LayoutSettings />
+
+    <UserSettingsFile v-if="auth.user && !auth.isGuest" />
 
     <div class="jl-settings__plugins">
       <PluginOutlet hook="settings.section" headings />

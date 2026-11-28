@@ -21,6 +21,7 @@ bb5d633c69b310ef url-credentials scripts/test_heap_profile_acceptance.py redacti
 # tests prove never reach logs, errors or diagnostics.
 9a13972c3e030b86 url-credentials cmd/jelee-cli/doctor_test.go fake DSN proving doctor output redacts passwords
 fd4251c27b4d7988 url-credentials internal/platform/config/accounts_test.go fake DSN proving configuration errors redact passwords
+3e287af555abb1ca url-credentials internal/adapter/http/devdebug_test.go fake DSN proving developer mode error details mask credentials
 * url-credentials internal/platform/logging/*_test.go log redaction tests feed fake DSNs by design
 * jwt internal/platform/logging/*_test.go log redaction tests feed a fake JWT by design
 757d4fc7440b389f secret-assignment web/src/features/settings/twoFactor.test.ts fake app password in a mocked API response

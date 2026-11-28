@@ -81,6 +81,7 @@ func TestImagesHTTPTypesAndIndex(t *testing.T) {
 		"/images/Backdrop/" + itemID + "?index=3":                 {Type: "Backdrop", Index: 3},
 		"/images/Fanart/" + itemID + "?index=9999&width=100":      {Type: "Backdrop", Index: 9999},
 		"/images/Chapter/" + itemID + "?index=12":                 {Type: "Chapter", Index: 12},
+		"/images/Profile/" + itemID + "?index=7":                  {Type: "Profile", Index: 7},
 		"/images/Primary/" + itemID + "?index=0":                  {Type: "Primary"},
 		"/images/Backdrop/" + itemID + "?index=0&tag=" + "abcdef": {Type: "Backdrop"},
 	} {

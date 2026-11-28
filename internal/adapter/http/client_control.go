@@ -384,28 +384,39 @@ func (c *ClientControl) check(ctx context.Context, req *clientRequest, in gateIn
 	return err
 }
 
-// decide is check that also returns the library set a restrict_libraries
-// decision left the request: nil when unrestricted (G47, G48.5). The caller
+// clientScope is what a gate decision leaves for the unified storage
+// filter (G47, G48.5): the library set of restrict_libraries (nil when
+// unrestricted) and the libraries library-scoped denies hide.
+type clientScope struct {
+	libraries []string
+	hidden    []string
+}
+
+// decide is check that also returns the request's clientScope. The caller
 // passes it to the unified storage filter with the request's principal.
-func (c *ClientControl) decide(ctx context.Context, req *clientRequest, in gateInput) ([]string, error) {
+func (c *ClientControl) decide(ctx context.Context, req *clientRequest, in gateInput) (clientScope, error) {
 	st := c.state(ctx, in.version)
 	labels := req.labels(in.session)
 	if in.login != nil {
 		labels = *in.login
 	}
 	userAgent := req.header.Get("User-Agent")
+	// G45.5 debug_simulated_clients: a no-op outside an effective session.
+	realIP := req.ip
+	sim := c.simulate(req, in, labels, userAgent)
+	req, labels, userAgent = sim.req, sim.labels, sim.userAgent
 	now := c.opts.Now()
 	key := ""
-	if in.authenticated && c.activityDue(in.principal.SessionID, labels, userAgent, now) {
+	if in.authenticated && !sim.applied && c.activityDue(in.principal.SessionID, labels, userAgent, now) {
 		key = clientKey(labels, userAgent)
 		c.rec.activity(domain.ClientActivity{Key: key, AppName: labels.app, AppVersion: labels.version, UserAgent: userAgent, DeviceID: labels.deviceID, DeviceName: labels.deviceName,
 			ClientKind: string(in.principal.Kind), UserID: in.principal.UserID, SessionID: in.principal.SessionID, IP: ipString(req.ip), At: now})
 	}
 	if st.empty {
-		return nil, nil
+		return clientScope{}, nil
 	}
 	areq := access.Request{UserAgent: userAgent, AppName: labels.app, AppVersion: labels.version, DeviceID: labels.deviceID, DeviceName: labels.deviceName,
-		IP: req.ip, Headers: req.header, Principal: in.principal, Proxied: req.proxied, Time: now, Known: true}
+		IP: req.ip, Headers: req.header, Principal: in.principal, Groups: in.session.Groups, Proxied: req.proxied, Time: now, Known: true}
 	if st.snap.Uses(access.DimAPIKey) && in.token != "" {
 		areq.APIKeyFingerprint = APIKeyFingerprint(in.token)
 	}
@@ -418,7 +429,7 @@ func (c *ClientControl) decide(ctx context.Context, req *clientRequest, in gateI
 	d := st.snap.Evaluate(areq)
 	c.recordHits(st, req, in.principal, labels, userAgent, d, now)
 	if d.Exempt != access.ExemptNone {
-		return nil, nil
+		return clientScope{}, nil
 	}
 	switch {
 	case (d.Verdict == access.VerdictDeny || d.Verdict == access.VerdictPending) && c.relaxed(devmode.RelaxClientUABlock):
@@ -428,9 +439,9 @@ func (c *ClientControl) decide(ctx context.Context, req *clientRequest, in gateI
 		// A blocked client is a security event: its trace is never
 		// dropped by sampling (G46.6).
 		domain.ForceTraceSampling(ctx)
-		return nil, domain.ErrClientBlocked
+		return clientScope{}, domain.ErrClientBlocked
 	case d.Verdict == access.VerdictPending:
-		return nil, domain.ErrClientPending
+		return clientScope{}, domain.ErrClientPending
 	}
 	if d.ForceRelogin && in.authenticated {
 		var rules []string
@@ -440,23 +451,24 @@ func (c *ClientControl) decide(ctx context.Context, req *clientRequest, in gateI
 			}
 		}
 		if len(rules) > 0 {
-			if err := c.store.RevokeSessionByClientRule(ctx, in.principal.SessionID, ipString(req.ip), rules); err != nil {
-				return nil, domain.ErrDatabase
+			if err := c.store.RevokeSessionByClientRule(ctx, in.principal.SessionID, ipString(realIP), rules); err != nil {
+				return clientScope{}, domain.ErrDatabase
 			}
-			return nil, domain.ErrUnauthenticated
+			return clientScope{}, domain.ErrUnauthenticated
 		}
 	}
 	if d.RateLimit != nil && !c.relaxed(devmode.RelaxAPIRateLimit) {
 		if allowed, retry := c.allowRate(*d.RateLimit, req, labels, userAgent, in.principal.UserID); !allowed {
-			return nil, clientRetryError{retry: retry}
+			return clientScope{}, clientRetryError{retry: retry}
 		}
 	}
 	if d.ReadOnly && !safeMethod(req.method) && !readOnlyAllowed(req) {
-		return nil, domain.ErrClientReadOnly
+		return clientScope{}, domain.ErrClientReadOnly
 	}
-	// A restrict_libraries decision (possibly an empty set) narrows the
-	// request in storage; developer mode does not relax it.
-	return d.Libraries, nil
+	// A restrict_libraries decision (possibly an empty set) and the
+	// libraries of library-scoped denies narrow the request in storage;
+	// developer mode relaxes neither.
+	return clientScope{libraries: d.Libraries, hidden: d.HiddenLibraries}, nil
 }
 
 func ipString(a netip.Addr) string {
@@ -562,22 +574,31 @@ func (c *ClientControl) recordHits(st *clientGateState, req *clientRequest, p ac
 		h.RuleID, h.Mode, h.Action = id, mode, string(action)
 		c.rec.hit(h)
 	}
+	// A library-scoped deny hides libraries rather than refusing the
+	// request; its hits are recorded as the restriction they are, so they
+	// never count as blocked requests or feed the block alerts.
+	recorded := func(h access.Hit) access.Action {
+		if h.Library {
+			return access.ActionRestrictLibraries
+		}
+		return h.Action
+	}
 	for _, h := range d.Matched {
 		switch {
 		case h.Action == access.ActionAllow:
 			add(h.RuleID, "", h.Action, false)
 		case d.Exempt != access.ExemptNone:
-			add(h.RuleID, "exempt", h.Action, true)
+			add(h.RuleID, "exempt", recorded(h), true)
 		default:
 			// A rule overridden by a higher allow did not apply.
-			add(h.RuleID, "enforced", h.Action, applied[h.RuleID])
+			add(h.RuleID, "enforced", recorded(h), applied[h.RuleID])
 		}
 	}
 	for _, h := range d.Observed {
-		add(h.RuleID, "observe", h.Action, true)
+		add(h.RuleID, "observe", recorded(h), true)
 	}
 	for _, h := range d.Shadowed {
-		add(h.RuleID, "shadow", h.Action, true)
+		add(h.RuleID, "shadow", recorded(h), true)
 	}
 	if d.DefaultApplied {
 		h := base

@@ -119,3 +119,19 @@
   color: var(--jl-color-danger);
   font-size: var(--jl-font-size-sm);
 }
+
+.jl-cc-members {
+  display: grid;
+  gap: var(--jl-space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.jl-cc-members li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--jl-space-2);
+  overflow-wrap: anywhere;
+}

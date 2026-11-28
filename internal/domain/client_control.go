@@ -56,9 +56,12 @@ var (
 	clientRuleMatches    = []string{"exact", "prefix", "glob", "regex", "cidr", "absent"}
 	// restrict_libraries narrows the libraries of the request through the
 	// unified storage filter (G48.5).
-	clientRuleActions   = []string{"allow", "deny", "read_only", "rate_limit", "force_relogin", "restrict_libraries", "observe", "shadow"}
-	clientRuleIntents   = []string{"allow", "deny", "read_only", "rate_limit", "force_relogin", "restrict_libraries"}
-	clientRuleScopes    = []string{"global", "user", "client_kind"}
+	clientRuleActions = []string{"allow", "deny", "read_only", "rate_limit", "force_relogin", "restrict_libraries", "observe", "shadow"}
+	clientRuleIntents = []string{"allow", "deny", "read_only", "rate_limit", "force_relogin", "restrict_libraries"}
+	// library and user_group scopes (G47.4): a library-scoped deny hides
+	// its libraries from the request through the unified filter; a group
+	// scope matches members of the listed user groups.
+	clientRuleScopes    = []string{"global", "user", "user_group", "library", "client_kind"}
 	clientUnknownPolicy = []string{"allow", "read_only", "deny", "pending_approval"}
 )
 
@@ -144,6 +147,15 @@ func (in ClientRuleInput) Normalize() ClientRuleInput {
 	if in.ScopeValues == nil {
 		in.ScopeValues = []string{}
 	}
+	if in.ScopeKind == "user" || in.ScopeKind == "user_group" || in.ScopeKind == "library" {
+		// IDs compare as stored: one lower-case spelling each, in a stable order.
+		values := make([]string, 0, len(in.ScopeValues))
+		for _, id := range in.ScopeValues {
+			values = append(values, strings.ToLower(id))
+		}
+		slices.Sort(values)
+		in.ScopeValues = slices.Compact(values)
+	}
 	if len(in.Libraries) > 0 {
 		// One spelling per library, in a stable order.
 		libraries := make([]string, 0, len(in.Libraries))
@@ -217,11 +229,16 @@ func (in ClientRuleInput) Valid() bool {
 	if (in.ScopeKind == "global") != (len(in.ScopeValues) == 0) || len(in.ScopeValues) > ClientRuleScopeValuesMax {
 		return false
 	}
+	// The gate cannot refuse or restrict a request for one library before
+	// routing; a library-scoped rule can only deny, which hides libraries.
+	if in.ScopeKind == "library" && effective != "deny" {
+		return false
+	}
 	for _, v := range in.ScopeValues {
 		if v == "" || !validClientLabel(v, 256) {
 			return false
 		}
-		if in.ScopeKind == "user" && !ValidID(v) {
+		if (in.ScopeKind == "user" || in.ScopeKind == "user_group" || in.ScopeKind == "library") && !ValidID(v) {
 			return false
 		}
 		if in.ScopeKind == "client_kind" && v != "web" && v != "native" {

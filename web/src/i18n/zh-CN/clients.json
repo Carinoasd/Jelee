@@ -7,7 +7,8 @@
       "policy": "默认策略",
       "rules": "规则",
       "known": "已知客户端",
-      "hits": "命中统计"
+      "hits": "命中统计",
+      "groups": "用户组"
     },
     "policy": {
       "title": "未知客户端",
@@ -53,7 +54,6 @@
       "never": "从未命中",
       "header": "标头 {name}",
       "caseFold": "不区分大小写",
-      "scoped": "有范围或时间窗",
       "intent": "拦截时：{action}",
       "rate": "每 {seconds} 秒 {requests} 次",
       "enforce": "开始拦截",
@@ -67,13 +67,13 @@
       "deleted": "已删除规则。",
       "created": "已新增规则。",
       "updated": "已保存规则。",
-      "libraries": "可见 {count} 个媒体库"
+      "libraries": "可见 {count} 个媒体库",
+      "scope": "{scope}：{count}",
+      "windowed": "时间窗"
     },
     "ruleForm": {
       "createTitle": "新增规则",
       "editTitle": "编辑规则",
-      "scopeGlobal": "此规则适用于所有用户，不限时间。",
-      "scopeKept": "此规则的用户范围或时间窗无法在此编辑，保存时会保留原设置。",
       "dimension": "匹配字段",
       "dimensionHint": "只有 IP 地址与 API 密钥指纹无法被客户端伪造。",
       "header": "标头名称",
@@ -100,7 +100,16 @@
       "invalid": "服务器无法使用此规则。请检查样式（正则表达式或 CIDR）与字段组合。",
       "limit": "已达规则数量上限（10,000 条规则或 1,000 条启用中的正则表达式）。",
       "submitCreate": "创建规则",
-      "submitUpdate": "保存规则"
+      "submitUpdate": "保存规则",
+      "windowKept": "此规则的生效时间窗无法在这里编辑，会原样保留。",
+      "scope": "作用范围",
+      "scopeHint": "按用户与用户组的范围不适用于登录（登录时还没有会话）。",
+      "scopeRequired": "至少勾选一项。",
+      "libraryScopeDeny": "按媒体库的范围只能搭配“拒绝”，或拦截时为“拒绝”的观察／影子规则。",
+      "scopeLibraryHint": "命中的请求不会被拒绝：勾选的媒体库对这些请求视同不存在。列表不显示，直接访问得到与不存在的内容相同的回应（默认为“找不到”，服务器设置为以 403 隐藏内容时为“禁止访问”）。其他媒体库不受影响。",
+      "scopeGroupHint": "适用于任一勾选组的成员。增删成员在该用户的下一个请求生效。",
+      "scopeEmpty": "没有可选项。",
+      "scopeMoreUsers": "加载更多用户"
     },
     "dimension": {
       "user_agent": "User-Agent",
@@ -212,6 +221,35 @@
       "surface": "API",
       "defaultPolicy": "未知客户端策略",
       "deletedRule": "已删除的规则"
+    },
+    "scope": {
+      "global": "所有人",
+      "user": "用户",
+      "user_group": "用户组",
+      "library": "媒体库",
+      "client_kind": "客户端类型"
+    },
+    "groups": {
+      "title": "用户组",
+      "hint": "用户组把账号集合起来，让一条规则对全部成员生效。仍被规则使用的组不能删除，请先修改或删除规则。",
+      "name": "组名",
+      "create": "创建用户组",
+      "created": "已创建用户组“{name}”。",
+      "empty": "还没有用户组",
+      "members": "{count} 名成员",
+      "showMembers": "成员",
+      "hideMembers": "收起成员",
+      "rename": "重命名",
+      "renamed": "用户组已重命名为“{name}”。",
+      "deleteConfirm": "删除用户组",
+      "deletePrompt": "删除“{name}”？成员账号不受影响，只删除这个组。",
+      "deleted": "已删除用户组“{name}”。",
+      "noMembers": "此用户组没有成员。",
+      "removeMember": "移除",
+      "memberRemoved": "已将 {name} 移出用户组。",
+      "addMember": "添加账号",
+      "add": "添加",
+      "memberAdded": "已将 {name} 加入用户组。"
     }
   }
 }

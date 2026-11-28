@@ -9,7 +9,7 @@ func TestImageRequestAcceptsEveryG40TypeAndGalleryIndex(t *testing.T) {
 			t.Fatalf("type %s: %+v %v", imageType, value, err)
 		}
 		_, err = NormalizeImageRequest(ImageRequest{Type: imageType, Index: 1})
-		if gallery := imageType == "Backdrop" || imageType == "Chapter"; (err == nil) != gallery {
+		if gallery := imageType == "Backdrop" || imageType == "Chapter" || imageType == "Profile"; (err == nil) != gallery {
 			t.Fatalf("type %s index 1 accepted=%v", imageType, err == nil)
 		}
 	}

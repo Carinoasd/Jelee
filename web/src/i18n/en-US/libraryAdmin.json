@@ -1,0 +1,75 @@
+{
+  "libraryAdmin": {
+    "title": "Library settings",
+    "intro": "Metadata language, image languages and metadata sources of each library. Libraries are registered with the command line.",
+    "empty": "No libraries yet.",
+    "settingsTitle": "Library settings",
+    "settingsOf": "Settings of {name}",
+    "saved": "Settings saved.",
+    "conflict": "Someone else changed this in the meantime. The stored values are shown again; check them and save once more.",
+    "language": {
+      "title": "Metadata language",
+      "intro": "TMDB text is requested in this language, then falls back through zh-CN, zh-TW, ja-JP and en-US.",
+      "text": "Text language",
+      "textHint": "Also used for library scraping and candidate searches.",
+      "images": "Image languages, in order of preference",
+      "imagesHint": "Posters and backdrops in these languages are offered first; tick at least one."
+    },
+    "imageLanguages": {
+      "zh": "Chinese",
+      "ja": "Japanese",
+      "en": "English",
+      "untagged": "No language tag"
+    },
+    "sources": {
+      "title": "Metadata sources",
+      "intro": "Automatic refresh matches movies and series in this order. TMDB is the only provider; fallback providers appear here once the server supports them.",
+      "auto": "Refresh metadata after every sync",
+      "autoHint": "Off by default; a manual refresh always uses the settings below.",
+      "autoApply": "Apply without review",
+      "applyHigh": "Identifier matches only",
+      "applyMedium": "Also unique title and year matches",
+      "applyNever": "Never, review every match",
+      "order": "Source order",
+      "orderHint": "Untick NFO to ignore local identifiers. At least one provider is required.",
+      "nfo": "Local NFO identifiers",
+      "tmdb": "TMDB"
+    },
+    "metadata": {
+      "title": "Edit metadata",
+      "intro": "Administrators only. Manual values and locked fields are kept when NFO files or automatic scraping update the item.",
+      "open": "Edit",
+      "close": "Close editor",
+      "lock": "Lock {field}",
+      "nothing": "Nothing changed.",
+      "reset": "Undo changes",
+      "saved": "Metadata saved."
+    },
+    "fields": {
+      "title": "Title",
+      "originalTitle": "Original title",
+      "sortTitle": "Sort title",
+      "tagline": "Tagline",
+      "overview": "Overview",
+      "outline": "Outline",
+      "date": "Release date",
+      "mpaa": "MPAA rating",
+      "certification": "Certification"
+    },
+    "fieldSources": {
+      "existing": "From the scan",
+      "manual": "Manual",
+      "tmdb": "TMDB",
+      "nfo": "NFO"
+    },
+    "errors": {
+      "unavailable": "Metadata settings need a TMDB key on the server.",
+      "imageLanguagesEmpty": "Tick at least one image language.",
+      "sourcesRemote": "Keep TMDB ticked: at least one provider is required.",
+      "required": "Enter a title.",
+      "tooLong": "At most {max} bytes.",
+      "date": "Use a real date (YYYY-MM-DD) or leave it empty.",
+      "invalid": "Remove control characters."
+    }
+  }
+}

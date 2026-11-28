@@ -1,0 +1,57 @@
+{
+  "userSettings": {
+    "title": "設定ファイル",
+    "intro": "テーマ、密度、表示の選択、レイアウト、言語、再生の既定値をファイルに保存したり、そのファイルから読み込んだりします。プラグインはサイト全体の設定なので含まれません。",
+    "export": "設定を書き出す",
+    "import": "設定ファイルを読み込む",
+    "rejected": "このファイルは読み込まれませんでした。何も変更されていません。",
+    "apply": "この変更を適用",
+    "imported": "設定を読み込みました。",
+    "partial": "{part}の保存に失敗しました。",
+    "partialDone": "保存済み：{parts}。",
+    "parts": {
+      "preferences": "表示設定",
+      "locale": "言語",
+      "trackDefaults": "音声と字幕の既定値",
+      "versionDefaults": "バージョンの既定値"
+    },
+    "preview": {
+      "title": "このファイルで変わる項目",
+      "same": "ファイルは現在の設定と同じです。",
+      "setting": "項目",
+      "from": "現在",
+      "to": "ファイル",
+      "unset": "（未設定）",
+      "layout": "カスタム、保存したプリセット {count} 件"
+    },
+    "rows": {
+      "locale": "言語",
+      "theme": "テーマ",
+      "density": "密度（旧クライアント）",
+      "palette": "テーマのプリセット",
+      "pageDensity": "密度",
+      "posterRatio": "ポスターの比率",
+      "posterSize": "ポスターの大きさ",
+      "listDensity": "リストの密度",
+      "view": "既定の表示",
+      "layout": "レイアウト",
+      "trackDefaults": "音声と字幕の既定値",
+      "versionDefaults": "バージョンの既定値"
+    },
+    "issues": {
+      "notJson": "ファイルが正しい JSON ではありません。",
+      "tooLarge": "ファイルが 64 KiB を超えています。",
+      "notObject": "ファイルは 1 つの JSON オブジェクトである必要があります。",
+      "format": "Jelee のユーザー設定ファイル（format が jelee.user-settings）ではありません。",
+      "newerVersion": "新しい Jelee のファイルです。このバージョンは version 1 のみ読み込めます。",
+      "version": "対応していないファイルのバージョンです。",
+      "unknown": "は不明な設定です。",
+      "missing": "は必須です。",
+      "type": "の型が正しくありません。",
+      "value": "の値は使用できません。",
+      "duplicate": "が重複しています。",
+      "tooMany": "の項目が多すぎます。",
+      "tooLong": "が大きすぎます。"
+    }
+  }
+}

@@ -40,3 +40,25 @@ export async function savePreferences(client: ApiClient, preferences: UserPrefer
   const body = await call(client.PUT("/api/v1/users/me/preferences", { body: preferences }));
   return body.data;
 }
+
+export type TrackPreference = components["schemas"]["TrackPreference"];
+export type VersionPreference = components["schemas"]["VersionPreference"];
+
+/** The caller's default track preference; null while none is stored. */
+export async function getUserTrackPreference(client: ApiClient): Promise<TrackPreference | null> {
+  return (await call(client.GET("/api/v1/users/me/track-preferences", {}))).data.preference ?? null;
+}
+
+/** Replaces the default track preference; an empty object removes it. */
+export async function saveUserTrackPreference(client: ApiClient, preference: TrackPreference): Promise<TrackPreference | null> {
+  return (await call(client.PUT("/api/v1/users/me/track-preferences", { body: preference }))).data.preference ?? null;
+}
+
+/** The caller's default version preference (G20.2). */
+export async function getVersionPreference(client: ApiClient): Promise<VersionPreference> {
+  return (await call(client.GET("/api/v1/users/me/version-preferences", {}))).data.preference;
+}
+
+export async function saveVersionPreference(client: ApiClient, preference: VersionPreference): Promise<VersionPreference> {
+  return (await call(client.PUT("/api/v1/users/me/version-preferences", { body: preference }))).data.preference;
+}

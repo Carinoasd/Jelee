@@ -157,7 +157,7 @@ func TestJobProgressImageRefreshCountsCandidatesAndEstimates(t *testing.T) {
 	var p domain.JobProgress
 	for round := range 4 {
 		time.Sleep(progressPace)
-		batch, err := f.s.NextImageRefreshBatch(f.ctx, lease, 2)
+		batch, err := f.s.NextImageRefreshBatch(f.ctx, lease, 2, domain.ImageRefreshScope{Remote: true, Local: true})
 		if err != nil || len(batch) != 2 {
 			t.Fatal("batch", round, len(batch), err)
 		}

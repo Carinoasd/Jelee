@@ -1,0 +1,90 @@
+/* Shared by the library settings cards and the item metadata editor; every value comes from theme tokens. */
+.jl-libcard {
+  display: grid;
+  gap: var(--jl-space-4);
+  min-width: 0;
+  padding: var(--jl-space-6);
+  border: 1px solid var(--jl-color-border);
+  border-radius: var(--jl-radius-md);
+  background: var(--jl-color-surface);
+}
+
+.jl-libcard h2 {
+  margin: 0;
+  font-size: var(--jl-font-size-lg);
+}
+
+.jl-libcard__muted {
+  margin: 0;
+  color: var(--jl-color-text-muted);
+  font-size: var(--jl-font-size-sm);
+}
+
+.jl-libcard__error {
+  margin: 0;
+  color: var(--jl-color-danger);
+  font-size: var(--jl-font-size-sm);
+}
+
+.jl-libcard__form {
+  display: grid;
+  gap: var(--jl-space-4);
+}
+
+.jl-libcard__fieldset {
+  display: grid;
+  gap: var(--jl-space-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.jl-libcard__fieldset legend {
+  padding: 0;
+  font-weight: 600;
+}
+
+.jl-libcard__field {
+  display: grid;
+  gap: var(--jl-space-1);
+  padding-bottom: var(--jl-space-3);
+  border-bottom: 1px solid var(--jl-color-border);
+}
+
+.jl-libcard__field label {
+  font-weight: 600;
+}
+
+.jl-libcard__field input,
+.jl-libcard__field textarea {
+  min-height: var(--jl-touch-target);
+  padding: var(--jl-space-2) var(--jl-space-3);
+  border: 1px solid var(--jl-color-border);
+  border-radius: var(--jl-radius-sm);
+  background: var(--jl-color-surface);
+  color: var(--jl-color-text);
+  font: inherit;
+}
+
+.jl-libcard__field textarea {
+  min-height: calc(var(--jl-touch-target) * 3);
+  resize: vertical;
+}
+
+.jl-libcard__field [aria-invalid="true"] {
+  border-color: var(--jl-color-danger);
+}
+
+.jl-libcard__field-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--jl-space-3);
+}
+
+.jl-libcard__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--jl-space-3);
+}

@@ -27,6 +27,9 @@ type providerEpisode struct {
 }
 
 func (t *TMDB) Season(ctx context.Context, seriesID, seasonNumber int32, language string) (domain.SeasonCandidate, error) {
+	if m := t.mocked(); m != nil {
+		return m.Season(ctx, seriesID, seasonNumber, language)
+	}
 	if err := ctx.Err(); err != nil {
 		return domain.SeasonCandidate{}, err
 	}
@@ -95,6 +98,9 @@ func (t *TMDB) fetchSeason(budget context.Context, key episodeKey) (domain.Seaso
 }
 
 func (t *TMDB) Episode(ctx context.Context, seriesID, seasonNumber, episodeNumber int32, language string) (domain.EpisodeCandidate, error) {
+	if m := t.mocked(); m != nil {
+		return m.Episode(ctx, seriesID, seasonNumber, episodeNumber, language)
+	}
 	if err := ctx.Err(); err != nil {
 		return domain.EpisodeCandidate{}, err
 	}

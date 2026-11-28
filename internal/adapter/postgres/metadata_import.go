@@ -42,7 +42,7 @@ CREATE OR REPLACE FUNCTION pg_temp.bk_dst(k text,v text) RETURNS uuid LANGUAGE s
 // metadataResolve runs in order after staging. Each statement only reads
 // identities resolved by earlier statements.
 var metadataResolve = []string{
-	`UPDATE bk_stage SET ref=(doc->>'id')::uuid WHERE kind IN ('library','library_root','user','item','media_source','item_directory_source','item_image','client_rule','library_network_rule','webhook','collection','playlist','playlist_item','access_template')`,
+	`UPDATE bk_stage SET ref=(doc->>'id')::uuid WHERE kind IN ('library','library_root','user','item','media_source','item_directory_source','item_image','client_rule','library_network_rule','webhook','collection','playlist','playlist_item','access_template','user_group')`,
 	`CREATE UNIQUE INDEX bk_stage_ref ON bk_stage(kind,ref) WHERE ref IS NOT NULL`,
 	`CREATE INDEX bk_stage_kind ON bk_stage(kind)`,
 	`CREATE INDEX bk_stage_item ON bk_stage(kind,((doc->>'item_id')::uuid)) WHERE kind IN ('media_source','item_directory_source','item_parent_link')`,
@@ -404,12 +404,30 @@ SELECT (SELECT count(*) FROM ok),(SELECT count(*) FROM up WHERE inserted),(SELEC
 upd AS (UPDATE client_control_policy p SET unknown_clients=x.doc->>'unknown_clients',exempt_admins=(x.doc->>'exempt_admins')::boolean,exempt_loopback=(x.doc->>'exempt_loopback')::boolean,version=p.version+1,updated_at=now() FROM x
  WHERE p.id AND (p.unknown_clients,p.exempt_admins,p.exempt_loopback) IS DISTINCT FROM (x.doc->>'unknown_clients',(x.doc->>'exempt_admins')::boolean,(x.doc->>'exempt_loopback')::boolean) RETURNING 1)
 SELECT (SELECT count(*) FROM x),0,(SELECT count(*) FROM upd),0`},
+	// User groups (G47.4) keep their ID, like access templates; one whose
+	// name (ignoring case) another group of the target holds is skipped.
+	// Members are added for the accounts that came along, never removed.
+	{kind: "user_group", special: "user_group_name_taken", sql: `WITH x AS (SELECT s.ref,s.doc FROM bk_stage s WHERE s.kind='user_group'),
+ok AS (SELECT * FROM x WHERE NOT EXISTS(SELECT 1 FROM user_groups g WHERE lower(g.name)=lower(x.doc->>'name') AND g.id<>x.ref)),
+up AS (INSERT INTO user_groups AS g(id,name,created_at,updated_at)
+ SELECT ref,doc->>'name',(doc->>'created_at')::timestamptz,(doc->>'updated_at')::timestamptz FROM ok
+ ON CONFLICT(id) DO UPDATE SET name=EXCLUDED.name,updated_at=greatest(EXCLUDED.updated_at,g.created_at) WHERE g.name IS DISTINCT FROM EXCLUDED.name
+ RETURNING (xmax=0) inserted),
+mem AS (INSERT INTO user_group_members(user_id,group_id) SELECT m.u,ok.ref FROM ok CROSS JOIN LATERAL (SELECT pg_temp.bk_dst('user',v) u FROM jsonb_array_elements_text(ok.doc->'member_ids') v) m
+ WHERE m.u IS NOT NULL ON CONFLICT DO NOTHING RETURNING 1)
+SELECT (SELECT count(*) FROM ok),(SELECT count(*) FROM up WHERE inserted),(SELECT count(*) FROM up WHERE NOT inserted),(SELECT count(*) FROM x)-(SELECT count(*) FROM ok)`},
 	// Hit counters start over; the rule author is kept when that account
-	// came along.
-	{kind: "client_rule", sql: `WITH x AS (SELECT s.ref,s.doc FROM bk_stage s WHERE s.kind='client_rule'),
+	// came along. User and library scope values follow their accounts and
+	// libraries; a rule scoped to a user group the target does not hold
+	// (one skipped above) is left out as an unresolved reference rather
+	// than kept as a rule that applies to nobody.
+	{kind: "client_rule", sql: `WITH r AS (SELECT s.ref,s.doc FROM bk_stage s WHERE s.kind='client_rule'),
+x AS (SELECT * FROM r WHERE r.doc->>'scope_kind' IS DISTINCT FROM 'user_group'
+ OR NOT EXISTS(SELECT 1 FROM jsonb_array_elements_text(r.doc->'scope_values') v WHERE NOT EXISTS(SELECT 1 FROM user_groups g WHERE g.id::text=v))),
 up AS (INSERT INTO client_rules(id,dimension,header_name,match_kind,pattern,case_fold,priority,action,intent,rate_requests,rate_period_seconds,scope_kind,scope_values,window_from,window_until,daily_start,daily_end,weekdays,time_zone,enabled,note,created_by,created_at,updated_at,libraries)
  SELECT ref,doc->>'dimension',doc->>'header_name',doc->>'match_kind',doc->>'pattern',(doc->>'case_fold')::boolean,(doc->>'priority')::integer,doc->>'action',doc->>'intent',(doc->>'rate_requests')::integer,(doc->>'rate_period_seconds')::integer,
- doc->>'scope_kind',pg_temp.bk_texts(doc->'scope_values'),(doc->>'window_from')::timestamptz,(doc->>'window_until')::timestamptz,doc->>'daily_start',doc->>'daily_end',pg_temp.bk_texts(doc->'weekdays')::smallint[],doc->>'time_zone',
+ doc->>'scope_kind',CASE WHEN doc->>'scope_kind' IN ('user','library') THEN ARRAY(SELECT COALESCE(pg_temp.bk_dst(doc->>'scope_kind',v)::text,v) FROM jsonb_array_elements_text(doc->'scope_values') v ORDER BY 1)
+  ELSE pg_temp.bk_texts(doc->'scope_values') END,(doc->>'window_from')::timestamptz,(doc->>'window_until')::timestamptz,doc->>'daily_start',doc->>'daily_end',pg_temp.bk_texts(doc->'weekdays')::smallint[],doc->>'time_zone',
  (doc->>'enabled')::boolean,doc->>'note',pg_temp.bk_dst('user',doc->>'created_by'),(doc->>'created_at')::timestamptz,(doc->>'updated_at')::timestamptz,
  ARRAY(SELECT COALESCE(pg_temp.bk_dst('library',v),v::uuid) FROM jsonb_array_elements_text(COALESCE(doc->'libraries','[]'::jsonb)) v) FROM x
  ON CONFLICT(id) DO UPDATE SET dimension=EXCLUDED.dimension,header_name=EXCLUDED.header_name,match_kind=EXCLUDED.match_kind,pattern=EXCLUDED.pattern,case_fold=EXCLUDED.case_fold,priority=EXCLUDED.priority,
@@ -814,7 +832,18 @@ func finishMetadataImport(ctx context.Context, tx pgx.Tx, report *domain.Metadat
 		domain.CollectionManualItemsMax, domain.PlaylistsPerUserMax, domain.PlaylistEntriesMax, playlistPositionMax).Scan(&collections, &crowded, &playlists, &longest); err != nil {
 		return storageError(err)
 	}
+	// The user group bounds the API enforces (G47.4): a merge can add groups
+	// and members to the target's own.
+	var groups, fullGroups int64
+	if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM user_groups),
+ (SELECT count(*) FROM (SELECT 1 FROM user_group_members GROUP BY group_id HAVING count(*)>$1) g)`, domain.UserGroupMembersMax).Scan(&groups, &fullGroups); err != nil {
+		return storageError(err)
+	}
 	switch {
+	case groups > domain.UserGroupsMax:
+		return limit("user_group", "user_group_limit")
+	case fullGroups > 0:
+		return limit("user_group", "user_group_members_limit")
 	case collections > domain.CollectionsMax:
 		return limit("collection", "collection_limit")
 	case crowded > 0:

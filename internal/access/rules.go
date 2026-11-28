@@ -76,16 +76,26 @@ func (a Action) recordOnly() bool { return a == ActionObserve || a == ActionShad
 // ScopeKind limits where a rule applies (G47.4).
 type ScopeKind string
 
+// The scope kinds; ScopeGlobal is the zero Scope.
 const (
-	ScopeGlobal     ScopeKind = "global"
-	ScopeUser       ScopeKind = "user"
-	ScopeGroup      ScopeKind = "group"
+	ScopeGlobal ScopeKind = "global"
+	ScopeUser   ScopeKind = "user"
+	// ScopeGroup matches requests of a user who is a member of one of the
+	// user groups in Values (Request.Groups, read with the session).
+	ScopeGroup ScopeKind = "user_group"
+	// ScopeLibrary limits a deny rule to the libraries in Values. The gate
+	// runs before routing and does not know which library a request reads,
+	// so a library-scoped deny never refuses the request: it hides its
+	// libraries from the request through the unified storage filter
+	// (Outcome.HiddenLibraries), which answers them like missing content.
+	// Only deny (or observe/shadow with intent deny) can be library-scoped.
 	ScopeLibrary    ScopeKind = "library"
 	ScopeClientKind ScopeKind = "client_kind"
 )
 
-// Scope restricts a rule to requests whose user, any group, target library or
-// server-issued client kind is one of Values. The zero Scope is global.
+// Scope restricts a rule to requests whose user, any group or server-issued
+// client kind is one of Values, or (ScopeLibrary) to content of the libraries
+// in Values. The zero Scope is global.
 type Scope struct {
 	Kind   ScopeKind
 	Values []string
@@ -151,8 +161,8 @@ type Request struct {
 	Headers           http.Header
 
 	Principal Principal
-	Groups    []string
-	LibraryID string
+	// Groups are the IDs of the user groups the principal's user belongs to.
+	Groups []string
 	// Known reports whether the client is already registered or trusted (G47.5).
 	// Unknown clients that no allow rule covers get Options.UnknownClients.
 	Known bool
@@ -244,7 +254,11 @@ type Outcome struct {
 	// Libraries is nil when library access is unrestricted; otherwise it is the
 	// (possibly empty) intersection of all restrict_libraries rules.
 	Libraries []string
-	RateLimit *RateLimit
+	// HiddenLibraries are the libraries library-scoped deny rules hide from
+	// the request (sorted, without duplicates); nil when none applies. It
+	// narrows the request like Libraries does, as a deny list.
+	HiddenLibraries []string
+	RateLimit       *RateLimit
 	// Rules lists the IDs that shaped this outcome, in precedence order.
 	Rules []string
 	// DefaultApplied reports that the unknown-client policy contributed.
@@ -256,6 +270,9 @@ type Outcome struct {
 type Hit struct {
 	RuleID string
 	Action Action
+	// Library reports a library-scoped rule, whose deny hides libraries
+	// instead of refusing the request.
+	Library bool
 }
 
 // ExemptReason explains why enforcement was skipped.

@@ -2,6 +2,9 @@ import { flushPromises, type DOMWrapper, type VueWrapper } from "@vue/test-utils
 import { afterEach, describe, expect, it } from "vitest";
 import type { components } from "@/api/schema";
 import en from "@/i18n/en-US/clients.json";
+import ja from "@/i18n/ja-JP/clients.json";
+import zhCN from "@/i18n/zh-CN/clients.json";
+import zhTW from "@/i18n/zh-TW/clients.json";
 import errorsEn from "@/i18n/en-US/errors.json";
 import { useToastStore } from "@/stores/toasts";
 import { captureDownloads } from "@/test/downloads";
@@ -13,6 +16,7 @@ type ClientPolicy = components["schemas"]["ClientPolicy"];
 type KnownClient = components["schemas"]["KnownClient"];
 type ClientHitStats = components["schemas"]["ClientHitStats"];
 type ClientHit = components["schemas"]["ClientHit"];
+type UserGroup = components["schemas"]["UserGroup"];
 
 const text = en.clients;
 const base = "/api/v1/client-control";
@@ -329,14 +333,17 @@ describe("client control: rules", () => {
     expect(wrapper.text()).not.toContain("raw server text");
   });
 
-  it("keeps the scope and window of a rule it cannot edit", async () => {
+  it("keeps the scope values and the window of a rule it edits", async () => {
     const scoped: ClientRule = { ...observeRule, scopeKind: "user", scopeValues: ["u1"], window: { dailyStart: "22:00", dailyEnd: "06:00" } };
     const server = routes()
       .on("GET", base + "/rules", () => data([scoped]))
       .on("PUT", base + "/rules/:id", ({ body }) => data({ ...scoped, ...(body as object) }));
     const { wrapper } = await open(server, "rules");
     await button(wrapper, "Edit").trigger("click");
-    expect(wrapper.text()).toContain(text.ruleForm.scopeKept);
+    await flushPromises();
+    expect(wrapper.text()).toContain(text.ruleForm.windowKept);
+    // A value no list holds is still shown, by ID, and kept.
+    expect((field(wrapper, "u1").element as HTMLInputElement).checked).toBe(true);
     await wrapper.find("form").trigger("submit");
     await flushPromises();
     expect(server.calls("PUT", `${base}/rules/${observeRule.id}`)[0]?.body).toMatchObject({
@@ -482,5 +489,124 @@ describe("client control: hits", () => {
     expect(wrapper.text()).toContain("trace-not_ready");
     expect(wrapper.text()).not.toContain("raw server text");
     expect(wrapper.text()).toContain("BadBot/1.0");
+  });
+});
+
+describe("client control: library and user group scopes", () => {
+  const libraryA = "10000000-0000-4000-8000-00000000000a";
+  const group: UserGroup = { id: "20000000-0000-4000-8000-0000000000a1", name: "Kids", memberCount: 1, createdAt: "2026-10-01T00:00:00Z", updatedAt: "2026-10-01T00:00:00Z" };
+  const member = "30000000-0000-4000-8000-000000000001";
+  const outsider = "30000000-0000-4000-8000-000000000002";
+  const users = {
+    users: [
+      { id: member, name: "kid", displayName: "Kid", admin: false, disabled: false, hidden: false, allowNative: true, locale: "en-US", createdAt: "2026-09-01T00:00:00Z" },
+      { id: outsider, name: "guest", displayName: "", admin: false, disabled: false, hidden: false, allowNative: true, locale: "en-US", createdAt: "2026-09-01T00:00:00Z" },
+    ],
+    pagination: { limit: 50, nextCursor: "" },
+  };
+
+  function scopeRoutes(): RouteFetch {
+    return routes()
+      .on("GET", "/api/v1/libraries", () => data({ libraries: [{ id: libraryA, name: "Movies", roots: 1 }], pagination: { limit: 50, nextCursor: "" } }))
+      .on("GET", "/api/v1/user-groups", () => data([group]))
+      .on("GET", "/api/v1/users", () => data(users));
+  }
+
+  it("scopes a deny to a library and refuses other actions there", async () => {
+    const server = scopeRoutes().on("POST", base + "/rules", ({ body }) => data({ ...observeRule, ...(body as object), id: "new" }, 201));
+    const { wrapper } = await open(server, "rules");
+    await button(wrapper, text.rules.add).trigger("click");
+    await flushPromises();
+    await field(wrapper, text.ruleForm.pattern).setValue("Kiosk");
+    await field(wrapper, text.ruleForm.scope).setValue("library");
+    await flushPromises();
+    expect(wrapper.text()).toContain(text.ruleForm.scopeLibraryHint);
+    await wrapper.find("form").trigger("submit");
+    expect(wrapper.text()).toContain(text.ruleForm.scopeRequired);
+    await field(wrapper, "Movies").setValue(true);
+    // The form starts in observe mode; any intent but deny is refused locally.
+    await field(wrapper, text.ruleForm.intent).setValue("read_only");
+    await wrapper.find("form").trigger("submit");
+    expect(server.calls("POST", base + "/rules")).toHaveLength(0);
+    expect(wrapper.text()).toContain(text.ruleForm.libraryScopeDeny);
+    await field(wrapper, text.ruleForm.action).setValue("deny");
+    await wrapper.find("form").trigger("submit");
+    await flushPromises();
+    expect(server.calls("POST", base + "/rules")[0]?.body).toMatchObject({ action: "deny", scopeKind: "library", scopeValues: [libraryA] });
+    expect(wrapper.text()).toContain(text.rules.scope.replace("{scope}", text.scope.library).replace("{count}", "1"));
+  });
+
+  it("describes the hidden status of a library scope as configurable in every locale", () => {
+    // Hidden content answers 404 by default or 403 (access.hiddenStatus);
+    // the hint must not promise only one of them.
+    for (const catalog of [en, ja, zhCN, zhTW]) {
+      expect(catalog.clients.ruleForm.scopeLibraryHint).toContain("403");
+    }
+  });
+
+  it("scopes a rule to a user group", async () => {
+    const server = scopeRoutes().on("POST", base + "/rules", ({ body }) => data({ ...observeRule, ...(body as object), id: "new" }, 201));
+    const { wrapper } = await open(server, "rules");
+    await button(wrapper, text.rules.add).trigger("click");
+    await flushPromises();
+    await field(wrapper, text.ruleForm.pattern).setValue("Kiosk");
+    await field(wrapper, text.ruleForm.scope).setValue("user_group");
+    await flushPromises();
+    expect(wrapper.text()).toContain(text.ruleForm.scopeGroupHint);
+    await field(wrapper, "Kids").setValue(true);
+    await wrapper.find("form").trigger("submit");
+    await flushPromises();
+    expect(server.calls("POST", base + "/rules")[0]?.body).toMatchObject({ action: "observe", intent: "deny", scopeKind: "user_group", scopeValues: [group.id] });
+  });
+
+  it("creates, renames and deletes groups and manages members", async () => {
+    let groups: UserGroup[] = [group];
+    const server = scopeRoutes()
+      .on("GET", "/api/v1/user-groups", () => data(groups))
+      .on("POST", "/api/v1/user-groups", ({ body }) => {
+        const created = { ...group, id: "20000000-0000-4000-8000-0000000000b2", memberCount: 0, name: (body as { name: string }).name };
+        groups = [...groups, created];
+        return data(created, 201);
+      })
+      .on("PATCH", "/api/v1/user-groups/:id", ({ body }) => data({ ...group, ...(body as object) }))
+      .on("GET", "/api/v1/user-groups/:id", () => data({ ...group, members: [member] }))
+      .on("PUT", "/api/v1/user-groups/:id/members/:userId", () => data({ ...group, memberCount: 2 }))
+      .on("DELETE", "/api/v1/user-groups/:id/members/:userId", () => data({ ...group, memberCount: 0 }))
+      .on("DELETE", "/api/v1/user-groups/:id", () => apiError(409, "user_group_in_use"));
+    const { wrapper } = await open(server, "groups");
+    await flushPromises();
+    expect(wrapper.find('[role="tab"][aria-selected="true"]').text()).toBe(text.tabs.groups);
+    expect(wrapper.text()).toContain("Kids");
+
+    await field(wrapper, text.groups.name).setValue("  Teens  ");
+    await button(wrapper, text.groups.create).trigger("click");
+    await flushPromises();
+    expect(server.calls("POST", "/api/v1/user-groups")[0]?.body).toEqual({ name: "Teens" });
+    expect(wrapper.text()).toContain("Teens");
+
+    await button(wrapper, text.groups.showMembers).trigger("click");
+    await flushPromises();
+    expect(wrapper.find(".jl-cc-members").text()).toContain("Kid");
+    await field(wrapper, text.groups.addMember).setValue(outsider);
+    await button(wrapper, text.groups.add).trigger("click");
+    await flushPromises();
+    expect(server.calls("PUT", `/api/v1/user-groups/${group.id}/members/${outsider}`)).toHaveLength(1);
+    await button(wrapper, text.groups.removeMember).trigger("click");
+    await flushPromises();
+    expect(server.calls("DELETE", `/api/v1/user-groups/${group.id}/members/${member}`)).toHaveLength(1);
+
+    await button(wrapper, text.groups.rename).trigger("click");
+    await wrapper.find(`#group-${group.id} input`).setValue("Children");
+    await button(wrapper, "Save").trigger("click");
+    await flushPromises();
+    expect(server.calls("PATCH", `/api/v1/user-groups/${group.id}`)[0]?.body).toEqual({ name: "Children" });
+
+    // A group a rule is scoped to is not deleted; the reason is shown.
+    await button(wrapper, "Delete").trigger("click");
+    await button(wrapper, text.groups.deleteConfirm).trigger("click");
+    await flushPromises();
+    expect(server.calls("DELETE", `/api/v1/user-groups/${group.id}`)).toHaveLength(1);
+    expect(useToastStore().toasts.map((toast) => toast.key)).toContain("errors.userGroupInUse");
+    expect(errorsEn.errors.userGroupInUse).not.toBe("");
   });
 });

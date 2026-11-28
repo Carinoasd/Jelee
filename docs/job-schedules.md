@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | `inventory_scan` | 媒體庫 | `probe`、`nfo`、`ignore`（`mode`／`caseMode`） | 背景優先的庫存掃描，選項與 `PUT /api/v1/libraries/{id}/schedule` 相同 |
 | `metadata_refresh` | 媒體庫 | — | 元資料刷新（[元資料刷新任務](metadata-refresh-jobs.md)），沒有設定提供者時跳過 |
-| `image_refresh` | 媒體庫 | — | 圖片刷新（[圖片刷新任務](image-refresh-jobs.md)），未設定遠端抓取或圖片存放區時跳過 |
+| `image_refresh` | 媒體庫 | — | 圖片刷新（[圖片刷新任務](image-refresh-jobs.md)）：抓取遠端圖片（需設定遠端抓取與圖片存放區），並補填本地與 NFO 圖片的寬高、格式與顏色（G40.7，只需圖片功能）；圖片功能關閉時跳過 |
 | `consistency_check` | 媒體庫 | — | 資料一致性檢查（[一致性檢查](consistency.md)） |
 | `subtitle_cache_cleanup` | 伺服器 | `maxIdleDays`（0＝30 天） | 字幕擷取快取清理（[維護任務](maintenance-jobs.md)），沒有可用快取時跳過 |
 | `backup_reminder` | 伺服器 | `thresholdDays`（0＝`jobs.backupReminderDays`，未設為 7） | 備份提醒（[維護任務](maintenance-jobs.md)） |
@@ -103,3 +103,7 @@ Content-Type: application/json
 - 真 PG（`JELEE_TEST_DATABASE_URL`）：`go test -p 1 -parallel 2 -run 'TestJobSchedule|TestSchedule' ./internal/adapter/postgres/`——舊掃描排程遷移後不變（含降級往返與系統身分派發）、新種類到期觸發、窗口外不觸發並移到開啟時間、忙碌重試、不可用種類跳過、`once` 自動停用、破壞性種類被拒（應用層與 CHECK）、沒有任何工作階段時排程的元資料刷新成功而手動任務失敗、無法表達的排程拒絕降級、HTTP 端點。
 
 長時間與 Windows 驗證見[待驗證清單](owner-verification-queue.md) B22、C40、D40。
+
+## 網頁（第 14 階段 S14-6）
+
+任務頁 `/admin/jobs` 的「排程」區列出 `GET /api/v1/schedules` 的每一筆：種類、媒體庫（或整台伺服器）、時機（間隔、cron 與時區、一次性時間）、時段窗、下次執行、忙碌重試時間、上次執行與 `lastError` 的說明；可「立即執行」（`POST /schedules/{id}/run`，每次新的 `Idempotency-Key`）與啟用／停用（`PUT` 原樣帶回 `timing`、`window`、`params` 與 `expectedRevision`，409 時重新讀取）。新增與編輯排程仍用 API 或 CLI。排程與任務列表一起受有上限的自動刷新控制，見[任務 API](jobs-api.md#网页任务页第-14-阶段-s14-6)。

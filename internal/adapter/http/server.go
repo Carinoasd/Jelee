@@ -373,6 +373,7 @@ func newServer(cfg config.Config, backend Backend, catalog *app.Catalog, resolve
 	}
 	if cfg.EnableAccounts {
 		s.clientControlRoutes(r)
+		s.userGroupRoutes(r)
 		s.shareRoutes(r)
 	}
 	if s.dev != nil {
@@ -472,14 +473,15 @@ func (s *Server) newCompat(cfg config.Config, backend Backend) (http.Handler, er
 			if err != nil || p.Kind != access.ClientNative {
 				return p, err
 			}
-			var libraries []string
+			var scope clientScope
 			if req := clientRequestFrom(ctx); req != nil {
-				if libraries, err = s.clients.decide(ctx, req, gateInput{principal: p, session: client, version: version, token: token, authenticated: true}); err != nil {
+				if scope, err = s.clients.decide(ctx, req, gateInput{principal: p, session: client, version: version, token: token, authenticated: true}); err != nil {
 					return access.Principal{}, err
 				}
 			}
-			p.Request = s.requestScope(address, p.Kind, libraries)
+			p.Request = s.requestScope(address, p.Kind, scope)
 			requestRecordFrom(ctx).setIdentity(identityFields(p, client.DeviceID))
+			requestRecordFrom(ctx).noteAdministrator(p.Admin)
 			return p, nil
 		}
 	} else if tracker, ok := backend.(sessionUseTracker); ok {
@@ -489,7 +491,7 @@ func (s *Server) newCompat(cfg config.Config, backend Backend) (http.Handler, er
 		authenticate = func(ctx context.Context, token string) (access.Principal, error) {
 			address, _ := ctx.Value(clientAddressKey{}).(string)
 			p, err := tracker.AuthenticateFrom(ctx, token, address)
-			p.Request = s.requestScope(address, p.Kind, nil)
+			p.Request = s.requestScope(address, p.Kind, clientScope{})
 			if err == nil {
 				recordIdentity(ctx, p)
 			}
@@ -500,7 +502,7 @@ func (s *Server) newCompat(cfg config.Config, backend Backend) (http.Handler, er
 		authenticate = func(ctx context.Context, token string) (access.Principal, error) {
 			address, _ := ctx.Value(clientAddressKey{}).(string)
 			p, err := plain(ctx, token)
-			p.Request = s.requestScope(address, p.Kind, nil)
+			p.Request = s.requestScope(address, p.Kind, clientScope{})
 			if err == nil {
 				recordIdentity(ctx, p)
 			}
@@ -615,13 +617,22 @@ func (s *Server) boundary(next http.Handler) http.Handler {
 			outcome := "ok"
 			if recovered := recover(); recovered != nil {
 				outcome = "panic"
-				s.logPanic(traceCtx, w, recovered)
-				writeProblem(w, r, 500, "internal_error", "Request could not be completed.")
+				stack := s.logPanic(traceCtx, w, recovered)
+				details := map[string]any{}
+				if developer := developerErrorDetails(r, panicError{recovered}, stack); developer != nil {
+					details["developer"] = developer
+				}
+				writeProblemDetails(w, r, 500, "internal_error", "Request could not be completed.", details)
 			}
 			s.logRequest(traceCtx, r, recorded, record, notes, start)
 			span.End(outcome)
 		}()
 		r = s.withClientAddress(r, w.Header().Get("X-Request-ID"))
+		if devActive && s.dev.Effective(devmode.DebugErrorStacks) {
+			// G45.5 debug_error_stacks: internal errors of this request may
+			// carry developer details (loopback or administrator only).
+			record.markDevStacks(devLoopback(r))
+		}
 		if s.clients != nil && compat.HasPrefix(r.URL.Path) {
 			// The compatibility layer hands the client control gate only a
 			// context; the native API passes the request itself.
@@ -718,13 +729,13 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 			WriteError(w, r, domain.ErrUnauthenticated)
 			return
 		}
-		var libraries []string
+		var scope clientScope
 		if err == nil && gated {
 			req := clientRequestFrom(r.Context())
 			if req == nil {
 				req = newClientRequest(r)
 			}
-			libraries, err = s.clients.decide(ctx, req, gateInput{principal: p, session: client, version: version, token: method.token, authenticated: true})
+			scope, err = s.clients.decide(ctx, req, gateInput{principal: p, session: client, version: version, token: method.token, authenticated: true})
 			if method.cookie && errors.Is(err, domain.ErrUnauthenticated) {
 				// A forced relogin revoked the session behind the cookie.
 				clearSessionCookie(w)
@@ -750,7 +761,7 @@ func (s *Server) authenticate(next http.Handler) http.Handler {
 		}
 		// The unified storage filter reads the request's network attributes
 		// and client control library set with the principal (G48.5).
-		p.Request = s.requestScope(requestClientIP(r), p.Kind, libraries)
+		p.Request = s.requestScope(requestClientIP(r), p.Kind, scope)
 		if p.ShareID != "" && !s.guestGate(w, r, p) {
 			return
 		}
@@ -981,6 +992,8 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 		status, code, message = 409, "nfo_invalidated", "NFO validation scope changed. Retry the job."
 	case errors.Is(err, domain.ErrLastAdmin):
 		status, code, message = 409, "last_admin", "An active administrator must remain."
+	case errors.Is(err, domain.ErrUserGroupInUse):
+		status, code, message = 409, "user_group_in_use", "A client control rule is scoped to this user group. Change or delete the rule first."
 	case errors.Is(err, domain.ErrNativeLoginDisabled):
 		status, code, message = 403, "native_login_disabled", "Native device login is not enabled for this account."
 	case errors.Is(err, domain.ErrSecondFactorRequired):
@@ -1053,6 +1066,13 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 		status, code, message = 413, "body_too_large", "Request body exceeds the limit."
 	case errors.Is(err, media.ErrUnsupportedMediaType):
 		status, code, message = 415, "unsupported_media_type", "Request content type is not supported."
+	}
+	if code == "internal_error" {
+		// G45.5 debug_error_stacks; nil outside an effective session.
+		if developer := developerErrorDetails(r, err, nil); developer != nil {
+			writeProblemDetails(w, r, status, code, message, map[string]any{"developer": developer})
+			return
+		}
 	}
 	writeProblem(w, r, status, code, message)
 }
