@@ -107,7 +107,7 @@ Jelee 本仓库派生自 [Jellyfin](https://github.com/jellyfin/jellyfin)。审�
 | `github.com/grpc-ecosystem/grpc-gateway/v2` | v2.30.0 | BSD-3-Clause，Copyright (c) 2015, Gengo, Inc. | 是（同上） |
 | `google.golang.org/genproto/googleapis/api`、`…/rpc` | v0.0.0-20260928230214-8a89bd6388cc | Apache-2.0 | 是 |
 | `github.com/cenkalti/backoff/v5` | v5.0.3 | MIT，Copyright (c) 2014 Cenk Altı | 是（匯出重試） |
-| `golang.org/x/net` | v0.59.0 | BSD-3-Clause，Copyright 2009 The Go Authors | 是 |
+| `golang.org/x/net` | v0.62.0（第 14 階段 S14-2 由 v0.59.0 升級修正已呼叫到的漏洞） | BSD-3-Clause，Copyright 2009 The Go Authors | 是 |
 | `google.golang.org/protobuf` | v1.36.12（既有間接依賴，改列直接） | BSD-3-Clause | 是 |
 
 伺服器執行檔因此約增加 3.3 MB（`CGO_ENABLED=0 -trimpath`：50.4 → 53.7 MB）。比照圖片縮放依賴，BSD／MIT 元件的完整授權與 gRPC 的 `NOTICE.txt`（Apache-2.0 元件中只有它附 NOTICE，內容為「Copyright 2014 gRPC authors.」與授權聲明）保留於 `internal/platform/tracing/otlpexport/`：`LICENSE.grpc-gateway`、`LICENSE.backoff`、`LICENSE.x-net`、`NOTICE.grpc`，正式容器另附於 `/licenses/grpc-gateway/LICENSE`、`/licenses/cenkalti-backoff/LICENSE`、`/licenses/x-net/LICENSE`、`/licenses/grpc/NOTICE`。`golang.org/x/net` 的專利授權與 Go 的 `PATENTS` 相同（容器 `/licenses/go/PATENTS`）。`go mod tidy` 另把只在模組圖中、不參與任何建置的 `go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp`、`github.com/felixge/httpsnoop`、`github.com/golang/protobuf`、`gonum.org/v1/gonum` 的新版本加入 go.sum 以供校驗；它們不進入任何執行檔。此項不代表其他依賴的整體發行審計已完成。

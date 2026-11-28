@@ -4,7 +4,7 @@
 
 ## 参数与兼容范围
 
-默认值为 64 MiB 内存、3 次迭代、并行度 2，同时最多运行 2 次派生。内存单位是 KiB。Argon2id 的实现和参数语义以 [Go 官方包文档](https://pkg.go.dev/golang.org/x/crypto/argon2)为准；当前依赖固定为 `golang.org/x/crypto v0.57.0`。本模块的最低可接受参数为 19 MiB、2 次迭代、并行度 1，符合 [OWASP 密码存储指南](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)列出的 Argon2id 最低配置。
+默认值为 64 MiB 内存、3 次迭代、并行度 2，同时最多运行 2 次派生。内存单位是 KiB。Argon2id 的实现和参数语义以 [Go 官方包文档](https://pkg.go.dev/golang.org/x/crypto/argon2)为准；当前依赖固定为 `golang.org/x/crypto v0.58.0`。本模块的最低可接受参数为 19 MiB、2 次迭代、并行度 1，符合 [OWASP 密码存储指南](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)列出的 Argon2id 最低配置。
 
 | 配置字段 / JSON 名称 | 默认 | 允许范围 |
 | --- | --- | --- |
