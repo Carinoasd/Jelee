@@ -309,6 +309,23 @@ export const usePreferencesStore = defineStore("preferences", () => {
     return true;
   }
 
+  /**
+   * Replaces every stored member at once (the settings file, G33.3) and
+   * applies the answer. Rejects with the API error; nothing changes then.
+   */
+  async function replace(next: UserPreferences): Promise<void> {
+    const user = auth.user;
+    if (user === null) {
+      return;
+    }
+    const current = ++generation;
+    const saved = await savePreferences(client, next);
+    if (current === generation) {
+      apply(saved);
+      loadedFor.value = user.id;
+    }
+  }
+
   watch(
     () => auth.user?.id,
     (id, previous) => {
@@ -331,5 +348,5 @@ export const usePreferencesStore = defineStore("preferences", () => {
   // The site default arrives on its own schedule (stores/siteAppearance.ts).
   watch(siteDisplay, applyAll);
 
-  return { theme, density, display, choices, layout, loadedFor, load, setTheme, setDensity, setDisplay, saveLayout };
+  return { theme, density, display, choices, layout, loadedFor, load, setTheme, setDensity, setDisplay, saveLayout, replace };
 });

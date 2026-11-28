@@ -1,0 +1,57 @@
+{
+  "userSettings": {
+    "title": "Settings file",
+    "intro": "Save your theme, density, display choices, layout, language and playback defaults as a file, or load such a file. Plugin choices are site settings and are not included.",
+    "export": "Export settings",
+    "import": "Import settings file",
+    "rejected": "This file was not imported; nothing changed.",
+    "apply": "Apply these changes",
+    "imported": "Settings imported.",
+    "partial": "Saving {part} failed.",
+    "partialDone": "Already saved: {parts}.",
+    "parts": {
+      "preferences": "interface preferences",
+      "locale": "language",
+      "trackDefaults": "track defaults",
+      "versionDefaults": "version defaults"
+    },
+    "preview": {
+      "title": "Changes in this file",
+      "same": "The file matches your current settings.",
+      "setting": "Setting",
+      "from": "Now",
+      "to": "From the file",
+      "unset": "(not set)",
+      "layout": "custom, {count} saved presets"
+    },
+    "rows": {
+      "locale": "Language",
+      "theme": "Theme",
+      "density": "Density (older clients)",
+      "palette": "Theme preset",
+      "pageDensity": "Density",
+      "posterRatio": "Poster ratio",
+      "posterSize": "Poster size",
+      "listDensity": "List density",
+      "view": "Default view",
+      "layout": "Layout",
+      "trackDefaults": "Track defaults",
+      "versionDefaults": "Version defaults"
+    },
+    "issues": {
+      "notJson": "The file is not valid JSON.",
+      "tooLarge": "The file is larger than 64 KiB.",
+      "notObject": "The file must hold one JSON object.",
+      "format": "This is not a Jelee user settings file (format jelee.user-settings).",
+      "newerVersion": "The file comes from a newer Jelee; this version reads version 1 only.",
+      "version": "Unsupported file version.",
+      "unknown": "is not a known setting.",
+      "missing": "is required.",
+      "type": "has the wrong type.",
+      "value": "holds a value that is not allowed.",
+      "duplicate": "is repeated.",
+      "tooMany": "has too many entries.",
+      "tooLong": "is too large."
+    }
+  }
+}
