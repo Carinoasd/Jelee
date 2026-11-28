@@ -491,10 +491,22 @@ func TestLibraryScopePrecedence(t *testing.T) {
 	if d := mustCompile(t, testOptions(), lib("a", 0, "l1"), global).Evaluate(baseRequest()); d.Verdict != VerdictDeny || d.HiddenLibraries != nil {
 		t.Errorf("request deny: %+v", d.Outcome)
 	}
+	// Every non-deny action, each with exactly the fields it needs, so the
+	// only reason to refuse it is the library scope.
 	for _, action := range []Action{ActionAllow, ActionReadOnly, ActionRateLimit, ActionForceRelogin, ActionRestrictLibraries} {
 		r := lib("x", 0, "l1")
 		r.Action = action
-		r.RateLimit, r.Libraries = &RateLimit{Requests: 1, Per: time.Second}, []string{"l1"}
+		switch action {
+		case ActionRateLimit:
+			r.RateLimit = &RateLimit{Requests: 1, Per: time.Second}
+		case ActionRestrictLibraries:
+			r.Libraries = []string{"l1"}
+		}
+		global := r
+		global.Scope = Scope{}
+		if _, err := Compile([]Rule{global}, testOptions()); err != nil {
+			t.Fatalf("global %s does not compile: %v", action, err)
+		}
 		if _, err := Compile([]Rule{r}, testOptions()); !errors.Is(err, ErrInvalidRule) {
 			t.Errorf("library scoped %s compiled: %v", action, err)
 		}
