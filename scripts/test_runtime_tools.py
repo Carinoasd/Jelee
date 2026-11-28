@@ -314,6 +314,40 @@ class InstallTests(unittest.TestCase):
         self.assertFalse((self.cache / "example.deb").exists())
         self.assertEqual(list(self.cache.glob("*.partial")), [])
 
+    def test_transient_http_errors_retry_and_permanent_ones_do_not(self):
+        item = copy.deepcopy(self.manifest["mediaRuntime"]["packages"][0])
+        original = (self.cache / "example.deb").read_bytes()
+        (self.cache / "example.deb").unlink()
+        opened = []
+
+        def flaky(uri, timeout):
+            opened.append(uri)
+            if len(opened) < 3:
+                raise m.urllib.error.HTTPError(uri, 503, "unavailable", None, None)
+            response = io.BytesIO(original)
+            response.geturl = lambda: uri
+            return response
+        with mock.patch.object(m, "RETRY_DELAYS", (0, 0)), \
+                mock.patch.object(m.urllib.request, "build_opener") as opener:
+            opener.return_value.open.side_effect = flaky
+            m.fetch(self.project, item)
+        self.assertEqual(opened, [item["url"]] * 3)
+        self.assertEqual((self.cache / "example.deb").read_bytes(), original)
+        (self.cache / "example.deb").unlink()
+        opened.clear()
+
+        def missing(uri, timeout):
+            opened.append(uri)
+            raise m.urllib.error.HTTPError(uri, 404, "not found", None, None)
+        with mock.patch.object(m, "RETRY_DELAYS", (0, 0)), \
+                mock.patch.object(m.urllib.request, "build_opener") as opener:
+            opener.return_value.open.side_effect = missing
+            with self.assertRaises(m.urllib.error.HTTPError):
+                m.fetch(self.project, item)
+        self.assertEqual(opened, [item["url"]])
+        self.assertFalse((self.cache / "example.deb").exists())
+        self.assertEqual(list(self.cache.glob("*.partial")), [])
+
     def test_mirrors_validated_and_excluded_from_runtime_identity(self):
         manifest = json.loads((Path(__file__).resolve().parent.parent / "tools/manifest.json").read_text(encoding="utf-8"))
         m.validate_manifest(manifest, require_ready=True)
