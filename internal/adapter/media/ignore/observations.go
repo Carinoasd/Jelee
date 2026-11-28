@@ -24,7 +24,10 @@ type DirectoryProof struct {
 	RuleSHA256       [32]byte `json:"-"`
 }
 
-func (DirectoryProof) String() string   { return "ignore directory proof (data redacted)" }
+// String redacts the proof.
+func (DirectoryProof) String() string { return "ignore directory proof (data redacted)" }
+
+// GoString redacts the proof for %#v as well.
 func (DirectoryProof) GoString() string { return "ignore directory proof (data redacted)" }
 
 // DirectoryProofs returns an owned copy of this observation's reachable chain,

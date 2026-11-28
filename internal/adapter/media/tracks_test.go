@@ -314,7 +314,7 @@ func TestTrackZeroCopyLoopback(t *testing.T) {
 			t.Fatal(err)
 		}
 		body, err := io.ReadAll(response.Body)
-		response.Body.Close()
+		_ = response.Body.Close() // Client side of a test response; close errors cannot change the assertions.
 		if err != nil || !bytes.Equal(body, tc.want) || response.Header.Get("ETag") != "" || response.Header.Get("Last-Modified") == "" {
 			t.Fatalf("range %q: status=%d bytes=%d headers=%v", tc.ranges, response.StatusCode, len(body), response.Header)
 		}

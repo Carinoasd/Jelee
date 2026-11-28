@@ -162,7 +162,7 @@ func TestNativeDirectoryAbsenceAndBoundedReader(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }() // Read-only test handle.
 	r := d.(scanDirectory)
 	child, absent, err := r.OpenDirectoryOrAbsent("missing")
 	if err != nil || !absent || child != nil {

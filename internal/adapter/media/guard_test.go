@@ -110,7 +110,7 @@ func FuzzProductionGuard(f *testing.F) {
 	for _, seed := range []string{`{"videoCodec":"h264"}`, `{}`, `{"DeviceProfile":{"TranscodingProfiles":[]}}`, `{"a":{"b":1}}`} {
 		f.Add(seed)
 	}
-	f.Fuzz(func(t *testing.T, body string) {
+	f.Fuzz(func(_ *testing.T, body string) {
 		r := httptest.NewRequest("POST", "/PlaybackInfo", strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
 		_ = GuardProduction(r)

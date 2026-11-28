@@ -116,7 +116,7 @@ func TestZeroCopyServesFullAndSingleRangeUnchanged(t *testing.T) {
 			t.Fatal(err)
 		}
 		body, err := io.ReadAll(response.Body)
-		response.Body.Close()
+		_ = response.Body.Close() // Client side of a test response; close errors cannot change the assertions.
 		server.waitDone(t, 5*time.Second)
 		if err != nil || response.StatusCode != tc.status || !bytes.Equal(body, tc.want) || response.ContentLength != int64(len(tc.want)) {
 			t.Fatalf("%s: status=%d length=%d bytes=%d err=%v", tc.name, response.StatusCode, response.ContentLength, len(body), err)
@@ -136,7 +136,7 @@ func TestZeroCopyServesFullAndSingleRangeUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	response.Body.Close()
+	_ = response.Body.Close() // Client side of a test response; close errors cannot change the assertions.
 	server.waitDone(t, 5*time.Second)
 	if response.StatusCode != 200 || response.ContentLength != int64(len(content)) || calls.Load() != int32(len(cases)) && zeroCopySupported {
 		t.Fatalf("HEAD: status=%d length=%d calls=%d", response.StatusCode, response.ContentLength, calls.Load())
@@ -168,7 +168,7 @@ func TestZeroCopySkipsMultipartAndThrottledStreams(t *testing.T) {
 			t.Fatal("multipart part corrupted")
 		}
 	}
-	response.Body.Close()
+	_ = response.Body.Close() // Client side of a test response; close errors cannot change the assertions.
 	server.waitDone(t, 5*time.Second)
 	throttled := newTrackedServer(t, zeroCopyHandler(t, source, Options{Limits: Limits{BandwidthLimit: true, MaxKbpsPerUser: 400_000}}))
 	response, err = throttled.Client().Get(throttled.URL + "/stream")
@@ -176,7 +176,7 @@ func TestZeroCopySkipsMultipartAndThrottledStreams(t *testing.T) {
 		t.Fatal(err)
 	}
 	body, err := io.ReadAll(response.Body)
-	response.Body.Close()
+	_ = response.Body.Close() // Client side of a test response; close errors cannot change the assertions.
 	throttled.waitDone(t, 5*time.Second)
 	if err != nil || !bytes.Equal(body, content) {
 		t.Fatal("throttled download corrupted", err)
@@ -194,7 +194,7 @@ func stalledDownload(t *testing.T, server *trackedServer, content []byte) (*http
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { response.Body.Close() })
+	t.Cleanup(func() { _ = response.Body.Close() }) // Client side of a test response; close errors cannot change the assertions.
 	if response.StatusCode != 200 || response.ContentLength != int64(len(content)) {
 		t.Fatal("unexpected response", response.StatusCode, response.ContentLength)
 	}
@@ -304,7 +304,7 @@ func (l smallBufferListener) Accept() (net.Conn, error) {
 		return nil, err
 	}
 	if err := conn.(*net.TCPConn).SetWriteBuffer(slowReaderSendBuffer); err != nil {
-		conn.Close()
+		_ = conn.Close() // Already failing with the buffer error returned below.
 		return nil, err
 	}
 	return conn, nil
@@ -333,7 +333,7 @@ func TestZeroCopySlowReaderOutlivesWriteTimeout(t *testing.T) {
 			return nil, err
 		}
 		if err := conn.(*net.TCPConn).SetReadBuffer(slowReaderReceiveBuffer); err != nil {
-			conn.Close()
+			_ = conn.Close() // Already failing with the buffer error returned below.
 			return nil, err
 		}
 		return conn, nil
@@ -344,7 +344,7 @@ func TestZeroCopySlowReaderOutlivesWriteTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }() // Client side of a test response; close errors cannot change the assertions.
 	// The reader checks each chunk in place instead of collecting the body,
 	// so it never stops to allocate or copy a growing buffer.
 	received := 0
@@ -481,7 +481,7 @@ func BenchmarkLoopbackDownload(b *testing.B) {
 					b.Fatal(err)
 				}
 				n, err := io.Copy(io.Discard, response.Body)
-				response.Body.Close()
+				_ = response.Body.Close() // Client side of a test response; close errors cannot change the assertions.
 				if err != nil || n != bc.length {
 					b.Fatalf("downloaded %d bytes: %v", n, err)
 				}

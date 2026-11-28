@@ -89,10 +89,17 @@ func hashUint(h hash.Hash, value uint64) {
 	binary.LittleEndian.PutUint64(encoded[:], value)
 	_, _ = h.Write(encoded[:])
 }
+
+// hashInt writes value's 8-byte little-endian two's-complement encoding:
+// exactly the bytes hashUint(h, uint64(value)) wrote, so cache keys are
+// unchanged, without a sign-reinterpreting conversion.
+func hashInt(h hash.Hash, value int64) {
+	_ = binary.Write(h, binary.LittleEndian, value) // hash.Hash.Write never returns an error.
+}
 func hashStamp(h hash.Hash, stamp sourceStamp) {
 	_, _ = h.Write(stamp.state.identity[:])
-	hashUint(h, uint64(stamp.state.size))
-	hashUint(h, uint64(stamp.state.modifiedUnixNano))
+	hashInt(h, stamp.state.size)
+	hashInt(h, stamp.state.modifiedUnixNano)
 	_, _ = h.Write(stamp.digest[:])
 }
 func programKey(root fileIdentity, chain []directoryObservation, mode ignore.CaseMode) [32]byte {

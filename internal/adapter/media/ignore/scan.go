@@ -10,6 +10,8 @@ import (
 	"github.com/MoYuanCN/Jelee/internal/platform/ignore"
 )
 
+// ScanEntry is one enumerated child with its identity, stat fields and the
+// ignore match of its directory's compiled rule chain.
 type ScanEntry struct {
 	Identity         [32]byte     `json:"-"`
 	Path             string       `json:"-"`
@@ -19,9 +21,15 @@ type ScanEntry struct {
 	Match            ignore.Match `json:"-"`
 }
 
-func (ScanEntry) String() string   { return "ignore scan entry (data redacted)" }
+// String redacts the entry.
+func (ScanEntry) String() string { return "ignore scan entry (data redacted)" }
+
+// GoString redacts the entry for %#v as well.
 func (ScanEntry) GoString() string { return "ignore scan entry (data redacted)" }
 
+// ScanBatch is one ScanDirectory result: the directory proofs it relied on,
+// the entries enumerated, how many were skipped, and whether the directory
+// is exhausted.
 type ScanBatch struct {
 	Proofs  []DirectoryProof `json:"-"`
 	Entries []ScanEntry      `json:"-"`
@@ -29,7 +37,10 @@ type ScanBatch struct {
 	Done    bool             `json:"-"`
 }
 
-func (ScanBatch) String() string   { return "ignore scan batch (data redacted)" }
+// String redacts the batch.
+func (ScanBatch) String() string { return "ignore scan batch (data redacted)" }
+
+// GoString redacts the batch for %#v as well.
 func (ScanBatch) GoString() string { return "ignore scan batch (data redacted)" }
 
 // ScanDirectory compiles the reachable rule chain once per directory and

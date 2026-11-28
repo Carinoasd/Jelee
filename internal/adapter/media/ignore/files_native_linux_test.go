@@ -19,12 +19,12 @@ func TestNativeLinuxDescriptorFlags(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }() // Read-only test handle.
 	f, err := d.OpenRule()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }() // Read-only test handle.
 	for _, file := range []*nativeFile{d.(*nativeFile), f.(*nativeFile)} {
 		control, err := file.file.SyscallConn()
 		if err != nil {

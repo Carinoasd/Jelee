@@ -535,7 +535,7 @@ func TestLoopbackRevocationDisconnectsDownload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer response.Body.Close()
+	defer func() { _ = response.Body.Close() }() // Client side of a test response; close errors cannot change the assertions.
 	if response.StatusCode != 200 || response.ContentLength != int64(len(content)) {
 		t.Fatal("unexpected response", response.StatusCode, response.ContentLength)
 	}
@@ -575,7 +575,7 @@ func TestLoopbackBandwidthLimit(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer response.Body.Close()
+		defer func() { _ = response.Body.Close() }() // Client side of a test response; close errors cannot change the assertions.
 		body, err := io.ReadAll(response.Body)
 		if err != nil || !bytes.Equal(body, content) {
 			t.Fatal("download corrupted", err, len(body))

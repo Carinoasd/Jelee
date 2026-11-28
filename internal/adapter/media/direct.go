@@ -82,6 +82,9 @@ type Resolver interface {
 	ResolveTrack(ctx context.Context, principal access.Principal, sourceID string, kind TrackKind, trackID string) (Source, error)
 }
 
+// Options configures a Handler: admission (Budget, MaxConcurrent), lookup and
+// write timeouts, the error writer, session and playback limits, the copy
+// buffer, read-ahead advice and the media log. WriteError is required.
 type Options struct {
 	Budget        app.WorkBudget
 	MaxConcurrent int
@@ -128,6 +131,8 @@ const (
 	prefetchIndexMax = 16 << 20
 )
 
+// Handler serves resolved media files directly (byte ranges, conditional
+// requests, bandwidth and session limits). It is safe for concurrent use.
 type Handler struct {
 	resolver Resolver
 	slots    chan struct{}
@@ -139,6 +144,8 @@ type Handler struct {
 	advise func(file *os.File, offset, length int64)
 }
 
+// NewHandler validates options and returns a Handler backed by resolver; an
+// invalid combination returns an error wrapping ErrInvalidRequest.
 func NewHandler(resolver Resolver, options Options) (*Handler, error) {
 	if resolver == nil || options.WriteError == nil || options.MaxConcurrent < 1 || options.WriteTimeout <= 0 || options.LookupTimeout < 0 {
 		return nil, fmt.Errorf("direct delivery options: %w", ErrInvalidRequest)
@@ -308,7 +315,9 @@ func (h *Handler) deliver(w http.ResponseWriter, r *http.Request, sourceID strin
 		fail(w, r, err)
 		return
 	}
-	defer file.Close()
+	// Read-only media handle: by the time it closes the response is decided,
+	// so a close error has nothing left to change.
+	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		fail(w, r, ErrNotFound)
@@ -401,7 +410,9 @@ func openSource(source Source) (*os.File, error) {
 	if err != nil {
 		return nil, ErrNotFound
 	}
-	defer root.Close()
+	// The root only resolves the path; the opened file stays valid after it
+	// closes, and a close error cannot affect what was opened.
+	defer func() { _ = root.Close() }()
 	file, err := root.OpenFile(relative, readOnlyFlags(), 0)
 	if err != nil {
 		return nil, ErrNotFound

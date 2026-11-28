@@ -17,6 +17,8 @@ type Clock interface {
 	NewTimer(time.Duration) Timer
 }
 
+// Timer is the subset of *time.Timer the handler uses, so tests can drive it
+// through Clock.
 type Timer interface {
 	C() <-chan time.Time
 	Stop() bool

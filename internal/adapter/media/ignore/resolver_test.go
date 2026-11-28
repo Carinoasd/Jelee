@@ -491,7 +491,7 @@ func TestResolverReaderBudgetExactAndPlusOne(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer dir.Close()
+	defer func() { _ = dir.Close() }() // Read-only test handle.
 	remaining := ignore.MaxTotalSourceBytes
 	for range ignore.MaxTotalSourceBytes / ignore.MaxSourceBytes {
 		stamp, raw, err := readRule(context.Background(), dir, &remaining)

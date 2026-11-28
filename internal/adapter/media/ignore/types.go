@@ -12,6 +12,8 @@ import (
 	"github.com/MoYuanCN/Jelee/internal/platform/ignore"
 )
 
+// Resolver limits: concurrent observations, wall time per call, root path
+// bytes, compiled source input and the program cache size.
 const (
 	MaxConcurrent        = 2
 	MaxDuration          = 30 * time.Second
@@ -21,6 +23,7 @@ const (
 	MaxCacheWeight       = 16 << 20
 )
 
+// Errors returned by Resolver. They carry no paths or source text.
 var (
 	ErrInvalid     = errors.New("ignore_source_invalid")
 	ErrRead        = errors.New("ignore_source_read")
@@ -44,16 +47,25 @@ type Observation struct {
 	missing     *DirectoryProof
 }
 
+// Token identifies this observation; it is not a lease or scan generation.
 func (o Observation) Token() [32]byte { return o.token }
-func (Observation) String() string    { return "ignore observation (data redacted)" }
-func (Observation) GoString() string  { return "ignore observation (data redacted)" }
 
+// String redacts the observation.
+func (Observation) String() string { return "ignore observation (data redacted)" }
+
+// GoString redacts the observation for %#v as well.
+func (Observation) GoString() string { return "ignore observation (data redacted)" }
+
+// Resolver observes .jeleeignore and legacy .ignore sources through held,
+// no-follow directory handles, with bounded concurrency and a compiled
+// program cache. It is safe for concurrent use.
 type Resolver struct {
 	slots chan struct{}
 	mu    sync.Mutex
 	cache programCache
 }
 
+// NewResolver returns a Resolver with an empty program cache.
 func NewResolver() *Resolver { return &Resolver{slots: make(chan struct{}, MaxConcurrent)} }
 
 // These private, per-invocation ports support deterministic fault and ownership
