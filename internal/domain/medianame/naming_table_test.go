@@ -25,6 +25,13 @@ var namingCases = []struct {
 	{"Show.S01E01E02.mkv", false, "episode t=Show s=1 e=1 e2=2 c=high"},
 	{"Show.S01E01E02E03.mkv", false, "episode t=Show s=1 e=1 e2=3 c=high"},
 	{"Show.S01E01-03.mkv", false, "episode t=Show s=1 e=1 e2=3 c=high"},
+	// A bare range end takes at most three digits, an E-prefixed one four.
+	{"Show.S01E01-1004.mkv", false, "episode t=Show s=1 e=1 c=high"},
+	{"Show.S01E01-E1004.mkv", false, "episode t=Show s=1 e=1 e2=1004 c=high"},
+	// A bracket that holds a recognized season or episode mark is not a title.
+	{"[Show S01E02 extra].mkv", false, "episode s=1 e=2 c=low"},
+	{"[Some Show S02][03].mkv", false, "episode e=3 abs=3 c=low"},
+	{"[Some Show] [S02E03].mkv", false, "episode s=2 e=3 c=low"},
 	{"Show.S01E01-S01E02.mkv", false, "episode t=Show s=1 e=1 e2=2 c=high"},
 	{"Show - 1x01-1x03.mkv", false, "episode t=Show s=1 e=1 e2=3 c=high"},
 	{"Show - 1x01-03.mkv", false, "episode t=Show s=1 e=1 e2=3 c=high"},
