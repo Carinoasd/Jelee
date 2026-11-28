@@ -46,7 +46,7 @@ func TestOpenReadOnlySeekableAndOriginalBytesUnchanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer input.Close()
+	defer func() { _ = input.Close() }() // Read-only probe input.
 	if got := input.Metadata(); got.Size != int64(len(content)) || got.ModifiedUnixNano != wantInfo.ModTime().UnixNano() {
 		t.Fatalf("opened metadata mismatch: %+v", got)
 	}
@@ -83,7 +83,7 @@ func TestDescriptorSurvivesSourcePathReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer input.Close()
+	defer func() { _ = input.Close() }() // Read-only probe input.
 	if err := os.Rename(name, filepath.Join(root, "original.mp4")); err != nil {
 		t.Fatal("cannot replace opened source path: ", err)
 	}
@@ -115,7 +115,7 @@ func TestRealChildInheritsSeekableReadOnlyStdinWithoutSourceArgument(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer input.Close()
+	defer func() { _ = input.Close() }() // Read-only probe input.
 	if input.Metadata().Size != size {
 		t.Fatal("large source metadata incorrect")
 	}
@@ -136,7 +136,7 @@ func TestRealChildInheritsSeekableReadOnlyStdinWithoutSourceArgument(t *testing.
 	}
 }
 
-func TestInputDescriptorChild(t *testing.T) {
+func TestInputDescriptorChild(_ *testing.T) {
 	if os.Getenv("JELEE_PROBE_INPUT_HELPER") != "1" {
 		return
 	}

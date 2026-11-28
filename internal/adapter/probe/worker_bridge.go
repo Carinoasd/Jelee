@@ -22,6 +22,9 @@ var (
 	_ app.SidecarProber  = (*WorkerBridge)(nil)
 )
 
+// NewWorkerBridge binds adapter to the probe worker ports for identity. The
+// adapter must have been built with that identity's digest; otherwise it
+// returns domain.ErrProbeIdentityMismatch.
 func NewWorkerBridge(adapter *Adapter, identity domain.ProbeIdentity) (*WorkerBridge, error) {
 	if adapter == nil || adapter.runner == nil {
 		return nil, domain.ErrProbeRuntimeUnavailable
@@ -35,6 +38,8 @@ func NewWorkerBridge(adapter *Adapter, identity domain.ProbeIdentity) (*WorkerBr
 	return &WorkerBridge{adapter: *adapter, digest: digest}, nil
 }
 
+// IdentityDigest returns the registered tool identity digest, or "" for a
+// nil bridge.
 func (b *WorkerBridge) IdentityDigest() string {
 	if b == nil {
 		return ""
@@ -62,8 +67,8 @@ func (b *WorkerBridge) Inspect(ctx context.Context, source domain.ProbeSource) (
 	return stamp, nil
 }
 
-// A per-process timeout is context.DeadlineExceeded while the caller's context
-// can still be live. Workers must check their parent context first before
+// Probe runs the isolated metadata probe for source. A per-process timeout is
+// context.DeadlineExceeded while the caller's context can still be live. Workers must check their parent context first before
 // classifying that error as a single-file failure. Cancellation is never cached.
 func (b *WorkerBridge) Probe(ctx context.Context, source domain.ProbeSource) (domain.ProbeObservation, error) {
 	if err := b.check(ctx); err != nil {

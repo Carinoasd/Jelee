@@ -45,7 +45,7 @@ func TestInspectReadOnlyStableAndDoesNotNeedProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer input.Close()
+	defer func() { _ = input.Close() }() // Read-only probe input.
 	if _, err := input.Stdin().Seek(17, io.SeekStart); err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +156,7 @@ func TestInspectDetectsOpenedTargetChanges(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer input.Close()
+			defer func() { _ = input.Close() }() // Read-only probe input.
 			change(t, path)
 			stamp, err := inspectOpened(context.Background(), source, input)
 			assertEmptyStamp(t, stamp, err, ErrChanged)
@@ -181,7 +181,7 @@ func TestInspectDetectsSymlinkReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer input.Close()
+	defer func() { _ = input.Close() }() // Read-only probe input.
 	if err := os.Rename(name, name+".old"); err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +292,8 @@ func TestInspectConcurrentMutationAndCancellationNeverReturnPartialStamp(t *test
 	writeErrors := make(chan error, 1)
 	go func() {
 		defer workers.Done()
-		defer writer.Close()
+		// Only truncations matter; the close error is irrelevant to the race.
+		defer func() { _ = writer.Close() }()
 		for ctx.Err() == nil {
 			for _, size := range []int64{7, int64(len(data))} {
 				if err := writer.Truncate(size); err != nil {

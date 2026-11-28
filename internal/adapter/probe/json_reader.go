@@ -10,6 +10,8 @@ import (
 	"unicode/utf8"
 )
 
+// Limits applied while parsing ffprobe JSON. Exceeding any of them yields
+// ErrMetadataLimit.
 const (
 	MaxJSONBytes       = 4 << 20
 	MaxStreams         = 64
@@ -21,6 +23,8 @@ const (
 	MaxSideData        = 32
 )
 
+// Parse errors: ErrMetadataInvalid for malformed or unexpected values,
+// ErrMetadataLimit when a parsing limit is exceeded.
 var (
 	ErrMetadataInvalid = errors.New("probe_metadata_invalid")
 	ErrMetadataLimit   = errors.New("probe_metadata_limit")
