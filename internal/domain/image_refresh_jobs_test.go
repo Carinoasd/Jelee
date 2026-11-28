@@ -57,3 +57,37 @@ func TestValidImageRefreshResult(t *testing.T) {
 		t.Fatal("unsafe text", text)
 	}
 }
+
+// G40.7: a library file candidate carries the row and the file version the
+// scan recorded; Changed is only for such a candidate.
+func TestValidImageRefreshFileCandidate(t *testing.T) {
+	size, modified := int64(3), int64(7)
+	file := func() *ItemImage {
+		return &ItemImage{ID: "00000000-0000-4000-8000-000000000001", ItemID: "00000000-0000-4000-8000-000000000002", LibraryID: "00000000-0000-4000-8000-000000000003",
+			Type: "Profile", Index: 4, SourceKind: ImageSourceLocal, RootID: "00000000-0000-4000-8000-000000000004", RootPath: "/media",
+			RelativePath: "Movie/.actors/Jane_Doe.jpg", SourceSize: &size, SourceModifiedUnixNano: &modified}
+	}
+	candidate := ImageRefreshCandidate{ImageID: "00000000-0000-4000-8000-000000000001", ItemID: "00000000-0000-4000-8000-000000000002", File: file()}
+	if !ValidImageRefreshCandidate(candidate) || !ValidImageRefreshResult(ImageRefreshResult{Candidate: candidate, Changed: true}) {
+		t.Fatal("file candidate rejected")
+	}
+	for name, change := range map[string]func(*ImageRefreshCandidate){
+		"url too":      func(c *ImageRefreshCandidate) { c.URL = "https://img.example/a.jpg" },
+		"other row":    func(c *ImageRefreshCandidate) { c.File.ID = "00000000-0000-4000-8000-000000000009" },
+		"remote kind":  func(c *ImageRefreshCandidate) { c.File.SourceKind = ImageSourceRemote },
+		"no stamp":     func(c *ImageRefreshCandidate) { c.File.SourceSize = nil },
+		"not an image": func(c *ImageRefreshCandidate) { c.File.RelativePath = "Movie/movie.nfo" },
+		"escape":       func(c *ImageRefreshCandidate) { c.File.RelativePath = "../poster.jpg" },
+		"no root path": func(c *ImageRefreshCandidate) { c.File.RootPath = "" },
+	} {
+		c := candidate
+		c.File = file()
+		change(&c)
+		if ValidImageRefreshCandidate(c) {
+			t.Fatal("accepted", name)
+		}
+	}
+	if ValidImageRefreshResult(ImageRefreshResult{Candidate: candidate, Changed: true, Deferred: true}) {
+		t.Fatal("two outcomes accepted")
+	}
+}
