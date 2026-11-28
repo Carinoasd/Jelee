@@ -121,7 +121,7 @@ Content-Type: application/json
 
 - `item_image_fetch_failures.remote_url` 改為可空，新增 `source_size`、`source_mtime_unix_nano`；CHECK `item_image_fetch_failures_pin` 要求網址與檔案版本恰有一種。
 - 部分索引 `item_images_file_content_idx (library_id,id) WHERE root_id IS NOT NULL AND source_kind IN ('local','nfo') AND content_sha256 IS NULL`。
-- 同一遷移也讓 `item_images_index_type` 允許 Profile 的序號大於 0（演員頭像的圖庫，由掃描入庫使用）。
+- 同一遷移也讓 Profile 成為圖庫類型（演員頭像，見[圖片掃描入庫](image-ingest.md#演員頭像g401)）。
 - 降級：丟棄本地檔的失敗紀錄（只是重試延遲），保留已讀到的內容；刪除掃描寫入、序號大於 0 的 Profile 列，有手動或鎖定者拒絕降級。
 
 ## 驗證
@@ -134,7 +134,7 @@ Content-Type: application/json
 - `TestImageRefreshJobAdmission`：重播、同 key 改優先級 409、庫忙碌、庫不存在、初始狀態、稽核、取消排隊中的任務。
 - 遷移：`TestImageRefreshMigrationRoundTrip`（降級移除兩張表、拒絕新種類，升級後可送件）、`TestImageRefreshMigrationRefusesRetainedJobs`。
 - 單元：`internal/app/image_refresh_worker_test.go`（失敗隔離、延遲計算、每抓一列一個檢查點、取消後續跑不重抓、非單列錯誤停止、未設定抓取時失敗）、`internal/adapter/images/refresh_test.go`（驗證後存放、TMDB 與 NFO 規則、各失敗原因與永久／暫時分類、錯誤不含網址、處理槽滿時等待、未設存放區與僅本地模式）、`internal/domain/image_refresh_jobs_test.go`。
-- 本地補填（G40.7，真 PG，處理器為正式實作、讀真實檔案）：`TestImageRefreshJobReadsLibraryFiles`——僅本地模式（沒有抓取器）下讀 local、NFO 與 Profile 列，內容 SHA-256 等於檔案雜湊、寬高格式位元組數正確、平均色與主色調與上傳路徑對同一位元組的取樣相同、來源欄不變、存放區沒有複本；不是圖片的檔記 `unsupported`（永久、1 天、釘住檔案版本），不存在的檔記 `not_found`，掃描版本不符的檔計為 skipped 且不記失敗；鎖定、手動與遠端列整列不變、沒有發出任何請求、所有圖片檔雜湊不變；第二次執行不讀任何檔（2 deferred、1 skipped）；掃描看到新版本後兩列立即被讀、失敗紀錄刪除；有抓取器時同一任務也抓遠端列。`TestImageRefreshFileResultLosesToConcurrentChange`：讀取期間鎖定、改成手動或檔案版本改變，三列都不寫入、計為 skipped；空範圍被拒、遠端範圍不回傳檔案列。
+- 本地補填（G40.7，真 PG，處理器為正式實作、讀真實檔案）：`TestImageRefreshJobReadsLibraryFiles`——僅本地模式（沒有抓取器）下讀 local、NFO 與 Profile 列，內容 SHA-256 等於檔案雜湊、寬高格式位元組數正確、平均色與主色調與上傳路徑對同一位元組的取樣相同、來源欄不變、存放區沒有複本；不是圖片的檔記 `unsupported`（永久、1 天、釘住檔案版本），不存在的檔記 `not_found`，掃描版本不符的檔計為 skipped 且不記失敗；鎖定、手動與遠端列整列不變、沒有發出任何請求、所有圖片檔雜湊不變；第二次執行不讀任何檔（2 deferred、1 skipped）；掃描看到新版本後兩列立即被讀、失敗紀錄刪除；有抓取器時同一任務也抓遠端列。`TestImageRefreshFileResultLosesToConcurrentChange`：讀取期間鎖定、改成手動或檔案版本改變，三列都不寫入、計為 skipped；空範圍被拒、遠端範圍不回傳檔案列。`TestItemImageFilesAndProfilesMigrationRoundTrip`：釘住約束、降級與升級往返、有手動頭像時拒絕降級。
 - 單元：`TestImageRefreshWorkerReadsLibraryFiles`（檔案列交給讀取器、遠端列交給抓取器、`Changed` 計為 skipped、單檔失敗不中斷、非單檔錯誤停止、只依能力要求候選）、`TestDescribeItemImageFileReadsInPlace`、`TestItemImageFileDescriberFailureReasons`、`TestItemImageFileDescriberWaitsForASlot`、`TestValidImageRefreshFileCandidate`。
 - 反向驗證：拿掉候選條件中的 `NOT g.locked AND NOT g.manual`，`TestImageRefreshJobFetchesOnlyUnlockedRemoteRows`（鎖定與手動列被抓、被改寫）與 `TestImageRefreshJobLockWinsDuringFetch` 失敗。
 

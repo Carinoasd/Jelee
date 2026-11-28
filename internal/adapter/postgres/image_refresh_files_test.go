@@ -319,3 +319,77 @@ func TestImageRefreshFileResultLosesToConcurrentChange(t *testing.T) {
 		}
 	}
 }
+
+// Schema 116 (G40.1, G40.7): Profile holds a gallery of cast headshots and a
+// file read failure is pinned to the file version. Downgrading drops the
+// scan-written headshots and the file failures, keeps remote failures and
+// read content, and refuses while a person's headshot choice exists.
+func TestItemImageFilesAndProfilesMigrationRoundTrip(t *testing.T) {
+	f, item := itemImageFixture(t)
+	mtime, size := int64(1_700_000_000_000_000_000), int64(2048)
+	headshot := domain.ItemImageInput{ItemID: item, Type: "Profile", Index: 5, SourceKind: domain.ImageSourceLocal, RootID: f.registration.RootID,
+		RelativePath: "movie/.actors/Jane_Doe.jpg", SourceModifiedUnixNano: &mtime, SourceSize: &size}
+	itemImageUpsert(t, f, headshot)
+	read := itemImageLocal(f, item, "poster.jpg")
+	read.Content = itemImageContent("read")
+	itemImageUpsert(t, f, read)
+	remote := itemImageRemote(item, domain.ImageSourceRemote, "https://art.example/a.png")
+	itemImageUpsert(t, f, remote)
+	ids := map[string]string{}
+	rows, err := f.s.Pool.Query(f.ctx, `SELECT image_type||'/'||source_kind,id::text FROM item_images WHERE item_id=$1::uuid`, item)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var key, id string
+		if err := rows.Scan(&key, &id); err != nil {
+			t.Fatal(err)
+		}
+		ids[key] = id
+	}
+	rows.Close()
+	if _, err := f.s.Pool.Exec(f.ctx, `INSERT INTO item_image_fetch_failures(image_id,source_size,source_mtime_unix_nano,failures,reason,attempted_at,retry_at) VALUES($1::uuid,1,1,1,'unsupported',now(),now())`, ids["Profile/local"]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.Pool.Exec(f.ctx, `INSERT INTO item_image_fetch_failures(image_id,remote_url,failures,reason,attempted_at,retry_at) VALUES($1::uuid,'https://art.example/a.png',1,'timeout',now(),now())`, ids["Primary/remote"]); err != nil {
+		t.Fatal(err)
+	}
+	// Exactly one pin.
+	for _, bad := range []string{
+		`INSERT INTO item_image_fetch_failures(image_id,remote_url,source_size,source_mtime_unix_nano,failures,reason,attempted_at,retry_at) VALUES($1::uuid,'https://art.example/a.png',1,1,1,'timeout',now(),now())`,
+		`INSERT INTO item_image_fetch_failures(image_id,failures,reason,attempted_at,retry_at) VALUES($1::uuid,1,'timeout',now(),now())`,
+		`INSERT INTO item_image_fetch_failures(image_id,source_size,failures,reason,attempted_at,retry_at) VALUES($1::uuid,1,1,'timeout',now(),now())`,
+	} {
+		if _, err := f.s.Pool.Exec(f.ctx, bad, ids["Primary/local"]); itemImageSQLState(err) != "23514" {
+			t.Fatal("failure pin accepted", err)
+		}
+	}
+	if _, err := f.s.Pool.Exec(f.ctx, `INSERT INTO item_images(item_id,library_id,image_type,image_index,source_kind,remote_url) VALUES($1::uuid,$2::uuid,'Logo',1,'remote','https://art.example/l.png')`, item, f.registration.Library.ID); itemImageSQLState(err) != "23514" {
+		t.Fatal("a single type accepted an index", err)
+	}
+
+	version := downgradeAboveMigration(t, f, "item_image_files_and_profiles")
+	jobMetricMigration(t, f, "down", previousMigration(t, version))
+	var headshots, fileFailures, remoteFailures int
+	var content []byte
+	if err := f.s.Pool.QueryRow(f.ctx, `SELECT (SELECT count(*) FROM item_images WHERE image_type='Profile'),
+ (SELECT count(*) FROM item_image_fetch_failures WHERE image_id=$1::uuid),(SELECT count(*) FROM item_image_fetch_failures WHERE image_id=$2::uuid),
+ (SELECT content_sha256 FROM item_images WHERE id=$3::uuid)`, ids["Profile/local"], ids["Primary/remote"], ids["Primary/local"]).Scan(&headshots, &fileFailures, &remoteFailures, &content); err != nil {
+		t.Fatal(err)
+	}
+	if headshots != 0 || fileFailures != 0 || remoteFailures != 1 || !bytes.Equal(content, itemImageDigest("read")) {
+		t.Fatal("downgrade", headshots, fileFailures, remoteFailures)
+	}
+	if _, err := f.s.Pool.Exec(f.ctx, `INSERT INTO item_images(item_id,library_id,image_type,image_index,source_kind,remote_url) VALUES($1::uuid,$2::uuid,'Profile',1,'remote','https://art.example/p.png')`, item, f.registration.Library.ID); itemImageSQLState(err) != "23514" {
+		t.Fatal("schema below 116 accepted a Profile gallery", err)
+	}
+	jobMetricMigration(t, f, "up", SchemaVersion)
+	itemImageUpsert(t, f, headshot)
+
+	// A person's headshot choice blocks the downgrade.
+	manual := headshot
+	manual.Index, manual.SourceKind, manual.RootID, manual.RelativePath, manual.SourceModifiedUnixNano, manual.SourceSize = 6, domain.ImageSourceUpload, "", "", nil, nil
+	manual.Content, manual.Manual, manual.Locked = itemImageContent("upload"), true, true
+	itemImageUpsert(t, f, manual)
+	refuseRetainedDowngrade(t, f, "item_image_files_and_profiles", "a chosen cast headshot was downgraded")
+}

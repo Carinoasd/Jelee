@@ -37,7 +37,8 @@ func ValidImageOutputFormat(format string) bool {
 type ImageRequest struct {
 	Type, Format           string
 	Width, Height, Quality int
-	// Index selects a gallery slot; only Backdrop and Chapter use non-zero.
+	// Index selects a gallery slot; only Backdrop, Chapter and Profile use
+	// non-zero.
 	Index int
 	// Crop asks for a fill crop: the output covers the whole Width x Height
 	// box (both required) and the part of the image outside it is cut off.

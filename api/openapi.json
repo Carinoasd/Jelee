@@ -28167,7 +28167,7 @@
             }
           },
           {
-            "description": "Gallery position, as for /images. Only Backdrop (Fanart) and Chapter accept a non-zero index.",
+            "description": "Gallery position, as for /images. Only Backdrop (Fanart), Chapter and Profile accept a non-zero index; a Profile index is the position of the actor in the item's actors fact.",
             "in": "query",
             "name": "index",
             "schema": {
@@ -28364,7 +28364,7 @@
             }
           },
           {
-            "description": "Gallery position, as for /images. Only Backdrop (Fanart) and Chapter accept a non-zero index.",
+            "description": "Gallery position, as for /images. Only Backdrop (Fanart), Chapter and Profile accept a non-zero index; a Profile index is the position of the actor in the item's actors fact.",
             "in": "query",
             "name": "index",
             "schema": {
@@ -28642,7 +28642,7 @@
             }
           },
           {
-            "description": "Gallery position, as for /images. Only Backdrop (Fanart) and Chapter accept a non-zero index.",
+            "description": "Gallery position, as for /images. Only Backdrop (Fanart), Chapter and Profile accept a non-zero index; a Profile index is the position of the actor in the item's actors fact.",
             "in": "query",
             "name": "index",
             "schema": {
@@ -28889,7 +28889,7 @@
             }
           },
           {
-            "description": "Gallery position, as for /images. Only Backdrop (Fanart) and Chapter accept a non-zero index.",
+            "description": "Gallery position, as for /images. Only Backdrop (Fanart), Chapter and Profile accept a non-zero index; a Profile index is the position of the actor in the item's actors fact.",
             "in": "query",
             "name": "index",
             "schema": {
@@ -72943,7 +72943,7 @@
             }
           },
           {
-            "description": "Gallery position. Only Backdrop (Fanart) and Chapter accept a non-zero index.",
+            "description": "Gallery position. Only Backdrop (Fanart), Chapter and Profile accept a non-zero index; a Profile index is the position of the actor in the item's actors fact (cast headshots).",
             "in": "query",
             "name": "index",
             "schema": {
@@ -73282,7 +73282,7 @@
             }
           },
           {
-            "description": "Gallery position. Only Backdrop (Fanart) and Chapter accept a non-zero index.",
+            "description": "Gallery position. Only Backdrop (Fanart), Chapter and Profile accept a non-zero index; a Profile index is the position of the actor in the item's actors fact (cast headshots).",
             "in": "query",
             "name": "index",
             "schema": {

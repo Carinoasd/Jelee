@@ -60,6 +60,19 @@ NFO 讀取器把 `<thumb>`、`<fanart>`、`<art>` 存成 art 事實（`kind`、`
 - **順序。** 每個槽取第一個可用的項目；fanart 依 NFO 順序（只算可用的項目）編 Backdrop 的 index 0、1、2…，檔案與網址共用同一個編號序列。
 - **來源已不存在。** NFO 的媒體來源或目錄來源已刪除時，相對路徑無從解析，只保留網址項目。
 
+## 演員頭像（G40.1）
+
+Profile 是演員頭像的圖庫（遷移 000116 允許 Profile 的序號大於 0）：條目 `actors` 事實（NFO `<actor>`，或管理員編輯的演員清單）中**第 N 位演員**的頭像是 `Profile/N`。兩種來源：
+
+- **`.actors` 資料夾（local）。** Kodi 與 Jellyfin 的慣例：`.actors/<演員名>.<副檔名>`，名稱中的空格可寫成底線，大小寫不敏感（`Jane Doe` 對應 `Jane_Doe.jpg`、`jane doe.PNG`）。依序找：電影與單集是影片所在目錄的 `.actors`，單集再找所屬季與劇集的登記目錄；季是自己的目錄再找劇集目錄；劇集是劇集目錄。近的先取。同一資料夾有多種格式時依 jpg、jpeg、png、webp、avif、gif、bmp、tiff 取第一個；同一格式有兩個檔名都指向同一位演員（只差大小寫或空格與底線）時視為不明確，既有列保持不動。
+- **NFO `<actor><thumb>`（nfo／remote）。** 與 NFO art 相同的解析規則：`https://` 網址寫成 `remote` 列（只記錄，由[圖片刷新任務](image-refresh-jobs.md)經同一套 SSRF 與限流規則抓取），相對路徑以 NFO 所在目錄為基準、必須在 root 內且在發布基準中存在才寫成 `nfo` 列，其他（絕對路徑、`smb://`、逃出 root）略過。手動編輯的演員清單沒有 NFO 目錄，只認網址與 `.actors` 檔。
+
+演員清單改變（增刪、換順序）時，各列隨位置更新；不再有演員的位置，掃描寫入的 local、nfo **與 remote** Profile 列都會移除——遠端 Profile 列只有掃描會寫，留下來就會在換角後顯示成別人。鎖定與手動列照例不動，因此鎖定在某個位置的頭像在換順序後仍留在原位置。
+
+取圖：自有 API `GET /images/Profile/{itemId}?index=N`、相容層 `GET /compat/Items/{itemId}/Images/Profile/N`；`ItemImageSummaries`（列表的 `ImageTags`）不列 Profile，頭像不是條目本身的圖。
+
+TMDB：刮削只存電影與劇集的中繼資料與圖片候選，沒有保存演職員（credits），因此沒有 `profile_path` 可接；要接需先在元資料刷新中保存演職員，列為後續。
+
 ## 寫入規則
 
 寫入一律透過 `upsertItemImage(ctx, tx, domain.Actor{}, in)`（非手動、不寫稽核），與既有內嵌封面相同。
@@ -67,7 +80,7 @@ NFO 讀取器把 `<thumb>`、`<fanart>`、`<art>` 存成 art 事實（`kind`、`
 - **手動列。** 遷移 000094 為 `item_images` 加上 `manual` 欄：管理員透過 `UpsertItemImage`（`Manual=true`）寫入的列標記為手動。`upsertItemImage` 現在把手動列與鎖定列同樣對待：非手動輸入一律 `Skipped`，不改內容、來源或鎖定。遷移時既有的非 embedded 列（只可能來自人工寫入或元資料匯入）全部標為手動，掃描不會接手它們。
 - **冪等。** 計畫中的列與既有列來源相同（root、路徑、網址、大小、mtime）時不寫入，`updated_at` 不變。檔案大小或 mtime 改變時更新該列並清掉已存的內容摘要，等之後重新讀取。
 - **消失移除。** 掃描寫入的 `local`、`nfo` 列（非鎖定、非手動），若這一輪的計畫不再需要（檔案消失、改名、NFO 不再引用），刪除該列；刪除前先鎖條目，`DELETE` 本身再次以 `NOT locked AND NOT manual` 為條件，與手動寫入競爭時手動一方獲勝。只刪資料庫引用，**從不刪除或修改使用者的圖片檔**。
-- **remote 列不移除。** 遠端引用之後也會由其他寫入者（例如刷新任務或元資料來源）產生，資料表無法區分掃描寫的網址列，因此掃描只新增或更新 remote 列，不刪除。NFO 刪掉某網址後，該 remote 列會留到管理員刪除為止。
+- **remote 列不移除。** 遠端引用之後也會由其他寫入者（例如刷新任務或元資料來源）產生，資料表無法區分掃描寫的網址列，因此掃描只新增或更新 remote 列，不刪除。NFO 刪掉某網址後，該 remote 列會留到管理員刪除為止。例外是 Profile（演員頭像）：只有掃描會寫遠端 Profile 列，不再需要時與 local／nfo 列一樣移除。
 - **鎖定。** 鎖定列永遠不動，即使檔案已消失。
 - **併發。** 條目在同一頁中被刪除時略過該條目；其他錯誤讓整頁回滾、任務失敗（與外掛軌檢查一致）。
 
@@ -84,6 +97,7 @@ NFO 讀取器把 `<thumb>`、`<fanart>`、`<art>` 存成 art 事實（`kind`、`
 - 遷移往返（`TestItemImageIngestMigrationRoundTrip`）：既有列的手動分類、SQL 父目錄函數與 Go 一致、非手動輸入不改手動列、降級保留所有列。
 - 規劃單元測試（`TestPlanItemImages*`）：多電影目錄、無法使用的影片名、超長清單、大小寫衝突、季圖優先順序、NFO 路徑與網址的各種拒絕情形。
 - Runner 單元測試（`TestItemImageIngestPass`）：游標分頁、Stale 停止、錯誤視為儲存錯誤、取消。
+- 演員頭像（真 PG 端到端，`TestCatalogSyncIngestsCastHeadshots`）：電影 `.actors` 的底線與空格兩種寫法、jpg 勝 png、不明確的同名檔不入庫、NFO thumb 的網址（不抓取）與 root 內相對路徑、逃出 root 的 thumb 被拒；手動演員清單只認 `.actors`；單集先找自己的 `.actors` 再找劇集的；列表摘要不含 Profile；換角後列隨位置移動、多餘位置（含遠端列）移除；之後的刷新在僅本地模式讀到每個頭像檔的內容，`ResolveItemImageSources` 與處理器以位置 1 取到正確的檔；所有圖片檔雜湊不變。規劃單元測試 `TestPlanItemImagesCastHeadshots`。
 - 反向驗證：拿掉消失移除的 `DELETE`、拿掉多電影目錄過濾、拿掉手動列保護，端到端測試各自失敗。
 
 ## 限制
@@ -92,3 +106,4 @@ NFO 讀取器把 `<thumb>`、`<fanart>`、`<art>` 存成 art 事實（`kind`、`
 - NFO 的 `season="-1"`（所有季）在讀取器中沒有保留季號，會被當成劇集本身的圖片。
 - 管理員手動編輯的 art 事實（`source='manual'`）不入庫，因為沒有 NFO 目錄可解析相對路徑。
 - 每次 catalog sync 走訪整個媒體庫；十萬條目規模約 1,600 頁，尚未做長時間或大規模量測。
+- 演員頭像按位置對應，沒有獨立的人物實體：同一位演員在不同條目各有自己的列，相容層的 `BaseItemDto` 也還沒有 `People`（上游以人物 ID 取 `/Items/{personId}/Images/Primary`，需先有人物實體）。Jellyfin 中繼資料目錄的 `People/<字母>/<演員名>/folder.jpg` 在媒體根之外，不讀。

@@ -91,3 +91,11 @@ func TestValidImageRefreshFileCandidate(t *testing.T) {
 		t.Fatal("two outcomes accepted")
 	}
 }
+
+// G40.1: Profile is a gallery of cast headshots; other single types stay
+// single.
+func TestProfileIsAGallery(t *testing.T) {
+	if !ValidItemImageSlot("Profile", 127) || !ValidItemImageSlot("Profile", ItemImageMaxIndex) || ValidItemImageSlot("Primary", 1) || ValidItemImageSlot("Thumb", 3) {
+		t.Fatal("gallery types")
+	}
+}

@@ -7426,7 +7426,7 @@ export type paths = {
                 query?: {
                     /** @description Required true when the slot already has an image; otherwise 400 confirmation_required. */
                     confirm?: boolean;
-                    /** @description Gallery position, as for /images. Only Backdrop (Fanart) and Chapter accept a non-zero index. */
+                    /** @description Gallery position, as for /images. Only Backdrop (Fanart), Chapter and Profile accept a non-zero index; a Profile index is the position of the actor in the item's actors fact. */
                     index?: number;
                 };
                 header?: never;
@@ -7560,7 +7560,7 @@ export type paths = {
                 query?: {
                     /** @description Required true; otherwise 400 confirmation_required. */
                     confirm?: boolean;
-                    /** @description Gallery position, as for /images. Only Backdrop (Fanart) and Chapter accept a non-zero index. */
+                    /** @description Gallery position, as for /images. Only Backdrop (Fanart), Chapter and Profile accept a non-zero index; a Profile index is the position of the actor in the item's actors fact. */
                     index?: number;
                     /** @description Delete only this source's row; omit for every row of the slot. */
                     source?: "local" | "nfo" | "remote" | "embedded" | "upload";
@@ -7668,7 +7668,7 @@ export type paths = {
         post: {
             parameters: {
                 query: {
-                    /** @description Gallery position, as for /images. Only Backdrop (Fanart) and Chapter accept a non-zero index. */
+                    /** @description Gallery position, as for /images. Only Backdrop (Fanart), Chapter and Profile accept a non-zero index; a Profile index is the position of the actor in the item's actors fact. */
                     index?: number;
                     /** @description The source kind whose row changes. */
                     source: "local" | "nfo" | "remote" | "embedded" | "upload";
@@ -7804,7 +7804,7 @@ export type paths = {
         post: {
             parameters: {
                 query: {
-                    /** @description Gallery position, as for /images. Only Backdrop (Fanart) and Chapter accept a non-zero index. */
+                    /** @description Gallery position, as for /images. Only Backdrop (Fanart), Chapter and Profile accept a non-zero index; a Profile index is the position of the actor in the item's actors fact. */
                     index?: number;
                     /** @description The source kind whose row changes. */
                     source: "local" | "nfo" | "remote" | "embedded" | "upload";
@@ -34988,7 +34988,7 @@ export type paths = {
                     format?: "jpeg" | "webp";
                     /** @description Maximum fitted height. The configured output dimension budget is also enforced. */
                     height?: number;
-                    /** @description Gallery position. Only Backdrop (Fanart) and Chapter accept a non-zero index. */
+                    /** @description Gallery position. Only Backdrop (Fanart), Chapter and Profile accept a non-zero index; a Profile index is the position of the actor in the item's actors fact (cast headshots). */
                     index?: number;
                     /** @description Omit to select the configured JPEG quality. Lossless WebP ignores it. */
                     quality?: number;
@@ -35133,7 +35133,7 @@ export type paths = {
                     format?: "jpeg" | "webp";
                     /** @description Maximum fitted height. The configured output dimension budget is also enforced. */
                     height?: number;
-                    /** @description Gallery position. Only Backdrop (Fanart) and Chapter accept a non-zero index. */
+                    /** @description Gallery position. Only Backdrop (Fanart), Chapter and Profile accept a non-zero index; a Profile index is the position of the actor in the item's actors fact (cast headshots). */
                     index?: number;
                     /** @description Omit to select the configured JPEG quality. Lossless WebP ignores it. */
                     quality?: number;
