@@ -215,7 +215,7 @@ func readSamples(path string) (Samples, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }() // Read-only input; Parse has already consumed it.
 	samples, err := Parse(file)
 	if err != nil {
 		return nil, err
@@ -228,6 +228,10 @@ func readSamples(path string) (Samples, error) {
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
+// run is the CLI entry point. Report and diagnostic writes go to the
+// process's stdout/stderr and their errors are deliberately ignored: a failed
+// write cannot be reported anywhere else, and the exit code still carries
+// the verdict.
 func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("benchgate", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -243,30 +247,30 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *basePath == "" || *currentPath == "" || flags.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: benchgate -base FILE -current FILE [-ns PCT] [-allocs PCT] [-bytes PCT] [-allow-missing] [-match RE]")
+		_, _ = fmt.Fprintln(stderr, "usage: benchgate -base FILE -current FILE [-ns PCT] [-allocs PCT] [-bytes PCT] [-allow-missing] [-match RE]")
 		return 2
 	}
 	base, err := readSamples(*basePath)
 	if err != nil {
-		fmt.Fprintf(stderr, "benchgate: baseline %s: %v\n", *basePath, err)
+		_, _ = fmt.Fprintf(stderr, "benchgate: baseline %s: %v\n", *basePath, err)
 		return 2
 	}
 	current, err := readSamples(*currentPath)
 	if err != nil {
-		fmt.Fprintf(stderr, "benchgate: current %s: %v\n", *currentPath, err)
+		_, _ = fmt.Fprintf(stderr, "benchgate: current %s: %v\n", *currentPath, err)
 		return 2
 	}
 	if *match != "" {
 		re, err := regexp.Compile(*match)
 		if err != nil {
-			fmt.Fprintf(stderr, "benchgate: -match: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "benchgate: -match: %v\n", err)
 			return 2
 		}
 		base, current = filter(base, re), filter(current, re)
 	}
 	report := Compare(base, current, Thresholds{unitNs: *nsLimit, unitAllocs: *allocsLimit, unitBytes: *bytesLimit})
 	if len(report.Deltas) == 0 && len(report.Missing) == 0 {
-		fmt.Fprintln(stderr, "benchgate: no benchmarks in common between baseline and current run")
+		_, _ = fmt.Fprintln(stderr, "benchgate: no benchmarks in common between baseline and current run")
 		return 2
 	}
 	writeReport(stdout, report, base, current)
@@ -289,18 +293,18 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	failed := len(regressions) > 0 || (len(report.Missing) > 0 && !*allowMissing)
 	if failed {
-		fmt.Fprintf(stdout, "\nFAIL: %d regression(s), %d missing benchmark(s)\n", len(regressions), len(report.Missing))
+		_, _ = fmt.Fprintf(stdout, "\nFAIL: %d regression(s), %d missing benchmark(s)\n", len(regressions), len(report.Missing))
 		for _, d := range regressions {
-			fmt.Fprintf(stdout, "  regression %s %s: %s -> %s (%s)\n", d.Name, d.Unit, formatValue(d.Base), formatValue(d.Current), formatPercent(d.Percent))
+			_, _ = fmt.Fprintf(stdout, "  regression %s %s: %s -> %s (%s)\n", d.Name, d.Unit, formatValue(d.Base), formatValue(d.Current), formatPercent(d.Percent))
 		}
 		if !*allowMissing {
 			for _, name := range report.Missing {
-				fmt.Fprintf(stdout, "  missing %s\n", name)
+				_, _ = fmt.Fprintf(stdout, "  missing %s\n", name)
 			}
 		}
 		return 1
 	}
-	fmt.Fprintln(stdout, "\nPASS: no benchmark regression beyond thresholds")
+	_, _ = fmt.Fprintln(stdout, "\nPASS: no benchmark regression beyond thresholds")
 	return 0
 }
 
@@ -321,25 +325,27 @@ func formatValue(v float64) string {
 	return strconv.FormatFloat(v, 'f', 2, 64)
 }
 
+// writeReport prints the comparison table; like run, it ignores write errors
+// because the exit code carries the verdict.
 func writeReport(w io.Writer, report Report, base, current Samples) {
 	width := len("benchmark")
 	for _, d := range report.Deltas {
 		width = max(width, len(d.Name))
 	}
-	fmt.Fprintf(w, "%-*s %-9s %14s %14s %9s %s\n", width, "benchmark", "unit", "base(median)", "cur(median)", "delta", "n(base/cur)")
+	_, _ = fmt.Fprintf(w, "%-*s %-9s %14s %14s %9s %s\n", width, "benchmark", "unit", "base(median)", "cur(median)", "delta", "n(base/cur)")
 	for _, d := range report.Deltas {
 		mark := ""
 		if d.Regression {
 			mark = "  REGRESSION"
 		}
-		fmt.Fprintf(w, "%-*s %-9s %14s %14s %9s %d/%d%s\n", width, d.Name, d.Unit, formatValue(d.Base), formatValue(d.Current), formatPercent(d.Percent),
+		_, _ = fmt.Fprintf(w, "%-*s %-9s %14s %14s %9s %d/%d%s\n", width, d.Name, d.Unit, formatValue(d.Base), formatValue(d.Current), formatPercent(d.Percent),
 			len(base[d.Name][d.Unit]), len(current[d.Name][d.Unit]), mark)
 	}
 	for _, name := range report.Missing {
-		fmt.Fprintf(w, "missing from current run: %s\n", name)
+		_, _ = fmt.Fprintf(w, "missing from current run: %s\n", name)
 	}
 	for _, name := range report.Added {
-		fmt.Fprintf(w, "new (no baseline, not gated): %s\n", name)
+		_, _ = fmt.Fprintf(w, "new (no baseline, not gated): %s\n", name)
 	}
 }
 

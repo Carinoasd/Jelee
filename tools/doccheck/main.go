@@ -51,6 +51,10 @@ var requirementQuotes = map[string]bool{
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
 
+// run is the CLI entry point. Report and diagnostic writes go to the
+// process's stdout/stderr and their errors are deliberately ignored: a failed
+// write cannot be reported anywhere else, and the exit code still carries
+// the verdict (emit follows the same rule).
 func run(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("doccheck", flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -63,17 +67,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	codes, err := loadErrorCodes(filepath.Join(*root, filepath.FromSlash(defaultErrorTable)))
 	if err != nil {
-		fmt.Fprintln(stderr, "doccheck:", err)
+		_, _ = fmt.Fprintln(stderr, "doccheck:", err)
 		return 2
 	}
 	report, err := check(*root, codes)
 	if err != nil {
-		fmt.Fprintln(stderr, "doccheck:", err)
+		_, _ = fmt.Fprintln(stderr, "doccheck:", err)
 		return 2
 	}
 	if *undocumented {
 		for _, code := range report.undocumented {
-			fmt.Fprintf(stdout, "undocumented error code: %s\n", code)
+			_, _ = fmt.Fprintf(stdout, "undocumented error code: %s\n", code)
 		}
 	}
 	if *baselinePath == "" {
@@ -82,15 +86,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 	baseFile := filepath.Join(*root, filepath.FromSlash(*baselinePath))
 	if *update {
 		if err := writeBaseline(baseFile, report.findings); err != nil {
-			fmt.Fprintln(stderr, "doccheck:", err)
+			_, _ = fmt.Fprintln(stderr, "doccheck:", err)
 			return 2
 		}
-		fmt.Fprintf(stdout, "wrote %d baseline entries to %s\n", len(report.findings), *baselinePath)
+		_, _ = fmt.Fprintf(stdout, "wrote %d baseline entries to %s\n", len(report.findings), *baselinePath)
 		return 0
 	}
 	baseline, err := readBaseline(baseFile)
 	if err != nil {
-		fmt.Fprintln(stderr, "doccheck:", err)
+		_, _ = fmt.Fprintln(stderr, "doccheck:", err)
 		return 2
 	}
 	return emit(report.findings, baseline, stdout, stderr)
@@ -110,7 +114,7 @@ func emit(findings []finding, baseline map[string]int, stdout, stderr io.Writer)
 			tolerated++
 			continue
 		}
-		fmt.Fprintln(stderr, f)
+		_, _ = fmt.Fprintln(stderr, f)
 		fresh++
 	}
 	stale := make([]string, 0)
@@ -121,13 +125,13 @@ func emit(findings []finding, baseline map[string]int, stdout, stderr io.Writer)
 	}
 	sort.Strings(stale)
 	for _, key := range stale {
-		fmt.Fprintf(stderr, "stale baseline entry (fixed? remove it): %s\n", key)
+		_, _ = fmt.Fprintf(stderr, "stale baseline entry (fixed? remove it): %s\n", key)
 	}
 	if fresh > 0 || len(stale) > 0 {
-		fmt.Fprintf(stderr, "doccheck: %d new finding(s), %d stale baseline entr(ies), %d tolerated by baseline\n", fresh, len(stale), tolerated)
+		_, _ = fmt.Fprintf(stderr, "doccheck: %d new finding(s), %d stale baseline entr(ies), %d tolerated by baseline\n", fresh, len(stale), tolerated)
 		return 1
 	}
-	fmt.Fprintf(stdout, "doccheck: ok (%d tolerated by baseline)\n", tolerated)
+	_, _ = fmt.Fprintf(stdout, "doccheck: ok (%d tolerated by baseline)\n", tolerated)
 	return 0
 }
 

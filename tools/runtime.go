@@ -17,6 +17,8 @@ type RuntimeFile struct {
 	SHA256        string
 }
 
+// RuntimeSpecification is the pinned runtime closure for one platform: its
+// install path, shared libraries and license files.
 type RuntimeSpecification struct {
 	Platform    string
 	InstallPath string

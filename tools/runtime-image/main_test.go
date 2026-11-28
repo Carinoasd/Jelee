@@ -132,7 +132,7 @@ func TestImageRejectsReplacementBetweenSnapshotAndOpen(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		defer old.Close()
+		defer func() { _ = old.Close() }() // Read-only; held only to pin the inode.
 		if err := os.Rename(name, name+".old"); err != nil {
 			return nil, err
 		}
@@ -148,7 +148,7 @@ func TestImageRejectsReplacementBetweenSnapshotAndOpen(t *testing.T) {
 	}
 }
 
-func TestImageCheckerSubprocess(t *testing.T) {
+func TestImageCheckerSubprocess(_ *testing.T) {
 	if os.Getenv("JELEE_IMAGE_CHECKER_UNIT_CHILD") != "1" {
 		return
 	}
