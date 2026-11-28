@@ -187,7 +187,8 @@ UTF-8 的 JSON Lines，每行一筆：
 ```
 
 - 第一行是標頭；最後一行是尾段，記錄筆數、各類筆數與**前面每一個位元組**的 SHA-256。沒有尾段＝截斷；摘要或筆數不符、尾段後還有資料、種類順序錯亂＝損壞。兩者都會在寫入任何一列之前被拒絕。
-- 格式版本 2 在版本 1 的種類之後加上合集、合集成員、播放清單、播放清單項目、使用者偏好、站點外觀、外掛設定與稽核保留期；版本 1 的檔案（沒有這些種類）照樣可以匯入。之後同一版本再加入的種類（版本偏好 `user_version_preference`、收藏 `user_favorite`，排在播放進度之後）在較早寫出的檔案裡只是不存在，照樣可以匯入。
+- 格式版本 2 在版本 1 的種類之後加上合集、合集成員、播放清單、播放清單項目、使用者偏好、站點外觀、外掛設定與稽核保留期；版本 1 的檔案（沒有這些種類）照樣可以匯入。之後同一版本再加入的種類（版本偏好 `user_version_preference`、收藏 `user_favorite`，排在播放進度之後；使用者群組 `user_group`，遷移 115，排在用戶端管控政策之後、用戶端管控規則之前）在較早寫出的檔案裡只是不存在，照樣可以匯入。
+- `user_group` 一筆一個群組：`id`、`name`、`created_at`、`updated_at` 與 `member_ids`（成員帳號 ID，依 ID 排序；不含分享訪客）。用戶端管控規則 `client_rule` 的 `scope_kind` 可以是 `user_group`（`scope_values` 為群組 ID）或 `library`（`scope_values` 為媒體庫 ID）。
 - 種類依固定順序排列（媒體庫 → 根 → 帳號 → 授權 → 條目 → 媒體檔 → …… → 排程 → 合集 → 播放清單 → 偏好 → 站點設定 → 稽核保留期），每筆只引用排在前面的種類；欄位名稱就是資料表欄位名稱，bytea 以 `\x` 十六進位字串表示，時間一律 UTC。
 - 單行上限 1 MiB；匯出與匯入都一次只持有一行，記憶體不隨目錄大小成長（10 萬條目、231 MB 的檔案，匯出與匯入的 Go 堆積峰值都約 2.5 MiB，見[演練紀錄](evidence/backup-drill-2026-10-04.txt)）。
 - 檔案可以再壓縮或加密；匯入從標準輸入讀取時可以直接接管線（`zstd -dc 檔案 | jelee-cli metadata import --in -`）。
@@ -239,6 +240,7 @@ $dc run --rm --no-deps -T --entrypoint /jelee-cli jelee metadata import --in - <
 | 媒體庫 | ID，其次名稱 |
 | 媒體根 | ID，其次路徑；根必須屬於對應的媒體庫、路徑必須相同 |
 | 條目 | ID，其次目標裡擁有同一個媒體檔、同一個劇集／季資料夾或同一個掃描群組的條目 |
+| 使用者群組 | 保留 ID；名稱（不分大小寫）已被目的地另一個群組使用時以 `user_group_name_taken` 略過 |
 | 其他 | 保留匯出時的 ID（webhook 的封存密鑰因此仍能解開） |
 
 - 找不到的帳號、媒體庫、根、條目會以原 ID 建立，連同媒體檔、資料夾、父子關係與掃描狀態。之後的掃描會把它們視為已知檔案（大小與時間相同就是「未變更」）。
@@ -249,7 +251,7 @@ $dc run --rm --no-deps -T --entrypoint /jelee-cli jelee metadata import --in - <
 - NFO 來源的欄位、事實與獨立 NFO 欄位鎖帶有來源檔與根的 ID；只有條目與根在目標裡是同一個 ID 時才匯入，否則以 `nfo_origin_not_portable` 略過，交給 NFO 重新整理重建。
 - 目標已經為同一個圖片槽鎖定了別的來源時，保留目標的選擇（`image_slot_locked`）。
 - 限制時段以（帳號、順序）為鍵覆寫；目的地 PostgreSQL 不認得的時區以 `time_zone_unknown` 略過（篩選器會在執行時讀時區，不能留下無法判定的時段）。存取模板保留 ID，名稱（不分大小寫）已被目的地另一個模板使用時以 `template_name_taken` 略過；模板的媒體庫只新增不刪除。
-- 使用者群組保留 ID，名稱（不分大小寫）已被目的地另一個群組使用時以 `user_group_name_taken` 略過；成員只新增不刪除。以群組為作用範圍的用戶端管控規則，若有任一群組不在目的地（例如剛被略過），整條規則以 `unresolved_reference` 略過，不留下對誰都不生效的規則。
+- 使用者群組保留 ID，名稱（不分大小寫）已被目的地另一個群組使用時以 `user_group_name_taken` 略過；同 ID 的群組名稱以檔案為準；成員只新增不刪除，成員帳號沒有一起匯入時只略過該成員。以群組為作用範圍的用戶端管控規則，若有任一群組不在目的地（例如剛被略過），整條規則以 `unresolved_reference` 略過，不留下對誰都不生效的規則。規則的 `user`、`library` 作用範圍值匯入時換成目的地對應的帳號與媒體庫 ID（沒有對應時保留原值，與 `restrict_libraries` 的媒體庫相同）。套用後群組總數超過 1,000 或任一群組成員超過 10,000 時整筆匯入失敗（`user_group_limit`、`user_group_members_limit`）。
 - 用戶端管控規則的命中計數從零開始；規則有變更時會提高版本，所有實例在下一個請求重新編譯。
 - 合集：ID，其次目標裡連結到同一個 NFO 合集名稱（去頭尾空白、不分大小寫）的合集。名稱、簡介與連結名稱以檔案為準；手動成員只新增不刪除；建立者沒有一起匯入時留空。
 - 播放清單：保留 ID，擁有者必須對得上（擁有者被略過時清單以 `unresolved_reference` 略過）。**目標裡已有同一個播放清單時，那是使用者正在用的版本**：名稱、公開與否與項目都保留目標的；檔案裡與目標相同的項目算 `unchanged`，其餘以 `playlist_kept` 略過。新建的清單連同項目與順序一起寫入。
@@ -275,6 +277,7 @@ $dc run --rm --no-deps -T --entrypoint /jelee-cli jelee metadata import --in - <
 | `settings_invalid` | 站點外觀、外掛設定、稽核保留期或某位使用者的版面不通過 API 的檢查；略過時保留目標的值 |
 | `last_admin`、`watch_limit`、`client_rule_limit` | 套用後沒有可用的管理員、監看媒體庫超過上限、規則數超過上限 |
 | `collection_limit`、`collection_items_limit`、`playlist_limit`、`playlist_entries_limit` | 套用後合集總數、單一合集手動成員、單一帳號的播放清單或單一清單的項目超過 API 的上限 |
+| `user_group_limit`、`user_group_members_limit` | 套用後使用者群組總數（1,000）或單一群組成員（10,000）超過 API 的上限（G47.4） |
 
 略過（不是衝突）：`unresolved_reference`（引用的帳號、條目等被略過）、`source_absent`（目標既有條目沒有這個媒體檔）、`nfo_origin_not_portable`、`image_slot_locked`、`playlist_kept`、`time_zone_unknown`、`template_name_taken`、`user_group_name_taken`。
 

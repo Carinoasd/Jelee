@@ -832,7 +832,18 @@ func finishMetadataImport(ctx context.Context, tx pgx.Tx, report *domain.Metadat
 		domain.CollectionManualItemsMax, domain.PlaylistsPerUserMax, domain.PlaylistEntriesMax, playlistPositionMax).Scan(&collections, &crowded, &playlists, &longest); err != nil {
 		return storageError(err)
 	}
+	// The user group bounds the API enforces (G47.4): a merge can add groups
+	// and members to the target's own.
+	var groups, fullGroups int64
+	if err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM user_groups),
+ (SELECT count(*) FROM (SELECT 1 FROM user_group_members GROUP BY group_id HAVING count(*)>$1) g)`, domain.UserGroupMembersMax).Scan(&groups, &fullGroups); err != nil {
+		return storageError(err)
+	}
 	switch {
+	case groups > domain.UserGroupsMax:
+		return limit("user_group", "user_group_limit")
+	case fullGroups > 0:
+		return limit("user_group", "user_group_members_limit")
 	case collections > domain.CollectionsMax:
 		return limit("collection", "collection_limit")
 	case crowded > 0:
