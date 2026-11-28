@@ -56,7 +56,8 @@ func TestNativeSandboxDeniesAmbientAccessAndPreservesFDInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() {
-		siblingInput.Close()
+		// Usually already closed below to signal EOF; os.ErrClosed is expected.
+		_ = siblingInput.Close()
 		_ = sibling.Process.Kill()
 		_ = sibling.Wait()
 	}()
@@ -73,12 +74,13 @@ func TestNativeSandboxDeniesAmbientAccessAndPreservesFDInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer input.Close()
+	// Read-only fixtures handed to the helper; close errors are irrelevant.
+	defer func() { _ = input.Close() }()
 	extra, err := os.Open(private)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer extra.Close()
+	defer func() { _ = extra.Close() }()
 	encodedPolicy, _ := json.Marshal(policy)
 	command := exec.CommandContext(ctx, helper, "--test-helper", launcher.HelperArguments()[1])
 	command.Env = []string{"JELEE_TEST_SANDBOX_POLICY=" + string(encodedPolicy), "PRIVATE_TEST_SECRET=synthetic-untrusted-environment"}
@@ -93,7 +95,9 @@ func TestNativeSandboxDeniesAmbientAccessAndPreservesFDInput(t *testing.T) {
 	if json.Unmarshal(output, &checks) != nil || len(checks) != 25 {
 		t.Fatalf("incomplete sandbox checks: %s", output)
 	}
-	siblingInput.Close()
+	if err := siblingInput.Close(); err != nil {
+		t.Fatal(err)
+	}
 	var receivedSignals int
 	if err := json.NewDecoder(siblingReader).Decode(&receivedSignals); err != nil || receivedSignals != 0 {
 		t.Fatal("sandbox signalled the disposable sibling")
@@ -136,7 +140,8 @@ func TestNativeSandboxDeniesAmbientAccessAndPreservesFDInput(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer writable.Close()
+		// The helper must refuse this handle; nothing is written through it.
+		defer func() { _ = writable.Close() }()
 		assertHelperUnavailable(t, helper, launcher, encodedPolicy, writable, nil)
 		if fileDigest(t, source) != hexDigest(data) {
 			t.Fatal("rejected writable input was changed")
@@ -147,8 +152,10 @@ func TestNativeSandboxDeniesAmbientAccessAndPreservesFDInput(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer reader.Close()
-		writer.Close()
+		defer func() { _ = reader.Close() }() // Rejected as input; never read.
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
 		assertHelperUnavailable(t, helper, launcher, encodedPolicy, reader, nil)
 	})
 	t.Run("regular_output", func(t *testing.T) {
@@ -156,7 +163,8 @@ func TestNativeSandboxDeniesAmbientAccessAndPreservesFDInput(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer output.Close()
+		// Only its size is inspected below, through Stat on the open handle.
+		defer func() { _ = output.Close() }()
 		assertHelperUnavailable(t, helper, launcher, encodedPolicy, input, output)
 		info, err := output.Stat()
 		if err != nil || info.Size() != 0 {
@@ -203,13 +211,13 @@ func copyFixture(t *testing.T, source, target string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer reader.Close()
+	defer func() { _ = reader.Close() }() // Read-only source.
 	writer, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := io.Copy(writer, reader); err != nil {
-		writer.Close()
+		_ = writer.Close() // The test fails on the next line regardless.
 		t.Fatal(err)
 	}
 	if err := writer.Close(); err != nil {
@@ -285,7 +293,7 @@ func fileDigest(t *testing.T, path string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }() // Read-only; the digest is already computed.
 	hash := sha256.New()
 	if _, err := io.Copy(hash, file); err != nil {
 		t.Fatal(err)

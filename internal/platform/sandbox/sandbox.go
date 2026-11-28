@@ -22,6 +22,9 @@ import (
 	"unicode/utf8"
 )
 
+// Helper protocol constants. HelperCommand is the argv[1] that selects the
+// helper entry point, MaxDescriptor bounds the encoded descriptor, and the
+// Exit codes are the helper's sysexits-style failure statuses.
 const (
 	HelperCommand   = "--internal-probe-helper"
 	MaxDescriptor   = 32 << 10
@@ -35,6 +38,8 @@ const (
 	ChapterMaxPackets = 65
 )
 
+// Errors returned by launcher construction and the helper. They carry no
+// paths or descriptor contents.
 var (
 	ErrInvalid     = errors.New("media_sandbox_invalid")
 	ErrUnavailable = errors.New("media_sandbox_unavailable")
@@ -59,6 +64,7 @@ type Policy struct {
 	RequireProtectedFiles bool
 }
 
+// Profile names the ffprobe executable that New verifies against Policy.
 type Profile struct {
 	FFprobePath string
 }
@@ -179,6 +185,8 @@ func (l *Launcher) DirectSidecarArguments() []string {
 	return sidecarArguments()
 }
 
+// ProtectedFilesRequired reports whether the launcher was built under a policy
+// with RequireProtectedFiles set.
 func (l *Launcher) ProtectedFilesRequired() bool { return l != nil && l.protected }
 
 // Direct reports a launcher whose Executable is the verified tool itself
@@ -225,6 +233,8 @@ func (l *Launcher) Confinement() Confinement {
 	return MetadataConfinement()
 }
 
+// Executable returns the verified program a runner starts: the helper
+// executable, or the tool itself for a direct launcher.
 func (l *Launcher) Executable() string {
 	if l == nil {
 		return ""
@@ -232,6 +242,8 @@ func (l *Launcher) Executable() string {
 	return l.executable
 }
 
+// HelperArguments returns the metadata helper argv (HelperCommand and the
+// sealed descriptor), or nil for a direct launcher.
 func (l *Launcher) HelperArguments() []string {
 	if l == nil || l.direct {
 		return nil

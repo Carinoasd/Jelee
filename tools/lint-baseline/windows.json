@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "goos": "windows",
-  "total": 1964,
+  "total": 1958,
   "entries": [
     {
       "linter": "errcheck",
@@ -12678,48 +12678,6 @@
       "file": "internal/platform/runtime/setup_integration_test.go",
       "text": "Error return value of `response.Body.Close` is not checked",
       "source": "c3c87db90ba1",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/platform/sandbox/sandbox.go",
-      "text": "exported: exported const HelperCommand should have comment (or a comment on this block) or be unexported",
-      "source": "189cb97d6e13",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/platform/sandbox/sandbox.go",
-      "text": "exported: exported method Launcher.Executable should have comment or be unexported",
-      "source": "029997aa0e54",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/platform/sandbox/sandbox.go",
-      "text": "exported: exported method Launcher.HelperArguments should have comment or be unexported",
-      "source": "0fa7b1788650",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/platform/sandbox/sandbox.go",
-      "text": "exported: exported method Launcher.ProtectedFilesRequired should have comment or be unexported",
-      "source": "3a4150e27631",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/platform/sandbox/sandbox.go",
-      "text": "exported: exported type Profile should have comment or be unexported",
-      "source": "3ee4e71d1696",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/platform/sandbox/sandbox.go",
-      "text": "exported: exported var ErrInvalid should have comment or be unexported",
-      "source": "cd71ff2775c2",
       "count": 1
     },
     {

@@ -1,6 +1,10 @@
 package sandbox
 
-import "golang.org/x/sys/unix"
+import (
+	"math"
+
+	"golang.org/x/sys/unix"
+)
 
 func load(offset uint32) unix.SockFilter {
 	return unix.SockFilter{Code: unix.BPF_LD | unix.BPF_W | unix.BPF_ABS, K: offset}
@@ -20,7 +24,14 @@ func syscallPolicy(pid uint32) []unix.SockFilter {
 		load(0), {Code: unix.BPF_JMP | unix.BPF_JSET | unix.BPF_K, K: 0x40000000, Jf: 1}, verdict(unix.SECCOMP_RET_KILL_PROCESS),
 	}
 	block := func(number uint32, checks []unix.SockFilter) {
-		filter = append(filter, compare(number, 0, uint8(len(checks))))
+		// Every block is a short literal list. A skip that does not fit the
+		// 8-bit BPF jump field would silently corrupt the policy, so this
+		// programming error fails loudly instead.
+		skip := len(checks)
+		if skip > math.MaxUint8 {
+			panic("sandbox: seccomp block exceeds the BPF jump range")
+		}
+		filter = append(filter, compare(number, 0, uint8(skip)))
 		filter = append(filter, checks...)
 	}
 	// The only executable FD cannot be allocated again after its first exec.

@@ -37,7 +37,7 @@ func TestNativeThreadCreationIsBoundedByKernel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }() // Read-only helper stdin.
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, helper, "--test-helper", launcher.HelperArguments()[1])

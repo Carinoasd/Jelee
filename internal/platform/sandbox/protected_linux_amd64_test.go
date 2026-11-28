@@ -56,7 +56,7 @@ func TestNativeProtectedFilesCheckInodeAncestorsAndCaller(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer opened.file.Close()
+	defer func() { _ = opened.file.Close() }() // Read-only verification handle.
 	t.Run("different_helper_object", func(t *testing.T) {
 		if verifyHelperExecutable(path) != ErrUnavailable {
 			t.Fatal("protected executable that is not the running helper was accepted")
@@ -92,7 +92,7 @@ func TestNativeProtectedFilesCheckInodeAncestorsAndCaller(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer file.Close()
+		defer func() { _ = file.Close() }() // Only its inode is inspected.
 		if writeDenied(int(file.Fd())) {
 			t.Fatal("caller-writable inode mistaken for protected")
 		}
