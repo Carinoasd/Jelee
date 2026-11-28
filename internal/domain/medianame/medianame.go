@@ -21,8 +21,10 @@ const MaxSegments = 64
 
 const maxEvidenceRunes = 64
 
+// Kind is the recognized media shape of a path.
 type Kind uint8
 
+// Recognized kinds; KindUnknown means neither a movie nor an episode was read.
 const (
 	KindUnknown Kind = iota
 	KindMovie
@@ -43,6 +45,7 @@ func (k Kind) String() string {
 // review; Medium and Low must be confirmed by a person or stronger metadata.
 type Confidence uint8
 
+// Confidence levels in increasing order.
 const (
 	ConfidenceNone Confidence = iota
 	ConfidenceLow
@@ -65,6 +68,7 @@ func (c Confidence) String() string {
 // Special classifies non-regular episodes and theatrical releases (G21.3).
 type Special uint8
 
+// Special kinds; SpecialNone marks a regular episode or movie.
 const (
 	SpecialNone       Special = iota
 	SpecialSeason             // Specials directory, Season 0, S00
@@ -79,8 +83,10 @@ func (s Special) String() string {
 	return [...]string{"none", "season", "sp", "ova", "oad", "extra", "theatrical"}[s]
 }
 
+// Source says which part of the path supplied a piece of evidence.
 type Source uint8
 
+// Evidence sources: a parent directory name or the file name itself.
 const (
 	SourceNone Source = iota
 	SourceDirectory
@@ -91,8 +97,10 @@ func (s Source) String() string {
 	return [...]string{"none", "directory", "filename"}[s]
 }
 
+// Field names one parsed field that Evidence explains.
 type Field uint8
 
+// Parsed fields with evidence; the zero value is not a field.
 const (
 	FieldTitle Field = iota + 1
 	FieldYear
@@ -122,6 +130,7 @@ type Evidence struct {
 // Rejection reports why an input was refused; refused inputs carry no fields.
 type Rejection uint8
 
+// Rejection reasons; RejectNone means the input was accepted.
 const (
 	RejectNone Rejection = iota
 	RejectEmpty
@@ -152,8 +161,10 @@ type Options struct {
 	MaxPathBytes int
 }
 
+// Date is a calendar date read from a daily-show name.
 type Date struct{ Year, Month, Day int }
 
+// IsZero reports whether no date was read.
 func (d Date) IsZero() bool { return d.Year == 0 }
 
 // Parsed is the parser result. Season and episode use explicit presence flags

@@ -216,17 +216,17 @@ func (s *segment) computeTitle() {
 				start = m.end
 				continue
 			}
-			clear := true
+			unobstructed := true
 			for _, o := range s.marks {
 				if o.start >= end {
 					break
 				}
 				if o.active && o.start > m.start {
-					clear = false
+					unobstructed = false
 					break
 				}
 			}
-			if clear {
+			if unobstructed {
 				if g := s.clean(m.start+1, end); g != "" {
 					s.title = g
 					return

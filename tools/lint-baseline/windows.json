@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "goos": "windows",
-  "total": 1844,
+  "total": 1827,
   "entries": [
     {
       "linter": "errcheck",
@@ -7036,125 +7036,6 @@
       "file": "internal/domain/jobs.go",
       "text": "exported: exported var ErrJobQueueFull should have comment or be unexported",
       "source": "8d77a6597cec",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/domain/medianame/medianame.go",
-      "text": "exported: exported const ConfidenceNone should have comment (or a comment on this block) or be unexported",
-      "source": "fd96947c1f13",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/domain/medianame/medianame.go",
-      "text": "exported: exported const FieldTitle should have comment (or a comment on this block) or be unexported",
-      "source": "12c4041e99fe",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/domain/medianame/medianame.go",
-      "text": "exported: exported const KindUnknown should have comment (or a comment on this block) or be unexported",
-      "source": "c8cc4d78082d",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/domain/medianame/medianame.go",
-      "text": "exported: exported const RejectNone should have comment (or a comment on this block) or be unexported",
-      "source": "2b49f4435948",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/domain/medianame/medianame.go",
-      "text": "exported: exported const SourceNone should have comment (or a comment on this block) or be unexported",
-      "source": "737a6bb6ae91",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/domain/medianame/medianame.go",
-      "text": "exported: exported const SpecialNone should have comment (or a comment on this block) or be unexported",
-      "source": "6306d52e7ef9",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/domain/medianame/medianame.go",
-      "text": "exported: exported method Date.IsZero should have comment or be unexported",
-      "source": "562950f3f3b0",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/domain/medianame/medianame.go",
-      "text": "exported: exported type Date should have comment or be unexported",
-      "source": "1369917cb99e",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/domain/medianame/medianame.go",
-      "text": "exported: exported type Field should have comment or be unexported",
-      "source": "9b167325fa7e",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/domain/medianame/medianame.go",
-      "text": "exported: exported type Kind should have comment or be unexported",
-      "source": "c28cf42d9759",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/domain/medianame/medianame.go",
-      "text": "exported: exported type Source should have comment or be unexported",
-      "source": "59efe11f59d9",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/domain/medianame/resolve.go",
-      "text": "redefines-builtin-id: redefinition of the built-in function clear",
-      "source": "4ae4788f78e1",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/domain/medianame/resolve.go",
-      "text": "redefines-builtin-id: redefinition of the built-in function clear",
-      "source": "7d6d90d15ffe",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/domain/medianame/scan.go",
-      "text": "redefines-builtin-id: redefinition of the built-in function max",
-      "source": "0ac53bb9dc8b",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/domain/medianame/scan.go",
-      "text": "redefines-builtin-id: redefinition of the built-in function max",
-      "source": "6bd50b5212b9",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/domain/medianame/scan.go",
-      "text": "redefines-builtin-id: redefinition of the built-in function max",
-      "source": "aac80a94c8a4",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/domain/medianame/scan.go",
-      "text": "redefines-builtin-id: redefinition of the built-in function max",
-      "source": "b84e10c3c03b",
       "count": 1
     },
     {
