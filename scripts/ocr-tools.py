@@ -14,6 +14,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import time
 from pathlib import Path, PurePosixPath
 import platform
 import re
@@ -105,6 +106,43 @@ def cache_path(url):
     return runtime_tools.local(ROOT, ROOT / ".tools/downloads" / name)
 
 
+
+def mirror_uris(item, archive):
+    """Pinned origin first, then its pinned mirrors (same SHA256 and size)."""
+    mirror = os.environ.get("JELEE_TOOLS_MIRROR")
+    if mirror:
+        return [mirror.rstrip("/") + "/" + archive.name]
+    mirrors = item.get("mirrorURLs", [])
+    need(isinstance(mirrors, list) and len(mirrors) <= 3 and len(set(mirrors)) == len(mirrors)
+         and item["url"] not in mirrors
+         and all(isinstance(u, str) and https(u) and PurePosixPath(urlparse(u).path).name == archive.name
+                 for u in mirrors), "manifest_mirror")
+    return [item["url"]] + mirrors
+
+
+def download_from(item, archive, limit):
+    """Try every pinned source in order; repeat the round after a delay only
+    when every failure was transient. Each copy must pass the same identity."""
+    uris = mirror_uris(item, archive)
+    for attempt in range(len(runtime_tools.RETRY_DELAYS) + 1):
+        retryable = True
+        for index, uri in enumerate(uris):
+            need(https(uri), "sources and mirrors must use credential-free HTTPS")
+            try:
+                return download_one(item, archive, uri, limit)
+            except (OSError, Rejected, runtime_tools.Rejected) as error:
+                retryable = retryable and runtime_tools.transient(error)
+                final = index == len(uris) - 1
+                again = final and retryable and attempt < len(runtime_tools.RETRY_DELAYS)
+                status = getattr(error, "code", None)
+                print("ocr-tools" + ": " + archive.name + " unavailable from " + urlparse(uri).hostname + " ("
+                      + type(error).__name__ + (" " + str(status) if isinstance(status, int) else "") + "); "
+                      + ("trying the next pinned source" if not final else "retrying the pinned sources" if again
+                         else "no pinned source left"), file=sys.stderr, flush=True)
+                if final and not again:
+                    raise
+        time.sleep(runtime_tools.RETRY_DELAYS[attempt])
+
 def download(item, offline):
     runtime_tools.safe_mkdir(runtime_tools.local(ROOT, ROOT / ".tools/downloads"))
     archive = cache_path(item["url"])
@@ -117,11 +155,10 @@ def download(item, offline):
             raise Rejected("cached package differs from manifest; removed, bootstrap again") from None
         return archive
     need(not offline, "offline package is missing: " + archive.name)
-    uri = item["url"]
-    mirror = os.environ.get("JELEE_TOOLS_MIRROR")
-    if mirror:
-        uri = mirror.rstrip("/") + "/" + archive.name
-    need(https(uri), "sources and mirrors must use credential-free HTTPS")
+    return download_from(item, archive, MAX_PACKAGE)
+
+
+def download_one(item, archive, uri, limit):
     partial = runtime_tools.local(ROOT, archive.with_name(archive.name + "." + uuid.uuid4().hex + ".partial"))
     try:
         print("Downloading " + archive.name, flush=True)
@@ -135,7 +172,7 @@ def download(item, offline):
                 total += len(chunk)
                 need(total <= item["sizeBytes"], "download exceeds manifest size")
                 output.write(chunk)
-        runtime_tools.file_identity(partial, item["sha256"], item["sizeBytes"], MAX_PACKAGE)
+        runtime_tools.file_identity(partial, item["sha256"], item["sizeBytes"], limit)
         partial.replace(archive)
     finally:
         partial.unlink(missing_ok=True)
