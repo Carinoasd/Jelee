@@ -464,3 +464,67 @@ func TestJobHistoryTrimLeavesNewReferencesConsistent(t *testing.T) {
 		t.Fatal("an acceptance survived its source", syncs, orphans, err)
 	}
 }
+
+// TestJobHistoryTrimOutlastingTheLockWaitRefusesNewReferences lets an
+// administrator accept a reviewed scan's missing files while the trim holds
+// that scan for longer than the request's 1.5 s lock wait, as the cascade of
+// a job with several hundred thousand rows does (P0-5). The acceptance waits
+// on the job row, gives up with the retryable storage error (HTTP 503
+// not_ready) while the trim still holds it, and leaves nothing behind; once
+// the trim has committed, the same request finds the scan gone.
+func TestJobHistoryTrimOutlastingTheLockWaitRefusesNewReferences(t *testing.T) {
+	f := newJobFixture(t)
+	names := make([]string, 20)
+	for i := range names {
+		names[i] = fmt.Sprintf("f%02d.mkv", i)
+	}
+	old := f.complete(t, "baseline", names, 0)
+	reviewed := f.complete(t, "shrunk", names[:5], 0)
+	if !reviewed.ReviewRequired || reviewed.Missing != 15 {
+		t.Fatal("reviewed fixture", reviewed)
+	}
+	cancelledJob(t, f, newLibrary(t, f, "other"), "newer")
+	accepted := make(chan error, 1)
+	var refused error
+	var waitedOn string
+	f.s.trimConfirmed = func(ctx context.Context, tx pgx.Tx) {
+		var trim int
+		if err := tx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&trim); err != nil {
+			t.Error(err)
+			return
+		}
+		go func() {
+			_, err := f.s.AcceptInventoryMissing(ctx, f.a, reviewed.ID, 15, f.policy)
+			accepted <- err
+		}()
+		// Keep the confirmed job locked, as a long cascade does, until the
+		// acceptance stops waiting for it.
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) {
+			select {
+			case refused = <-accepted:
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+			if waitedOn == "" {
+				_ = f.s.Pool.QueryRow(ctx, `SELECT l.locktype FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid AND NOT l.granted WHERE $1=ANY(pg_blocking_pids(a.pid)) LIMIT 1`, trim).Scan(&waitedOn)
+			}
+		}
+		t.Error("the acceptance waited for the whole trim")
+	}
+	requireTrim(t, f, 1, []string{old.ID}, reviewed.ID)
+	f.s.trimConfirmed = nil
+	if !errors.Is(refused, domain.ErrDatabase) {
+		t.Fatal("acceptance during a long trim", refused)
+	}
+	if waitedOn == "advisory" || waitedOn == "" {
+		t.Fatal("the acceptance waited on", waitedOn)
+	}
+	var syncs, orphans, acceptances int
+	if err := f.s.Pool.QueryRow(f.ctx, `SELECT (SELECT count(*) FROM jobs WHERE kind='catalog_sync'),(SELECT count(*) FROM catalog_sync_requests WHERE source_job_id IS NULL),(SELECT count(*) FROM inventory_missing_acceptances)`).Scan(&syncs, &orphans, &acceptances); err != nil || syncs != 0 || orphans != 0 || acceptances != 0 {
+		t.Fatal("a refused acceptance left work behind", syncs, orphans, acceptances, err)
+	}
+	if _, err := f.s.AcceptInventoryMissing(f.ctx, f.a, reviewed.ID, 15, f.policy); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatal("acceptance retried after the trim", err)
+	}
+}
