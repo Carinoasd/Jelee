@@ -172,6 +172,10 @@ func TestSettleNFOCommitFilesFailuresBeforeRenameRestoreBackups(t *testing.T) {
 			defer cancel()
 			failed := errors.New("owned injected failure")
 			ops := nativeNFOWriteOperations()
+			if phase == "target_rename" {
+				// This case injects the plain rename of the target.
+				ops.exchange = nil
+			}
 			base := ops
 			ops.rename = func(root *os.Root, from, to string) error {
 				if phase == "evict_rename" && to == nfoSettleEvictedName(s.files.plan) || phase == "shift_rename" && from == nfoBackupName("movie.nfo", 0) && to == nfoBackupName("movie.nfo", 1) || phase == "target_rename" && to == "movie.nfo" {
@@ -233,6 +237,7 @@ func TestSettleNFOCommitFilesPartialUndoNeverLosesBackups(t *testing.T) {
 	before := settleSnapshot(t, s)
 	failed := errors.New("owned injected failure")
 	ops := nativeNFOWriteOperations()
+	ops.exchange = nil // the failure is injected into the plain target rename
 	base := ops
 	ops.rename = func(root *os.Root, from, to string) error {
 		// Fail the target rename and the reversal of the oldest shift.
@@ -272,6 +277,7 @@ func TestSettleNFOCommitFilesFailuresAfterRenameRollBack(t *testing.T) {
 			names := s.files.plan.names()
 			failed := errors.New("owned injected failure")
 			ops := nativeNFOWriteOperations()
+			ops.exchange = nil // these cases inject the plain target rename
 			base := ops
 			targetRenames := 0
 			ops.rename = func(root *os.Root, from, to string) error {

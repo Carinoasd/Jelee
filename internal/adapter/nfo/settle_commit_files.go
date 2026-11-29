@@ -42,14 +42,23 @@ func nfoSettleEvictedName(plan nfoCommitFilePlan) string {
 }
 
 // settleNFOCommitFiles atomically replaces the target with prepared ready files.
-// It renames only planned names and backup names, never unlinks an object it
-// did not link, and retains every witness for a future cleanup protocol.
+// Where the filesystem supports it (Linux renameat2 RENAME_EXCHANGE) the output
+// name and the target are exchanged, the displaced object is checked and a
+// foreign or edited one is swapped back; otherwise the target is re-observed
+// right before a plain rename. It moves only planned names and backup names,
+// removes only a private name its own exchange left while that object keeps
+// its pin, never unlinks an object it did not link, and retains every witness
+// for a future cleanup protocol.
 // Production has no caller yet; it grants no library or job authorization.
 //
 // With ErrInvalidInput, ErrChanged, ErrFileLock or a context error, nothing
-// was modified (or this call restored what it changed) and the target remains
-// the original object. ErrReplace before rename also leaves the target original;
-// after a replaced checkpoint it is returned with nfoSettleReplaced.
+// was modified (or this call restored what it changed): the target remains
+// the original object, or the object another writer put there, which an
+// exchange that displaced it has put back. ErrReplace before the replacement
+// also leaves the target original; after a replaced checkpoint it is returned
+// with nfoSettleReplaced, and with nfoSettleIndeterminate when an exchange
+// replaced the target but its leftover name could not be removed (a later
+// call completes that).
 func settleNFOCommitFiles(ctx context.Context, directory *os.Root, files nfoCommitFiles, original, replacement []byte, backups int, progress nfoSettleProgress, ops nfoWriteOperations) (phase nfoSettlePhase, resultErr error) {
 	filename := files.plan.filename
 	if ctx == nil || directory == nil || backups < 0 || backups > 16 || ops.rename == nil || ops.syncDirectory == nil || !validNFOCommitProgress(files) || files.rollback == (nfoNativeIdentity{}) || !IsNFOName(filename) || strings.ContainsAny(filename, "/\\:") || strings.ContainsFunc(filename, unicode.IsControl) || len(original) == 0 || len(replacement) == 0 || int64(len(original)) > MaxAllowedBytes || int64(len(replacement)) > MaxAllowedBytes {
@@ -79,7 +88,7 @@ func settleNFOCommitFiles(ctx context.Context, directory *os.Root, files nfoComm
 	case files.output:
 		return resumeNFOSettleReplaced(ctx, directory, files, original, replacement, progress, ops, lock)
 	case files.rollback:
-		return resumeNFOSettleRolledBack(ctx, directory, files, original, replacement, ops)
+		return resumeNFOSettleRolledBack(ctx, directory, files, original, replacement, ops, lock)
 	default:
 		return nfoSettleUnchanged, ErrChanged
 	}
@@ -95,7 +104,8 @@ func settleNFOCommitFiles(ctx context.Context, directory *os.Root, files nfoComm
 	if err != nil {
 		return nfoSettleUnchanged, err
 	}
-	// Before the target is renamed, every failure restores rotated backups.
+	// Until the target is renamed or exchanged, every failure restores rotated
+	// backups.
 	committed := false
 	defer func() {
 		if !committed {
@@ -122,6 +132,28 @@ func settleNFOCommitFiles(ctx context.Context, directory *os.Root, files nfoComm
 		return nfoSettleUnchanged, err
 	}
 	names := files.plan.names()
+	// Prefer an atomic exchange: whatever is at the target at that instant
+	// moves to the output name instead of being unlinked, and is put back
+	// unless it is the verified original with its prepared bytes.
+	switch outcome, err := exchangeNFOSettleTarget(directory, names[1], filename, files.output, files.plan.target, original, ops); outcome {
+	case nfoExchangeSwapped:
+		committed = true
+		// The original stays linked by its pin (and the newest backup).
+		if err := clearNFOSettleLeftovers(directory, files, lock); err != nil {
+			return nfoSettleIndeterminate, ErrReplace
+		}
+		return finishNFOSettleReplaced(ctx, directory, files, original, replacement, progress, ops, lock)
+	case nfoExchangeRefused:
+		return nfoSettleUnchanged, err
+	case nfoExchangeIndeterminate:
+		committed = true
+		return nfoSettleIndeterminate, err
+	}
+	// Plain rename (no exchange on this platform or filesystem). It cannot
+	// tell what it replaces, so the target is re-observed right before it.
+	if current, err := nativeIdentityWithin(directory, filename); err != nil || current != files.plan.target {
+		return nfoSettleUnchanged, ErrChanged
+	}
 	if err := ops.rename(directory, names[1], filename); err != nil {
 		// Trust the observed target, not the reported error.
 		current, idErr := nativeIdentityWithin(directory, filename)
@@ -132,15 +164,21 @@ func settleNFOCommitFiles(ctx context.Context, directory *os.Root, files nfoComm
 		if idErr != nil || current != files.output {
 			return nfoSettleIndeterminate, ErrRollback
 		}
-		return rollbackNFOSettle(directory, files, original, replacement, ops) //nolint:contextcheck // cleanup after an irrevocable step must finish even when the caller's context is cancelled
+		return rollbackNFOSettle(directory, files, original, replacement, ops, lock) //nolint:contextcheck // cleanup after an irrevocable step must finish even when the caller's context is cancelled
 	}
-	// After rename, cancellation cannot skip durable commit or rollback.
 	committed = true
+	return finishNFOSettleReplaced(ctx, directory, files, original, replacement, progress, ops, lock)
+}
+
+// finishNFOSettleReplaced makes a replaced target durable and checkpoints it,
+// or rolls it back. After the target changed, cancellation cannot skip durable
+// commit or rollback.
+func finishNFOSettleReplaced(ctx context.Context, directory *os.Root, files nfoCommitFiles, original, replacement []byte, progress nfoSettleProgress, ops nfoWriteOperations, lock *nfoFileLock) (nfoSettlePhase, error) {
 	if err := ops.syncDirectory(directory); err != nil {
-		return rollbackNFOSettle(directory, files, original, replacement, ops) //nolint:contextcheck // cleanup after an irrevocable step must finish even when the caller's context is cancelled
+		return rollbackNFOSettle(directory, files, original, replacement, ops, lock) //nolint:contextcheck // cleanup after an irrevocable step must finish even when the caller's context is cancelled
 	}
 	if err := verifyNFOSettled(context.Background(), directory, files, original, replacement); err != nil { //nolint:contextcheck // cleanup after an irrevocable step must finish even when the caller's context is cancelled
-		return rollbackNFOSettle(directory, files, original, replacement, ops) //nolint:contextcheck // cleanup after an irrevocable step must finish even when the caller's context is cancelled
+		return rollbackNFOSettle(directory, files, original, replacement, ops, lock) //nolint:contextcheck // cleanup after an irrevocable step must finish even when the caller's context is cancelled
 	}
 	if progress != nil {
 		if err := progress(ctx, nfoSettleReplaced); err != nil {
@@ -150,9 +188,14 @@ func settleNFOCommitFiles(ctx context.Context, directory *os.Root, files nfoComm
 	return nfoSettleReplaced, nil
 }
 
-// A previous invocation renamed output onto the target. Complete it without a
-// second replacement: verify every retained object, sync and checkpoint again.
+// A previous invocation renamed or exchanged output onto the target. Complete
+// it without a second replacement: verify every retained object, sync and
+// checkpoint again.
 func resumeNFOSettleReplaced(ctx context.Context, directory *os.Root, files nfoCommitFiles, original, replacement []byte, progress nfoSettleProgress, ops nfoWriteOperations, lock *nfoFileLock) (nfoSettlePhase, error) {
+	// An exchange interrupted before its leftover link was removed.
+	if err := clearNFOSettleLeftovers(directory, files, lock); err != nil {
+		return nfoSettleIndeterminate, err
+	}
 	if err := verifyNFOSettled(ctx, directory, files, original, replacement); err != nil {
 		return nfoSettleIndeterminate, err
 	}
@@ -172,7 +215,11 @@ func resumeNFOSettleReplaced(ctx context.Context, directory *os.Root, files nfoC
 
 // A previous invocation restored the rollback object. The attempt concluded as
 // rolled back; only directory durability is re-established.
-func resumeNFOSettleRolledBack(ctx context.Context, directory *os.Root, files nfoCommitFiles, original, replacement []byte, ops nfoWriteOperations) (nfoSettlePhase, error) {
+func resumeNFOSettleRolledBack(ctx context.Context, directory *os.Root, files nfoCommitFiles, original, replacement []byte, ops nfoWriteOperations, lock *nfoFileLock) (nfoSettlePhase, error) {
+	// A rollback exchange interrupted before its leftover link was removed.
+	if err := clearNFOSettleLeftovers(directory, files, lock); err != nil {
+		return nfoSettleIndeterminate, ErrRollback
+	}
 	if err := verifyNFORolledBack(ctx, directory, files, original, replacement); err != nil {
 		return nfoSettleIndeterminate, err
 	}
@@ -184,8 +231,11 @@ func resumeNFOSettleRolledBack(ctx context.Context, directory *os.Root, files nf
 
 // rollbackNFOSettle restores the prepared rollback object only while the target
 // is still provably the prepared output; a foreign object is never replaced.
-// Output bytes stay reachable through the output witness.
-func rollbackNFOSettle(directory *os.Root, files nfoCommitFiles, original, replacement []byte, ops nfoWriteOperations) (nfoSettlePhase, error) {
+// The rollback object is exchanged with the target where supported, and an
+// object that is not exactly the output (foreign, or edited in place) is
+// swapped back; the plain rename first requires the output's identity and
+// bytes. Output bytes stay reachable through the output witness.
+func rollbackNFOSettle(directory *os.Root, files nfoCommitFiles, original, replacement []byte, ops nfoWriteOperations, lock *nfoFileLock) (nfoSettlePhase, error) {
 	names := files.plan.names()
 	if current, err := nativeIdentityWithin(directory, files.plan.filename); err != nil || current != files.output {
 		return nfoSettleIndeterminate, ErrRollback
@@ -197,8 +247,29 @@ func rollbackNFOSettle(directory *os.Root, files nfoCommitFiles, original, repla
 	if current, err := nativeIdentityWithinInfo(directory, names[3], info); err != nil || current != files.rollback {
 		return nfoSettleIndeterminate, ErrRollback
 	}
-	if err := ops.rename(directory, names[3], files.plan.filename); err != nil {
+	switch outcome, _ := exchangeNFOSettleTarget(directory, names[3], files.plan.filename, files.rollback, files.output, replacement, ops); outcome {
+	case nfoExchangeSwapped:
+		// The output stays linked by its pin.
+		if err := clearNFOSettleLeftovers(directory, files, lock); err != nil {
+			return nfoSettleIndeterminate, ErrRollback
+		}
+	case nfoExchangeRefused, nfoExchangeIndeterminate:
+		// Never displace an object that is not exactly this token's output.
 		return nfoSettleIndeterminate, ErrRollback
+	default:
+		// Plain rename: it cannot tell what it replaces, so the target must
+		// still be the output holding exactly the bytes written (bytes and
+		// native identity observed on one object, as everywhere else).
+		observed, err := verifyNFOOriginal(context.Background(), directory, files.plan.filename, replacement, nil)
+		if err != nil {
+			return nfoSettleIndeterminate, ErrRollback
+		}
+		if current, err := nativeIdentityWithinInfo(directory, files.plan.filename, observed); err != nil || current != files.output {
+			return nfoSettleIndeterminate, ErrRollback
+		}
+		if err := ops.rename(directory, names[3], files.plan.filename); err != nil {
+			return nfoSettleIndeterminate, ErrRollback
+		}
 	}
 	if err := ops.syncDirectory(directory); err != nil {
 		return nfoSettleIndeterminate, ErrRollback
@@ -422,15 +493,18 @@ func abortNFOCommitFiles(ctx context.Context, directory *os.Root, files nfoCommi
 		if !lock.check() {
 			return nfoSettleIndeterminate, ErrFileLock
 		}
+		if err := clearNFOSettleLeftovers(directory, files, lock); err != nil {
+			return nfoSettleIndeterminate, err
+		}
 		if err := verifyNFOSettled(ctx, directory, files, original, replacement); err != nil {
 			return nfoSettleIndeterminate, err
 		}
-		if phase, err := rollbackNFOSettle(directory, files, original, replacement, ops); phase != nfoSettleRolledBack { //nolint:contextcheck // cleanup after an irrevocable step must finish even when the caller's context is cancelled
+		if phase, err := rollbackNFOSettle(directory, files, original, replacement, ops, lock); phase != nfoSettleRolledBack { //nolint:contextcheck // cleanup after an irrevocable step must finish even when the caller's context is cancelled
 			return phase, err
 		}
 		return nfoSettleRolledBack, nil
 	case files.rollback:
-		if phase, err := resumeNFOSettleRolledBack(ctx, directory, files, original, replacement, ops); phase != nfoSettleRolledBack {
+		if phase, err := resumeNFOSettleRolledBack(ctx, directory, files, original, replacement, ops, lock); phase != nfoSettleRolledBack {
 			return phase, err
 		}
 		return nfoSettleRolledBack, nil

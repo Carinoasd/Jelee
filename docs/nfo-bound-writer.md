@@ -18,4 +18,4 @@ Windows nfo/architecture、jobs/runtime與nfo vet通過，[Linux nfo/architectur
 
 Windows nfo/architecture、jobs/runtime及vet通過；[Linux nfo/architecture race](evidence/nfo-writer-budget-race-linux.txt)通過。真budget驗證CPU→I/O順序、total1實際替換、sync失敗與兩種滿載拒絕、CPU/I/O排隊取消後無檔案副作用與可重試、共用等待者取消時擁有者配額保持；完成後active/waiting歸零。既有native鎖、原文身分、singleflight及回滾矩陣也回歸。
 
-G39.6/8/9/10/14/15仍未完成。這是adapter writer，尚未接正式read-write庫策略、持久jobs、項目與租約/generation授權、媒體身分複核及提交恢復稽核。Windows落盤與ACL保留（POSIX權限位元與擁有者已best-effort保留，見[提交前的檔案計畫](nfo-commit-files.md)；本頁的舊替換原語暫存時同樣恢復）、缺失NFO建立、完整欄位、真實上游客戶端與正式混合負載仍待驗收；實體複核與rename之間的外部修改競態仍非檔案系統快照。
+G39.6/8/9/10/14/15仍未完成。這是adapter writer，尚未接正式read-write庫策略、持久jobs、項目與租約/generation授權、媒體身分複核及提交恢復稽核。Windows落盤與ACL保留（POSIX權限位元與擁有者已best-effort保留，見[提交前的檔案計畫](nfo-commit-files.md)；本頁的舊替換原語暫存時同樣恢復）、缺失NFO建立、完整欄位、真實上游客戶端與正式混合負載仍待驗收；實體複核與rename之間的外部修改競態：持久寫回的結算在Linux以RENAME_EXCHANGE消除（見[結算](nfo-commit-settlement.md)）；本頁的Replace原語、其他平台與不支援交換的檔案系統仍是一般rename，結算在rename前一刻重核目標身分後仍有極短窗口，不是檔案系統快照。

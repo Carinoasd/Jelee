@@ -33,8 +33,12 @@ type nfoWriteOperations struct {
 	// chown and chmod restore the original owner and permission bits on a
 	// staged copy through its open handle (fchown(2), fchmod(2)). nil skips
 	// the restoration; only tests replace them, to simulate missing privilege.
-	chown              func(*os.File, int, int) error
-	chmod              func(*os.File, os.FileMode) error
+	chown func(*os.File, int, int) error
+	chmod func(*os.File, os.FileMode) error
+	// exchange atomically swaps two names of the held directory
+	// (renameat2(RENAME_EXCHANGE) on Linux; nil elsewhere). nil, or an error
+	// that moved nothing, selects the plain rename of the target.
+	exchange           func(*os.Root, string, string) error
 	documentsValidated bool
 }
 
@@ -46,6 +50,7 @@ func nativeNFOWriteOperations() nfoWriteOperations {
 		syncDirectory: syncNFODirectory,
 		chown:         func(f *os.File, uid, gid int) error { return f.Chown(uid, gid) },
 		chmod:         func(f *os.File, mode os.FileMode) error { return f.Chmod(mode) },
+		exchange:      nativeNFOExchange,
 	}
 }
 

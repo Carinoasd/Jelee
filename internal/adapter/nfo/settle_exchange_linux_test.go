@@ -1,0 +1,591 @@
+//go:build linux
+
+package nfo
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+// swapNamesForTest is the owned fixture's own RENAME_EXCHANGE, independent of
+// the code under test, used to build the states an interrupted exchange leaves.
+func swapNamesForTest(t *testing.T, root *os.Root, first, second string) {
+	t.Helper()
+	dir, err := root.Open(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = dir.Close() }()
+	raw, err := dir.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var swapErr error
+	if err := raw.Control(func(fd uintptr) {
+		swapErr = unix.Renameat2(int(fd), first, int(fd), second, unix.RENAME_EXCHANGE)
+	}); err != nil || swapErr != nil {
+		t.Fatal("owned exchange failed", err, swapErr)
+	}
+}
+
+// The native primitive swaps two plain entries of the held directory, both
+// objects keep their identity, and anything else moves nothing.
+func TestNativeNFOExchangeSwapsOnlyPlainEntries(t *testing.T) {
+	path := t.TempDir()
+	root := lockTestRoot(t, path)
+	for name, data := range map[string]string{"first": "owned first", "second": "owned second"} {
+		if err := root.WriteFile(name, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first, err := root.Lstat("first")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := nativeNFOExchange(root, "first", "second"); err != nil {
+		t.Fatal("exchange", err)
+	}
+	if data, err := root.ReadFile("second"); err != nil || string(data) != "owned first" {
+		t.Fatal("names were not swapped")
+	}
+	if moved, err := root.Lstat("second"); err != nil || !os.SameFile(first, moved) {
+		t.Fatal("the object did not keep its identity")
+	}
+	for _, pair := range [][2]string{{"", "first"}, {".", "first"}, {"..", "first"}, {"first", "sub/second"}, {"first", "second\x00"}} {
+		if err := nativeNFOExchange(root, pair[0], pair[1]); !errors.Is(err, ErrInvalidInput) {
+			t.Fatal("invalid name accepted", pair, err)
+		}
+	}
+	if err := nativeNFOExchange(root, "first", "absent"); err == nil {
+		t.Fatal("exchange with an absent name reported success")
+	}
+	if data, err := root.ReadFile("first"); err != nil || string(data) != "owned second" {
+		t.Fatal("a refused exchange moved a name")
+	}
+	if _, err := root.Lstat("absent"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("a refused exchange created a name")
+	}
+}
+
+func backedUpSettleFixture(t *testing.T) settleFixtureState {
+	t.Helper()
+	s := settleFixture(t, 1)
+	lock, err := lockNFOFile(context.Background(), s.directory, "movie.nfo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rotateNFOSettleBackups(context.Background(), s.directory, s.files, 1, nativeNFOWriteOperations(), lock); err != nil {
+		t.Fatal(err)
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func checkSettleAbsent(t *testing.T, s settleFixtureState, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		if _, err := s.directory.Lstat(name); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("name should be absent", name)
+		}
+	}
+}
+
+// P2-7 recovery: the exact states an exchange leaves before its extra link is
+// removed are completed, never guessed or refused.
+func TestSettleNFOCommitFilesResumesInterruptedExchange(t *testing.T) {
+	t.Run("forward_leftover_resumes_replaced", func(t *testing.T) {
+		s := backedUpSettleFixture(t)
+		names := s.files.plan.names()
+		swapNamesForTest(t, s.directory, names[1], "movie.nfo")
+		var phases []nfoSettlePhase
+		phase, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, recordSettlePhases(&phases), nativeNFOWriteOperations())
+		if err != nil || phase != nfoSettleReplaced || !slices.Equal(phases, []nfoSettlePhase{nfoSettleReplaced}) {
+			t.Fatal("interrupted exchange not completed", err, phase, phases)
+		}
+		checkSettleObject(t, s, "movie.nfo", s.files.output, s.replacement)
+		checkSettleObject(t, s, names[0], s.files.plan.target, s.original)
+		checkSettleObject(t, s, nfoBackupName("movie.nfo", 0), s.files.plan.target, s.original)
+		checkSettleAbsent(t, s, names[1])
+	})
+	t.Run("forward_leftover_aborts_to_rollback", func(t *testing.T) {
+		s := backedUpSettleFixture(t)
+		names := s.files.plan.names()
+		swapNamesForTest(t, s.directory, names[1], "movie.nfo")
+		phase, err := abortNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, nativeNFOWriteOperations())
+		if err != nil || phase != nfoSettleRolledBack {
+			t.Fatal("interrupted exchange not rolled back", err, phase)
+		}
+		checkSettleObject(t, s, "movie.nfo", s.files.rollback, s.original)
+		checkSettleObject(t, s, names[0], s.files.plan.target, s.original)
+		checkSettleObject(t, s, names[2], s.files.output, s.replacement)
+		checkSettleAbsent(t, s, names[1], names[3])
+	})
+	t.Run("rollback_leftover_resumes_rolled_back", func(t *testing.T) {
+		s := settleFixture(t, 1)
+		names := s.files.plan.names()
+		ops := nativeNFOWriteOperations()
+		ops.exchange = nil // reach the plain replaced state first
+		if _, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, ops); err != nil {
+			t.Fatal(err)
+		}
+		swapNamesForTest(t, s.directory, names[3], "movie.nfo")
+		phase, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, nativeNFOWriteOperations())
+		if !errors.Is(err, ErrRolledBack) || phase != nfoSettleRolledBack {
+			t.Fatal("interrupted rollback exchange not concluded", err, phase)
+		}
+		checkSettleObject(t, s, "movie.nfo", s.files.rollback, s.original)
+		checkSettleObject(t, s, names[2], s.files.output, s.replacement)
+		checkSettleAbsent(t, s, names[1], names[3])
+	})
+	t.Run("forward_leftover_without_its_pin_is_kept", func(t *testing.T) {
+		s := backedUpSettleFixture(t)
+		names := s.files.plan.names()
+		swapNamesForTest(t, s.directory, names[1], "movie.nfo")
+		// Without the original pin the output name may be the object's last
+		// private link: it is kept and the state is left to a person.
+		if err := s.directory.Remove(names[0]); err != nil {
+			t.Fatal(err)
+		}
+		for _, call := range []func() (nfoSettlePhase, error){
+			func() (nfoSettlePhase, error) {
+				return settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, nativeNFOWriteOperations())
+			},
+			func() (nfoSettlePhase, error) {
+				return abortNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, nativeNFOWriteOperations())
+			},
+		} {
+			if phase, err := call(); !errors.Is(err, ErrChanged) || phase != nfoSettleIndeterminate {
+				t.Fatal("leftover without its pin accepted", err, phase)
+			}
+			checkSettleObject(t, s, names[1], s.files.plan.target, s.original)
+			checkSettleObject(t, s, "movie.nfo", s.files.output, s.replacement)
+		}
+	})
+	t.Run("foreign_at_output_name_is_kept", func(t *testing.T) {
+		s := backedUpSettleFixture(t)
+		names := s.files.plan.names()
+		foreign := []byte("<movie><title>foreign</title></movie>")
+		if err := s.directory.WriteFile("foreign.nfo", foreign, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		swapNamesForTest(t, s.directory, names[1], "movie.nfo")
+		// The original now sits at the output name; replace it by a foreign object.
+		if err := s.directory.Rename("foreign.nfo", names[1]); err != nil {
+			t.Fatal(err)
+		}
+		id, err := nativeIdentityWithin(s.directory, names[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, call := range []func() (nfoSettlePhase, error){
+			func() (nfoSettlePhase, error) {
+				return settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, nativeNFOWriteOperations())
+			},
+			func() (nfoSettlePhase, error) {
+				return abortNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, nativeNFOWriteOperations())
+			},
+		} {
+			if phase, err := call(); !errors.Is(err, ErrChanged) || phase != nfoSettleIndeterminate {
+				t.Fatal("foreign object at the output name accepted", err, phase)
+			}
+			checkSettleObject(t, s, names[1], id, foreign)
+			checkSettleObject(t, s, "movie.nfo", s.files.output, s.replacement)
+		}
+	})
+}
+
+type exchangeProbe struct {
+	ops                nfoWriteOperations
+	exchanges, renames int
+	beforeExchange     func(call int, root *os.Root, staged, target string) error
+	failExchange       func(call int) error
+	targetRenameFails  bool
+	syncFails          map[int]bool
+	syncs              int
+}
+
+func newExchangeProbe() *exchangeProbe {
+	p := &exchangeProbe{ops: nativeNFOWriteOperations(), syncFails: map[int]bool{}}
+	base := p.ops
+	p.ops.exchange = func(root *os.Root, staged, target string) error {
+		p.exchanges++
+		if p.beforeExchange != nil {
+			if err := p.beforeExchange(p.exchanges, root, staged, target); err != nil {
+				return err
+			}
+		}
+		if p.failExchange != nil {
+			if err := p.failExchange(p.exchanges); err != nil {
+				return err
+			}
+		}
+		return base.exchange(root, staged, target)
+	}
+	p.ops.rename = func(root *os.Root, from, to string) error {
+		if to == "movie.nfo" {
+			p.renames++
+			if p.targetRenameFails {
+				return errors.New("owned injected rename failure")
+			}
+		}
+		return base.rename(root, from, to)
+	}
+	p.ops.syncDirectory = func(root *os.Root) error {
+		p.syncs++
+		if p.syncFails[p.syncs] {
+			return errors.New("owned injected sync failure")
+		}
+		return base.syncDirectory(root)
+	}
+	return p
+}
+
+func TestSettleNFOCommitFilesExchangeNeverDisplacesForeignTarget(t *testing.T) {
+	foreign := []byte("<movie><title>foreign writer</title></movie>")
+	replaceTarget := func(root *os.Root) error {
+		if err := root.WriteFile("foreign.tmp", foreign, 0o644); err != nil {
+			return err
+		}
+		return root.Rename("foreign.tmp", "movie.nfo")
+	}
+	t.Run("swapped", func(t *testing.T) {
+		s := settleFixture(t, 1)
+		p := newExchangeProbe()
+		phase, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, p.ops)
+		if err != nil || phase != nfoSettleReplaced || p.exchanges != 1 || p.renames != 0 {
+			t.Fatal("exchange settlement", err, phase, p.exchanges, p.renames)
+		}
+		checkSettleObject(t, s, "movie.nfo", s.files.output, s.replacement)
+		checkSettleAbsent(t, s, s.files.plan.names()[1])
+	})
+	t.Run("unsupported_falls_back", func(t *testing.T) {
+		for _, errno := range []error{unix.EINVAL, unix.ENOSYS, unix.EOPNOTSUPP, unix.EPERM} {
+			s := settleFixture(t, 1)
+			p := newExchangeProbe()
+			p.failExchange = func(int) error { return errno }
+			phase, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, p.ops)
+			if err != nil || phase != nfoSettleReplaced || p.renames != 1 {
+				t.Fatal("unsupported exchange did not fall back", errno, err, phase)
+			}
+			checkSettleObject(t, s, "movie.nfo", s.files.output, s.replacement)
+		}
+	})
+	t.Run("unsupported_and_rename_failed", func(t *testing.T) {
+		s := settleFixture(t, 3)
+		before := settleSnapshot(t, s)
+		p := newExchangeProbe()
+		p.failExchange = func(int) error { return unix.EINVAL }
+		p.targetRenameFails = true
+		if phase, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 3, nil, p.ops); !errors.Is(err, ErrReplace) || phase != nfoSettleUnchanged {
+			t.Fatal("failed fallback misreported", err, phase)
+		}
+		after := settleSnapshot(t, s)
+		for name, entry := range before {
+			if after[name] != entry {
+				t.Fatal("failed fallback changed", name)
+			}
+		}
+	})
+	t.Run("foreign_before_exchange", func(t *testing.T) {
+		s := settleFixture(t, 1)
+		names := s.files.plan.names()
+		p := newExchangeProbe()
+		var foreignID nfoNativeIdentity
+		p.beforeExchange = func(call int, root *os.Root, _, _ string) error {
+			if call == 1 {
+				if err := replaceTarget(root); err != nil {
+					return err
+				}
+				id, err := nativeIdentityWithin(root, "movie.nfo")
+				foreignID = id
+				return err
+			}
+			return nil
+		}
+		phase, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, func(_ context.Context, reached nfoSettlePhase) error {
+			if reached == nfoSettleReplaced {
+				t.Fatal("foreign target replaced")
+			}
+			return nil
+		}, p.ops)
+		if !errors.Is(err, ErrChanged) || phase != nfoSettleUnchanged || p.exchanges != 2 {
+			t.Fatal("foreign target not swapped back", err, phase, p.exchanges)
+		}
+		checkSettleObject(t, s, "movie.nfo", foreignID, foreign)
+		checkSettleObject(t, s, names[1], s.files.output, s.replacement)
+		checkSettleObject(t, s, names[0], s.files.plan.target, s.original)
+		// The rotation was undone: the old backup is back at the newest name.
+		if data, err := s.directory.ReadFile(nfoBackupName("movie.nfo", 0)); err != nil || string(data) != "owned old backup 0" {
+			t.Fatal("rotation not undone after the swap back")
+		}
+	})
+	t.Run("edited_before_exchange", func(t *testing.T) {
+		s := settleFixture(t, 1)
+		edited := []byte("<movie><title>edited in place</title></movie>")
+		p := newExchangeProbe()
+		p.beforeExchange = func(call int, root *os.Root, _, _ string) error {
+			if call == 1 {
+				file, err := root.OpenFile("movie.nfo", os.O_WRONLY|os.O_TRUNC, 0)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = file.Close() }()
+				_, err = file.Write(edited)
+				return err
+			}
+			return nil
+		}
+		phase, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, p.ops)
+		if !errors.Is(err, ErrChanged) || phase != nfoSettleUnchanged {
+			t.Fatal("in-place edit not swapped back", err, phase)
+		}
+		checkSettleObject(t, s, "movie.nfo", s.files.plan.target, edited)
+		checkSettleObject(t, s, s.files.plan.names()[1], s.files.output, s.replacement)
+	})
+	t.Run("swap_back_failed", func(t *testing.T) {
+		s := settleFixture(t, 1)
+		names := s.files.plan.names()
+		p := newExchangeProbe()
+		p.beforeExchange = func(call int, root *os.Root, _, _ string) error {
+			if call == 1 {
+				return replaceTarget(root)
+			}
+			return nil
+		}
+		p.failExchange = func(call int) error {
+			if call == 2 {
+				return errors.New("owned injected swap-back failure")
+			}
+			return nil
+		}
+		phase, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, p.ops)
+		if !errors.Is(err, ErrRollback) || phase != nfoSettleIndeterminate {
+			t.Fatal("unproven swap back misreported", err, phase)
+		}
+		// The foreign object is retained at the output name, never unlinked.
+		if data, err := s.directory.ReadFile(names[1]); err != nil || !bytes.Equal(data, foreign) {
+			t.Fatal("foreign object lost")
+		}
+		checkSettleObject(t, s, "movie.nfo", s.files.output, s.replacement)
+	})
+	t.Run("foreign_symlink_before_exchange", func(t *testing.T) {
+		// A non-regular object put at the target cannot be held open; it is
+		// put back too and compared by its directory entry.
+		s := settleFixture(t, 1)
+		names := s.files.plan.names()
+		p := newExchangeProbe()
+		p.beforeExchange = func(call int, root *os.Root, _, _ string) error {
+			if call != 1 {
+				return nil
+			}
+			if err := root.WriteFile("foreign.nfo", foreign, 0o644); err != nil {
+				return err
+			}
+			if err := root.Symlink("foreign.nfo", "foreign.link"); err != nil {
+				return err
+			}
+			return root.Rename("foreign.link", "movie.nfo")
+		}
+		phase, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, p.ops)
+		if !errors.Is(err, ErrChanged) || phase != nfoSettleUnchanged || p.exchanges != 2 {
+			t.Fatal("foreign symlink not swapped back", err, phase, p.exchanges)
+		}
+		if link, err := s.directory.Readlink("movie.nfo"); err != nil || link != "foreign.nfo" {
+			t.Fatal("the foreign symlink is not back at the target")
+		}
+		checkSettleObject(t, s, names[1], s.files.output, s.replacement)
+		checkSettleObject(t, s, names[0], s.files.plan.target, s.original)
+	})
+	t.Run("rollback_by_exchange", func(t *testing.T) {
+		s := settleFixture(t, 1)
+		names := s.files.plan.names()
+		p := newExchangeProbe()
+		p.syncFails[2] = true // the sync after the target replacement
+		phase, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, p.ops)
+		if !errors.Is(err, ErrRolledBack) || phase != nfoSettleRolledBack || p.exchanges != 2 || p.renames != 0 {
+			t.Fatal("rollback by exchange", err, phase, p.exchanges, p.renames)
+		}
+		checkSettleObject(t, s, "movie.nfo", s.files.rollback, s.original)
+		checkSettleObject(t, s, names[2], s.files.output, s.replacement)
+		checkSettleAbsent(t, s, names[1], names[3])
+	})
+	t.Run("rollback_unsupported_falls_back", func(t *testing.T) {
+		s := settleFixture(t, 1)
+		names := s.files.plan.names()
+		p := newExchangeProbe()
+		p.failExchange = func(int) error { return unix.EINVAL }
+		p.syncFails[2] = true
+		phase, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, p.ops)
+		if !errors.Is(err, ErrRolledBack) || phase != nfoSettleRolledBack || p.exchanges != 2 || p.renames != 2 {
+			t.Fatal("rollback did not fall back to the plain rename", err, phase, p.exchanges, p.renames)
+		}
+		checkSettleObject(t, s, "movie.nfo", s.files.rollback, s.original)
+		checkSettleObject(t, s, names[2], s.files.output, s.replacement)
+		checkSettleAbsent(t, s, names[1], names[3])
+	})
+	t.Run("rollback_fallback_never_overwrites_edited_output", func(t *testing.T) {
+		// Without the exchange the plain rename cannot tell what it replaces:
+		// the target must still hold exactly the written bytes.
+		s := settleFixture(t, 1)
+		names := s.files.plan.names()
+		edited := []byte("<movie><title>user edit of the new file</title></movie>")
+		p := newExchangeProbe()
+		p.syncFails[2] = true
+		p.failExchange = func(call int) error {
+			if call == 2 {
+				if err := s.directory.WriteFile("movie.nfo", edited, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+			return unix.EINVAL
+		}
+		phase, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, p.ops)
+		if !errors.Is(err, ErrRollback) || phase != nfoSettleIndeterminate || p.renames != 1 {
+			t.Fatal("fallback rollback replaced an edited target", err, phase, p.renames)
+		}
+		checkSettleObject(t, s, "movie.nfo", s.files.output, edited)
+		checkSettleObject(t, s, names[3], s.files.rollback, s.original)
+	})
+	t.Run("rollback_never_displaces_foreign_or_edited", func(t *testing.T) {
+		for _, change := range []string{"foreign", "edited"} {
+			s := settleFixture(t, 1)
+			names := s.files.plan.names()
+			p := newExchangeProbe()
+			p.syncFails[2] = true
+			edited := []byte("<movie><title>user edit of the new file</title></movie>")
+			p.beforeExchange = func(call int, root *os.Root, _, _ string) error {
+				if call != 2 {
+					return nil
+				}
+				if change == "foreign" {
+					return replaceTarget(root)
+				}
+				file, err := root.OpenFile("movie.nfo", os.O_WRONLY|os.O_TRUNC, 0)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = file.Close() }()
+				_, err = file.Write(edited)
+				return err
+			}
+			phase, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, p.ops)
+			if !errors.Is(err, ErrRollback) || phase != nfoSettleIndeterminate {
+				t.Fatal("rollback displaced an unknown target", change, err, phase)
+			}
+			want := foreign
+			if change == "edited" {
+				want = edited
+			}
+			if data, err := s.directory.ReadFile("movie.nfo"); err != nil || !bytes.Equal(data, want) {
+				t.Fatal("rollback changed the target", change)
+			}
+			checkSettleObject(t, s, names[3], s.files.rollback, s.original)
+		}
+	})
+}
+
+// A real process killed right after the exchange leaves the leftover link; a
+// fresh process completes the settlement from the observed names.
+type abruptExchangeRecord struct {
+	Version               uint8
+	Token                 [16]byte
+	Filename              string
+	Parent, Target        [48]byte
+	Output, Rollback      [48]byte
+	Original, Replacement []byte
+}
+
+func TestSettleNFOCommitFilesAbruptExchange(t *testing.T) {
+	for _, point := range []string{"forward", "rollback"} {
+		t.Run(point, func(t *testing.T) {
+			s := settleFixture(t, 1)
+			names := s.files.plan.names()
+			record, err := json.Marshal(abruptExchangeRecord{s.files.plan.version, s.files.plan.token, s.files.plan.filename, s.files.plan.parent.record, s.files.plan.target.record, s.files.output.record, s.files.rollback.record, s.original, s.replacement})
+			if err != nil {
+				t.Fatal(err)
+			}
+			recordPath := filepath.Join(t.TempDir(), "files.json")
+			if err := os.WriteFile(recordPath, record, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSettleNFOCommitFilesAbruptExchangeHelper$", "-test.count=1")
+			cmd.Env = append(os.Environ(), "JELEE_EXCHANGE_ROOT="+s.path, "JELEE_EXCHANGE_RECORD="+recordPath, "JELEE_EXCHANGE_POINT="+point)
+			_, err = cmd.CombinedOutput() // never print private child output
+			var exited *exec.ExitError
+			if !errors.As(err, &exited) || exited.ExitCode() != 74 {
+				t.Fatal("helper did not stop right after the exchange", err)
+			}
+			if point == "forward" {
+				checkSettleObject(t, s, "movie.nfo", s.files.output, s.replacement)
+				checkSettleObject(t, s, names[1], s.files.plan.target, s.original)
+				phase, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, nativeNFOWriteOperations())
+				if err != nil || phase != nfoSettleReplaced {
+					t.Fatal("fresh process did not complete the exchange", err, phase)
+				}
+				checkSettleAbsent(t, s, names[1])
+				checkSettleObject(t, s, nfoBackupName("movie.nfo", 0), s.files.plan.target, s.original)
+				return
+			}
+			checkSettleObject(t, s, "movie.nfo", s.files.rollback, s.original)
+			checkSettleObject(t, s, names[3], s.files.output, s.replacement)
+			phase, err := abortNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, nativeNFOWriteOperations())
+			if err != nil || phase != nfoSettleRolledBack {
+				t.Fatal("fresh process did not complete the rollback exchange", err, phase)
+			}
+			checkSettleAbsent(t, s, names[1], names[3])
+			checkSettleObject(t, s, names[2], s.files.output, s.replacement)
+		})
+	}
+}
+
+func TestSettleNFOCommitFilesAbruptExchangeHelper(t *testing.T) {
+	path := os.Getenv("JELEE_EXCHANGE_ROOT")
+	if path == "" {
+		return
+	}
+	directory, err := os.OpenRoot(path)
+	if err != nil {
+		t.Fatal("owned fixture operation failed")
+	}
+	data, err := os.ReadFile(os.Getenv("JELEE_EXCHANGE_RECORD"))
+	var r abruptExchangeRecord
+	if err != nil || json.Unmarshal(data, &r) != nil {
+		t.Fatal("owned fixture operation failed")
+	}
+	files := nfoCommitFiles{plan: nfoCommitFilePlan{version: r.Version, token: r.Token, filename: r.Filename, parent: nfoNativeIdentity{r.Parent}, target: nfoNativeIdentity{r.Target}}, output: nfoNativeIdentity{r.Output}, rollback: nfoNativeIdentity{r.Rollback}}
+	point := os.Getenv("JELEE_EXCHANGE_POINT")
+	ops := nativeNFOWriteOperations()
+	exchange, syncDirectory := ops.exchange, ops.syncDirectory
+	exchanges, syncs := 0, 0
+	ops.exchange = func(root *os.Root, staged, target string) error {
+		exchanges++
+		err := exchange(root, staged, target)
+		if point == "forward" && exchanges == 1 || point == "rollback" && exchanges == 2 {
+			os.Exit(74)
+		}
+		return err
+	}
+	ops.syncDirectory = func(root *os.Root) error {
+		syncs++
+		if point == "rollback" && syncs == 2 {
+			return errors.New("owned injected sync failure")
+		}
+		return syncDirectory(root)
+	}
+	_, _ = settleNFOCommitFiles(context.Background(), directory, files, r.Original, r.Replacement, 1, nil, ops)
+	t.Fatal("helper returned before the exchange boundary")
+}
