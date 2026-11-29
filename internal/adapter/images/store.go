@@ -604,7 +604,8 @@ func (s *Store) verifyOriginal(ctx context.Context, digest [32]byte, name string
 	if err != nil {
 		return nil, domain.ErrImageUnavailable
 	}
-	defer file.Close()
+	// Only read: a failed close loses nothing.
+	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() || !os.SameFile(info, expected) {
 		return nil, domain.ErrImageUnavailable
