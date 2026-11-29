@@ -1,6 +1,6 @@
 # 存储布局
 
-本文以当前代码为准（主体于 schema 000069 时整理，2026-10-04；2026-10-30 已把迁移 070–112 新增的表补进下面的迁移表，2026-11-28 再补 113–114，当前 `SchemaVersion` 为 114；逐表细节见各功能文档与[领域模型](domain-model.md)），列出 Jelee 在本机会读写的全部资产：每一项写明由谁建立、由谁清理、能否删除后重建。G09.1 要求媒体、字幕、音轨、NFO、图片、封面、章节、探测缓存都位于本地卷；本文是这份目录结构的定义。
+本文以当前代码为准（主体于 schema 000069 时整理，2026-10-04；2026-10-30 已把迁移 070–112 新增的表补进下面的迁移表，2026-11-28 再补 113–116（115 保留给另一分支），当前 `SchemaVersion` 为 116；逐表细节见各功能文档与[领域模型](domain-model.md)），列出 Jelee 在本机会读写的全部资产：每一项写明由谁建立、由谁清理、能否删除后重建。G09.1 要求媒体、字幕、音轨、NFO、图片、封面、章节、探测缓存都位于本地卷；本文是这份目录结构的定义。
 
 总原则：
 
@@ -32,7 +32,7 @@
 | 诊断包 | `jelee-cli diag export --out` 指定的 `.zip`（0600，不覆盖已有文件） | 运维 | 运维 | 可删；内容已脱敏，分享前仍应检查，见[故障排查](troubleshooting.md#diag-export) |
 | 开发产物 | `.tools/`、`.cache/`、`.bin/`、`.testfixtures/`、`.testdata/` | 开发脚本 | 手动 | 可删可重建，都已被 Git 忽略 |
 
-## 数据库（schema 1–114）
+## 数据库（schema 1–116）
 
 每个二进制只接受一个确切的 clean schema（`SchemaVersion`，见 [ADR 0006](adr/0006-migration-version-policy.md)）；版本较低、较高或 `dirty` 都会拒绝启动，要先执行 `jelee-migrate up`。所有迁移都没有 DROP TABLE。依功能分组：
 
@@ -106,6 +106,7 @@
 | 113 | 无新表：`user_preferences.display`（jsonb，≤1024 字节，网页的配色预设、整体密度、海报比例与尺寸、列表密度、默认视图，成员可个别为 null；未保存时为 NULL；随元数据备份与个人资料导出；降级删栏）；见[前端架构](frontend-adr.md#主題密度與-tokeng331g332g336) |
 | 114 | 无新表：`site_appearance.default_display`（jsonb，≤1024 字节，未自选用户的全站默认显示，成员与 113 相同的允许清单；随全站外观与元数据备份导出；降级删栏）；见[前端架构](frontend-adr.md#主題密度與-tokeng331g332g336) |
 | 115 | 客户端管控的按库与用户组作用范围（G47.4）：`user_groups`、`user_group_members`（管理员建立与删除；成员随用户软删除或永久删除、组删除而清除；**导出**为 `user_group`，名称已被目标的另一个组使用时略过），`client_rules.scope_kind` 加入 `user_group`、`library`（按库只允许 `deny`／意图为 `deny` 的观察，值须为 ID）；降级时仍有这两种作用范围的规则（启用与否）即拒绝，否则删除两表；见[客户端管控](client-control.md#按媒體庫作用範圍g474) |
+| 116 | 无新表：`item_image_fetch_failures` 增加 `source_size`、`source_mtime_unix_nano`，`remote_url` 改为可空，约束恰有一种钉住（网址或文件版本），记录 `image_refresh` 读取本地／NFO 图片文件的失败（重试延迟，不导出，降级丢弃）；部分索引 `item_images_file_content_idx`（等待内容的文件行）；`item_images.item_images_index_type` 允许 Profile 的序号大于 0（演员头像按演员位置）。不读写新的本地文件、不新增暂存；降级删除扫描写入（未锁定、非手动）的全部 Profile 行（含序号 0），序号大于 0 的手动或锁定头像存在时拒绝；见[图片刷新任务](image-refresh-jobs.md#本地與-nfo-圖片的內容補填g407)、[图片扫描入库](image-ingest.md#演員頭像g401) |
 
 数据量上限、回收与降级的细节分别写在 [探测缓存](probe-cache.md)、[NFO 缓存](nfo-cache.md)、[任务](jobs-worker.md)、[ignore 存储](ignore-family-storage.md)、[NFO commit 恢复租约](nfo-commit-recovery-lease.md)。回滚说明在各迁移对应的文档里；降级会丢失该迁移之后的状态，但不会改动媒体目录。
 

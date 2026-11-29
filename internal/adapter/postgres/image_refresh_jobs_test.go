@@ -127,6 +127,7 @@ type refreshWorld struct {
 	jobFixture
 	origin    *refreshOrigin
 	store     *images.Store
+	processor *images.Processor
 	refresher *images.ItemImageRefresher
 }
 
@@ -165,7 +166,7 @@ func newRefreshWorld(t *testing.T) refreshWorld {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return refreshWorld{jobFixture: f, origin: origin, store: pictures, refresher: refresher}
+	return refreshWorld{jobFixture: f, origin: origin, store: pictures, processor: processor, refresher: refresher}
 }
 
 func (w refreshWorld) worker(t *testing.T) *app.ImageRefreshWorker {
@@ -180,9 +181,15 @@ func (w refreshWorld) worker(t *testing.T) *app.ImageRefreshWorker {
 // start runs a job runner that claims image_refresh jobs.
 func (w refreshWorld) start(t *testing.T) func() {
 	t.Helper()
+	return w.startWith(t, w.worker(t))
+}
+
+// startWith runs a job runner that claims image_refresh jobs with worker.
+func (w refreshWorld) startWith(t *testing.T, worker *app.ImageRefreshWorker) func() {
+	t.Helper()
 	opts := jobs.DefaultOptions()
 	opts.Workers, opts.PollInterval = 1, 100*time.Millisecond
-	opts.ImageRefresh = &jobs.ImageRefreshOptions{Worker: w.worker(t), Repository: w.s}
+	opts.ImageRefresh = &jobs.ImageRefreshOptions{Worker: worker, Repository: w.s}
 	runner, err := jobs.New(w.s, scan.New(), opts, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	if err != nil {
 		t.Fatal(err)

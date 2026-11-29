@@ -238,3 +238,45 @@ func TestIngestPlanHelpers(t *testing.T) {
 		t.Fatal("source comparison")
 	}
 }
+
+// G40.1: cast headshots by actor position, nearest .actors folder first;
+// an ambiguous name protects its slot; thumbs resolve like NFO art.
+func TestPlanItemImagesCastHeadshots(t *testing.T) {
+	in := emptyIngestInputs()
+	in.cast, in.episodeFolders = map[string]ingestCast{}, map[string][]ingestDir{}
+	seasonDir, seriesDir := ingestDir{planRoot, "Show/Season 01"}, ingestDir{planRoot, "Show"}
+	in.items = []ingestItem{
+		{id: planEp, kind: "Episode", parent: planSeason, sources: []ingestSource{{id: planOther, root: planRoot, path: "Show/Season 01/e01.mkv"}}},
+		{id: planMovie, kind: "Movie", sources: []ingestSource{{id: planOther, root: planRoot, path: "film.mkv"}}},
+	}
+	in.episodeFolders[planSeason] = []ingestDir{seasonDir, seriesDir}
+	in.listings[ingestDir{planRoot, "Show/Season 01/.actors"}] = planListing("Show/Season 01/.actors", "Guest_Star.jpg", "Jane Doe.webp")
+	in.listings[ingestDir{planRoot, "Show/.actors"}] = planListing("Show/.actors", "jane_doe.jpg", "Main_Cast.png", "Main_Cast.jpg", "Twin.jpg", "TWIN.jpg", "notes.txt")
+	in.listings[ingestDir{planRoot, ".actors"}] = planListing(".actors", "Solo.jpg")
+	in.nfoFiles[ingestDir{planRoot, "Show/Season 01/thumbs/x.jpg"}] = ingestFile{path: "Show/Season 01/thumbs/x.jpg", size: 1, modified: 2}
+	in.cast[planEp] = ingestCast{dir: &seasonDir, actors: []domain.NFOActor{
+		{Name: "Guest Star"}, {Name: "Jane Doe"}, {Name: "Main Cast", Thumb: "thumbs/x.jpg"}, {Name: "Twin", Thumb: "https://img.example/twin.jpg"},
+		{Name: "Nobody", Thumb: "../../../escape.jpg"},
+	}}
+	in.cast[planMovie] = ingestCast{actors: []domain.NFOActor{{Name: "solo"}, {Name: "Other", Thumb: "relative.jpg"}}}
+	if got := castDirectories(in); len(got) != 3 || got[0] != (ingestDir{planRoot, "Show/Season 01/.actors"}) || got[1] != (ingestDir{planRoot, "Show/.actors"}) {
+		t.Fatalf("cast folders %v", got)
+	}
+	plan := planItemImages(in)
+	expectPlan(t, "episode", plan[planEp],
+		"Profile/0/local=Show/Season 01/.actors/Guest_Star.jpg",
+		// The episode folder's webp beats the series folder's jpg: nearest first.
+		"Profile/1/local=Show/Season 01/.actors/Jane Doe.webp",
+		// .jpg ranks before .png.
+		"Profile/2/local=Show/.actors/Main_Cast.jpg",
+		"Profile/2/nfo=Show/Season 01/thumbs/x.jpg",
+		"Profile/3/remote=https://img.example/twin.jpg")
+	if !plan[planEp].protected[ingestSlot{"Profile", 3, domain.ImageSourceLocal}] {
+		t.Fatal("an ambiguous headshot was not protected")
+	}
+	// Without an NFO folder a relative thumb has nothing to resolve against.
+	expectPlan(t, "movie in the root folder", plan[planMovie], "Profile/0/local=.actors/Solo.jpg")
+	if actorKey(" Jane  Doe ") != "jane__doe" || actorKey("Ünïcode Name") != "ünïcode_name" {
+		t.Fatal("actor key")
+	}
+}

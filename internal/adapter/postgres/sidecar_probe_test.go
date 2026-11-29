@@ -420,7 +420,7 @@ func TestSidecarProbeMigrationRoundTrip(t *testing.T) {
 	want := downgradeAboveMigration(t, f.jobFixture, "sidecar_probe")
 	jobMetricMigration(t, f.jobFixture, "down", want-1)
 	var gone bool
-	if err := f.s.Pool.QueryRow(f.ctx, `SELECT NOT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name='media_sidecar_tracks'
+	if err := f.s.Pool.QueryRow(f.ctx, `SELECT NOT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='media_sidecar_tracks'
  AND column_name IN ('probe_state','codec','paired_track_id','subtitle_kind')) AND to_regclass('media_sidecar_tracks_probe_pending_idx') IS NULL`).Scan(&gone); err != nil || !gone {
 		t.Fatal("downgrade left probe objects", err)
 	}

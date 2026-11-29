@@ -7426,7 +7426,7 @@ export type paths = {
                 query?: {
                     /** @description Required true when the slot already has an image; otherwise 400 confirmation_required. */
                     confirm?: boolean;
-                    /** @description Gallery position, as for /images. Only Backdrop (Fanart) and Chapter accept a non-zero index. */
+                    /** @description Gallery position, as for /images. Only Backdrop (Fanart), Chapter and Profile accept a non-zero index; a Profile index is the position of the actor in the item's actors fact. */
                     index?: number;
                 };
                 header?: never;
@@ -7560,7 +7560,7 @@ export type paths = {
                 query?: {
                     /** @description Required true; otherwise 400 confirmation_required. */
                     confirm?: boolean;
-                    /** @description Gallery position, as for /images. Only Backdrop (Fanart) and Chapter accept a non-zero index. */
+                    /** @description Gallery position, as for /images. Only Backdrop (Fanart), Chapter and Profile accept a non-zero index; a Profile index is the position of the actor in the item's actors fact. */
                     index?: number;
                     /** @description Delete only this source's row; omit for every row of the slot. */
                     source?: "local" | "nfo" | "remote" | "embedded" | "upload";
@@ -7668,7 +7668,7 @@ export type paths = {
         post: {
             parameters: {
                 query: {
-                    /** @description Gallery position, as for /images. Only Backdrop (Fanart) and Chapter accept a non-zero index. */
+                    /** @description Gallery position, as for /images. Only Backdrop (Fanart), Chapter and Profile accept a non-zero index; a Profile index is the position of the actor in the item's actors fact. */
                     index?: number;
                     /** @description The source kind whose row changes. */
                     source: "local" | "nfo" | "remote" | "embedded" | "upload";
@@ -7804,7 +7804,7 @@ export type paths = {
         post: {
             parameters: {
                 query: {
-                    /** @description Gallery position, as for /images. Only Backdrop (Fanart) and Chapter accept a non-zero index. */
+                    /** @description Gallery position, as for /images. Only Backdrop (Fanart), Chapter and Profile accept a non-zero index; a Profile index is the position of the actor in the item's actors fact. */
                     index?: number;
                     /** @description The source kind whose row changes. */
                     source: "local" | "nfo" | "remote" | "embedded" | "upload";
@@ -15041,7 +15041,7 @@ export type paths = {
         get?: never;
         put?: never;
         /**
-         * Queue an image refresh: fetch the remote artwork of the library's unlocked, non-manual remote image rows that have no stored content yet into the image store; 404 image_unavailable unless remote image fetching and the image store are configured, 409 job_busy while the library has an active job
+         * Queue an image refresh of the library's unlocked, non-manual image rows that have no stored content yet: remote rows are fetched into the image store where remote image fetching and the image store are configured; local and NFO rows are read in place from the library to record their size, format, digest and colors (G40.7). 404 image_unavailable when the image module is off, 409 job_busy while the library has an active job
          * @description Every request, including retained replay, checks live administrator authorization. Internal reader identities, absolute roots, hashes and original XML are never accepted as request parameters.
          */
         post: {
@@ -35857,7 +35857,7 @@ export type paths = {
                     format?: "jpeg" | "webp";
                     /** @description Maximum fitted height. The configured output dimension budget is also enforced. */
                     height?: number;
-                    /** @description Gallery position. Only Backdrop (Fanart) and Chapter accept a non-zero index. */
+                    /** @description Gallery position. Only Backdrop (Fanart), Chapter and Profile accept a non-zero index; a Profile index is the position of the actor in the item's actors fact (cast headshots). */
                     index?: number;
                     /** @description Omit to select the configured JPEG quality. Lossless WebP ignores it. */
                     quality?: number;
@@ -36002,7 +36002,7 @@ export type paths = {
                     format?: "jpeg" | "webp";
                     /** @description Maximum fitted height. The configured output dimension budget is also enforced. */
                     height?: number;
-                    /** @description Gallery position. Only Backdrop (Fanart) and Chapter accept a non-zero index. */
+                    /** @description Gallery position. Only Backdrop (Fanart), Chapter and Profile accept a non-zero index; a Profile index is the position of the actor in the item's actors fact (cast headshots). */
                     index?: number;
                     /** @description Omit to select the configured JPEG quality. Lossless WebP ignores it. */
                     quality?: number;
@@ -37225,7 +37225,7 @@ export type components = {
             /** Format: int64 */
             uncompared: number;
         };
-        /** @description Committed counters of an image refresh; every fetch is checkpointed. fetched stored content for a row, failed recorded a fetch failure (reason and retry time are kept per row, never the URL), deferred were still waiting for the retry time of an earlier failure of the same URL, skipped changed while they were fetched (locked, manual, another URL, content present or deleted) and were left alone. */
+        /** @description Committed counters of an image refresh; every row is checkpointed. fetched stored content for a row (downloaded, or read from its library file), failed recorded a failure (reason and retry time are kept per row, never the URL or path), deferred were still waiting for the retry time of an earlier failure of the same URL or file version, skipped changed while they were handled (locked, manual, another URL or file version, content present or deleted) and were left alone. */
         ImageRefreshJobState: {
             /** @description The last image row the job finished with; null before the first checkpoint. Rows are visited in ascending ID order and a resumed job continues after it. */
             cursorImageId: string | null;
