@@ -97,24 +97,37 @@ func TestNFOCommitFilesNeverCopySetIDBits(t *testing.T) {
 	}
 }
 
+// foreignOwnerForTest is an owner and group other than this process's that
+// the process may give a file: any as root, otherwise its own uid with a
+// supplementary group (the test is skipped without one).
+func foreignOwnerForTest(t *testing.T) (uid, gid int) {
+	t.Helper()
+	if os.Getuid() == 0 {
+		return 65534, 65534
+	}
+	groups, _ := os.Getgroups()
+	for _, g := range groups {
+		if g != os.Getegid() {
+			return os.Getuid(), g
+		}
+	}
+	t.Skip("needs root or a supplementary group to give the original another owner")
+	return 0, 0
+}
+
+// groupOnlyChown models an unprivileged member of the original's group:
+// any change of the owner is refused (EPERM), the group alone is set for real.
+func groupOnlyChown(file *os.File, uid, gid int) error {
+	if uid != -1 {
+		return &fs.PathError{Op: "fchown", Err: syscall.EPERM}
+	}
+	return file.Chown(uid, gid)
+}
+
 // P2-6: with the privilege to do so the copies take the original's owner and
 // group. Without root a supplementary group still proves the group path.
 func TestNFOCommitFilesRestoreOriginalOwnerWhenPermitted(t *testing.T) {
-	uid, gid := os.Getuid(), -1
-	if uid == 0 {
-		uid, gid = 65534, 65534
-	} else {
-		groups, _ := os.Getgroups()
-		for _, g := range groups {
-			if g != os.Getegid() {
-				gid = g
-				break
-			}
-		}
-		if gid < 0 {
-			t.Skip("needs root or a supplementary group to give the original another owner")
-		}
-	}
+	uid, gid := foreignOwnerForTest(t)
 	path, directory, original, replacement := commitFilesFixture(t)
 	if err := os.Chmod(filepath.Join(path, "movie.nfo"), 0o664); err != nil {
 		t.Fatal(err)
@@ -141,6 +154,44 @@ func TestNFOCommitFilesRestoreOriginalOwnerWhenPermitted(t *testing.T) {
 	}
 	if _, gotUID, gotGID := fileOwner(t, filepath.Join(path, "movie.nfo")); int(gotUID) != uid || int(gotGID) != gid {
 		t.Fatal("replaced target lost the original owner")
+	}
+}
+
+// P2-6: the main unprivileged deployment (Jelee in the library's group, as in
+// plex:media 0664) cannot take the original's owner but sets the group alone:
+// the copies keep the group and its bits instead of lowering them, and the
+// owner (this process) keeps read access.
+func TestNFOCommitFilesRestoreTheGroupAloneWithoutOwnerPrivilege(t *testing.T) {
+	withUmask(t, 0o022)
+	uid, gid := foreignOwnerForTest(t)
+	path, directory, original, replacement := commitFilesFixture(t)
+	if err := os.Chmod(filepath.Join(path, "movie.nfo"), 0o664); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Lchown(filepath.Join(path, "movie.nfo"), uid, gid); err != nil {
+		t.Fatal(err)
+	}
+	ops := nativeNFOWriteOperations()
+	ops.chown = groupOnlyChown
+	files, err := prepareNFOCommitFiles(context.Background(), directory, "movie.nfo", original, replacement, commitFileToken(), nfoCommitFilePersistence{
+		plan:  func(context.Context, nfoCommitFilePlan) error { return nil },
+		ready: func(context.Context, nfoCommitFiles) error { return nil },
+	}, ops)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := files.plan.names()
+	for _, name := range []string{names[1], names[3]} {
+		mode, gotUID, gotGID := fileOwner(t, filepath.Join(path, name))
+		if int(gotUID) != os.Getuid() || int(gotGID) != gid || mode != 0o664 {
+			t.Fatalf("%s %v %d:%d, want 0664 %d:%d", name, mode, gotUID, gotGID, os.Getuid(), gid)
+		}
+	}
+	if _, err := settleNFOCommitFiles(context.Background(), directory, *files, original.original, replacement.original, 1, nil, nativeNFOWriteOperations()); err != nil {
+		t.Fatal(err)
+	}
+	if mode, _, gotGID := fileOwner(t, filepath.Join(path, "movie.nfo")); int(gotGID) != gid || mode != 0o664 {
+		t.Fatalf("replaced target %v group %d, want 0664 group %d", mode, gotGID, gid)
 	}
 }
 
@@ -214,6 +265,38 @@ func TestRestoreNFOStageMetadataDegradesWithoutPrivilege(t *testing.T) {
 			restoreNFOStageMetadata(file, original, ops)
 			if got, _, _ := fileOwner(t, filepath.Join(dir, "stage")); got != test.want {
 				t.Fatalf("mode %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+// P2-6: when only the owner cannot be restored, fchown(-1, gid) still gives
+// the copy the original's group, so the group bits are kept rather than
+// lowered and the owner (this process) gets read access added.
+func TestRestoreNFOStageMetadataRestoresTheGroupAlone(t *testing.T) {
+	withUmask(t, 0o022)
+	_, gid := foreignOwnerForTest(t)
+	for _, test := range []struct {
+		name       string
+		mode, want os.FileMode
+	}{
+		{"group_write_kept", 0o664, 0o664},
+		{"group_only_access_kept", 0o060, 0o460},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := t.TempDir()
+			file, err := os.OpenFile(filepath.Join(dir, "stage"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = file.Close() }()
+			ops := nativeNFOWriteOperations()
+			ops.chown = groupOnlyChown
+			// Another user owns the original; its group is one this process may set.
+			original := fakeOriginalInfo{mode: test.mode, st: syscall.Stat_t{Uid: uint32(os.Getuid()) + 1, Gid: uint32(gid)}}
+			restoreNFOStageMetadata(file, original, ops)
+			if got, gotUID, gotGID := fileOwner(t, filepath.Join(dir, "stage")); got != test.want || int(gotGID) != gid || int(gotUID) != os.Getuid() {
+				t.Fatalf("%v %d:%d, want %v %d:%d", got, gotUID, gotGID, test.want, os.Getuid(), gid)
 			}
 		})
 	}
