@@ -199,3 +199,43 @@ func TestItemImageFileDescriberWaitsForASlot(t *testing.T) {
 		t.Fatal("after the slot freed", err)
 	}
 }
+
+// The per-file deadline can run out between a busy wait ending and the
+// next admission attempt. No slot was ever taken, so the outcome is busy,
+// not a timeout of a read that never started.
+func TestItemImageFileDescriberDeadlineWhileWaitingIsBusy(t *testing.T) {
+	source, scratch := imageSourceFixture(t)
+	options := processorTestOptions(scratch)
+	options.MaxConcurrent = 1
+	p := processorTestNew(t, options)
+	assetTestJPEG(t, filepath.Join(source.RootPath, "movie", "poster.jpg"), 16, 16, 9)
+	row := describeTestRow(t, source, "movie/poster.jpg")
+	if err := p.admit(); err != nil {
+		t.Fatal(err)
+	}
+	defer p.release()
+	waits := 0
+	// The timer wins the race with the deadline: the wait reports success
+	// only once the attempt's deadline has already passed.
+	wait := func(ctx context.Context, _ time.Duration) error {
+		waits++
+		<-ctx.Done()
+		return nil
+	}
+	d := &ItemImageFileDescriber{processor: p, deadline: 20 * time.Millisecond, busyWait: time.Millisecond, wait: wait}
+	_, err := d.DescribeItemImageFile(context.Background(), row)
+	var failure *domain.ImageFetchFailure
+	if !errors.As(err, &failure) || failure.Reason != domain.ImageFetchBusy || failure.Permanent || waits != 1 {
+		t.Fatal("deadline while waiting for a slot", err, waits)
+	}
+	// A cancelled job is still the job's own error.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancelWait := func(context.Context, time.Duration) error {
+		cancel()
+		return nil
+	}
+	d = &ItemImageFileDescriber{processor: p, deadline: time.Minute, busyWait: time.Millisecond, wait: cancelWait}
+	if _, err = d.DescribeItemImageFile(ctx, row); !errors.Is(err, context.Canceled) {
+		t.Fatal("cancelled while waiting", err)
+	}
+}
