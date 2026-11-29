@@ -126,7 +126,33 @@ func TestCompatEnvironment(t *testing.T) {
 	if err != nil || !c.EnableCompat || c.CompatServerID != "0123456789abcdef0123456789abcdef" {
 		t.Fatalf("valid compatibility settings rejected: %v", err)
 	}
+	// Delivery tickets (ADR 0015) are on unless switched off, by the
+	// environment or the configuration file; the environment wins.
+	if !c.CompatTicketsEnabled() {
+		t.Fatal("delivery tickets must default on")
+	}
+	for value, want := range map[string]bool{"false": false, "0": false, "true": true, "TRUE": true} {
+		if c, err = load(map[string]string{"JELEE_COMPAT_DELIVERY_TICKETS": value}); err != nil || c.CompatTicketsEnabled() != want {
+			t.Fatalf("JELEE_COMPAT_DELIVERY_TICKETS=%s: %v %v", value, c.CompatTicketsEnabled(), err)
+		}
+	}
+	for content, want := range map[string]bool{`{"compatDeliveryTickets":false}`: false, `{"compatDeliveryTickets":true}`: true, `{"compatDeliveryTickets":null}`: true, `{}`: true} {
+		if c, err = load(map[string]string{"JELEE_CONFIG": accountConfigFile(t, content)}); err != nil || c.CompatTicketsEnabled() != want {
+			t.Fatalf("%s: %v %v", content, c.CompatTicketsEnabled(), err)
+		}
+	}
+	if c, err = load(map[string]string{"JELEE_CONFIG": accountConfigFile(t, `{"compatDeliveryTickets":false}`), "JELEE_COMPAT_DELIVERY_TICKETS": "true"}); err != nil || !c.CompatTicketsEnabled() {
+		t.Fatalf("the environment does not win: %v", err)
+	}
+	if _, err := load(map[string]string{"JELEE_CONFIG": accountConfigFile(t, `{"compatDeliveryTickets":"no"}`)}); err == nil {
+		t.Fatal("a non-boolean compatDeliveryTickets accepted")
+	}
+	if (Config{}).CompatTicketsEnabled() != true {
+		t.Fatal("an unset switch is off")
+	}
 	for _, values := range []map[string]string{
+		{"JELEE_COMPAT_DELIVERY_TICKETS": "maybe"},
+		{"JELEE_COMPAT_DELIVERY_TICKETS": ""},
 		{"JELEE_COMPAT_ENABLED": "maybe"},
 		{"JELEE_COMPAT_SERVER_ID": "0123456789ABCDEF0123456789ABCDEF"},
 		{"JELEE_COMPAT_SERVER_ID": "0123456789abcdef0123456789abcde"},

@@ -22,12 +22,13 @@ type ticketSessionStore interface {
 // compatTicketPepperInfo labels the pepper derived from the master key.
 const compatTicketPepperInfo = "jelee-compat-ticket-pepper-v1"
 
-// compatTickets enables the compatibility layer's delivery tickets when the
-// backend can look a ticket's session up and the layer delivers media or
-// images; nil otherwise.
+// compatTickets enables the compatibility layer's delivery tickets when they
+// are switched on (compatDeliveryTickets, default on), the backend can look
+// a ticket's session up and the layer delivers media or images; nil
+// otherwise, which leaves the layer exactly as it was without tickets.
 func (s *Server) compatTickets(cfg config.Config, backend Backend, library *compat.LibraryOptions) *compat.TicketOptions {
 	store, ok := backend.(ticketSessionStore)
-	if !ok || library == nil || library.Delivery == nil && library.Images == nil {
+	if !cfg.CompatTicketsEnabled() || !ok || library == nil || library.Delivery == nil && library.Images == nil {
 		return nil
 	}
 	return &compat.TicketOptions{Pepper: compatTicketPepper(cfg), Now: s.accessNow, Session: s.compatTicketSession(store)}

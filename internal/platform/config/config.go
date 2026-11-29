@@ -80,6 +80,12 @@ type Config struct {
 	// layer (32 lowercase hex digits). Empty derives a stable value from
 	// allowedHosts.
 	CompatServerID string `json:"compatServerId"`
+	// CompatDeliveryTickets turns the compatibility layer's short-lived
+	// delivery tickets (ADR 0015) on or off; unset is on (see
+	// CompatTicketsEnabled). Off restores the exact earlier wire format and
+	// behavior: no ticket in any answer, and a player that sends no
+	// credential gets 401.
+	CompatDeliveryTickets *bool `json:"compatDeliveryTickets,omitempty"`
 	// EnableWebhooks runs the webhook deliverer and mounts its
 	// administration API (G12). It requires accounts and a master key.
 	EnableWebhooks bool           `json:"enableWebhooks"`
@@ -153,6 +159,13 @@ func LoadWith(lookup func(string) (string, bool)) (Config, error) {
 	}
 	if value, ok := lookup("JELEE_COMPAT_SERVER_ID"); ok {
 		c.CompatServerID = value
+	}
+	if value, ok := lookup("JELEE_COMPAT_DELIVERY_TICKETS"); ok {
+		enabled, err := strconv.ParseBool(value)
+		if err != nil {
+			return c, errors.New("invalid JELEE_COMPAT_DELIVERY_TICKETS")
+		}
+		c.CompatDeliveryTickets = &enabled
 	}
 	if value, ok := lookup("JELEE_WEB_DIR"); ok {
 		c.WebDir = value
@@ -419,6 +432,13 @@ func (c Config) Validate() error {
 
 func (c Config) RequestTimeout() time.Duration {
 	return time.Duration(c.RequestTimeoutSeconds) * time.Second
+}
+
+// CompatTicketsEnabled reports whether the compatibility layer issues and
+// accepts delivery tickets: compatDeliveryTickets or
+// JELEE_COMPAT_DELIVERY_TICKETS, on unless set to false.
+func (c Config) CompatTicketsEnabled() bool {
+	return c.CompatDeliveryTickets == nil || *c.CompatDeliveryTickets
 }
 
 func validCompatServerID(id string) bool {

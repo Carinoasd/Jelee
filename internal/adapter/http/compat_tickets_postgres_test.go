@@ -186,6 +186,23 @@ func TestCompatDeliveryTicketsPostgres(t *testing.T) {
 	refused("other master key", ranged(leakHandlerWith(t, store, rekeyed, passwords), stream))
 	later := leakHandlerWithAccounts(t, store, cfg, passwords, progress, leakRenderer{}, accounts, WithAccessClock(func() time.Time { return leakNow.Add(25 * time.Hour) }))
 	refused("expired", ranged(later, stream))
+	// Switched off (compatDeliveryTickets=false), an instance answers as
+	// before tickets existed: no ticket in any answer, none accepted, and
+	// credentials play as they always did.
+	off, disabled := cfg, false
+	off.CompatDeliveryTickets = &disabled
+	plain := leakHandlerWith(t, store, off, passwords)
+	body := `{"UserId":"` + leakWire(viewer) + `","AutoOpenLiveStream":true,"DeviceProfile":` + string(profile) + `}`
+	if w := serve(plain, http.MethodPost, "/compat/Items/"+itemWire+"/PlaybackInfo", body, authOf(token)); w.Code != http.StatusOK ||
+		strings.Contains(w.Body.String(), `"ETag"`) || strings.Contains(w.Body.String(), "?tag=") || strings.Contains(w.Body.String(), "jt1.") ||
+		!strings.Contains(w.Body.String(), `"DeliveryUrl":"/Videos/`+itemWire+`/`+sourceWire+`/Subtitles/0/0/Stream.srt"`) {
+		t.Fatalf("PlaybackInfo switched off: %d %s", w.Code, w.Body.String())
+	}
+	refused("switched off", ranged(plain, stream))
+	refused("switched off subtitle", serve(plain, http.MethodGet, "/compat"+delivery, "", exo()))
+	if w := serve(plain, http.MethodGet, "/compat/Videos/"+itemWire+"/stream?static=true", "", authOf(token)); w.Code != http.StatusOK || sha256.Sum256(w.Body.Bytes()) != sha256.Sum256(original) {
+		t.Fatalf("credentials switched off: %d", w.Code)
+	}
 
 	// A changed ticket and another item's route are refused.
 	raw, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(tag, "jt1."))
