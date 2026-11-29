@@ -48,7 +48,7 @@
 | G41.1：所有异步工作统一走任务队列与 worker pool | 改为“有界、可观测、可取消”即满足：每类异步工作有并发上限、有指标与日志、随生命周期取消，不强求进同一张 `jobs` 表 | 第 12 阶段 D5 的决定 E19（[验证清单](owner-verification-queue.md)）：Webhook 投递、统计汇总、进度 flush 若写 `jobs` 表，一天约多出 8.6 万行并让该媒体库的扫描收到 409，只能走任务执行器的背景工作线；这正是“统一队列”字面要求与可用性冲突的证据 |
 | G26、G41.10、G42.10 的硬件绑定数字（P95 ≤ 200ms、CPU 降低 ≥20%、50 万条目／10 万图片、≥24 小时曲线等） | 改为“提供可复现命令与基线文件，数字由拥有者机器产生”：仓库交付基准、压测与长测的命令、数据集生成器和基线文件格式，验收数字以拥有者在目标硬件上的运行结果为准 | 这些数字取决于 CPU、磁盘与数据集；开发机与 CI runner 的结果不能代表目标硬件（`docs/perf-report.md`、`bench-regression` 只比同机前后），实施方无法在拥有者机器上产出验收值 |
 | G45.1：开发者模式需四重门槛（环境变量＋配置文件＋CLI 一次性令牌＋仅环回入口） | 可降为两重：环境变量 `JELEE_DEV_MODE=true` 加仅环回的入口（或一次性令牌其一），其余保留为可选加固 | 四重门槛在容器部署中需要同时改镜像环境、挂载配置、进容器执行 CLI 再从环回访问，操作成本高而安全增益有限：环回限制已排除远程开启，生产态的 Host／SSRF／ACL 保护不因开发者模式解除（见“已采用的保守解释”的 G45 一行） |
-| G30.1：golangci-lint 启用 errcheck、staticcheck、govet、revive、gosec、bodyclose、contextcheck 七个 linter | 允许挑子集或调整规则：新代码仍须零新发现，但 revive 的风格类规则（导出注释、命名）可以关闭，不再要求存量清零 | 现况基线 linux 2,037 条、windows 1,997 条（`tools/lint-baseline/`），其中 revive 约 1,510 条（约八成是 `exported` 导出注释规则）、errcheck 约 450 条、gosec 约 65 条；风格类条目清零成本高而不提供缺陷证据 |
+| G30.1：golangci-lint 启用 errcheck、staticcheck、govet、revive、gosec、bodyclose、contextcheck 七个 linter | 允许挑子集或调整规则：新代码仍须零新发现，但 revive 的风格类规则（导出注释、命名）可以关闭，不再要求存量清零 | 现况基线 linux 1,753 条、windows 1,746 条（第 14 阶段 S14-7 清理前为 2,037／1,997 条）（`tools/lint-baseline/`），其中 revive 约 1,510 条（约八成是 `exported` 导出注释规则）、errcheck 约 450 条、gosec 约 65 条；风格类条目清零成本高而不提供缺陷证据 |
 
 ## 提交身份
 

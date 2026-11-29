@@ -1,3 +1,21 @@
+## 2026-11-28 Claude 接續：第 14 階段（S0 收尾 PR 鏈與 S14-1～S14-7）
+
+**PR 鏈（S0）。** #112 先前 CI 失敗的 `test-race-postgres-shard SHARD=2/4` 在雲端 PG 16 連跑兩次都通過（s13 鏈尾 224 測試 1335 秒、#112 精確 head 220 測試 2202 秒），10/31 的失敗沒有重現，未找到真 bug。2026-11-28 重跑時 CI 在 `bootstrap-runtime`／`bootstrap-matroska` 失敗，根因是 Debian 13 當天的點版本把釘選的 zlib1g、libssl3t64、libcurl4t64、libpng16-16t64 從 deb.debian.org pool 移除（CDN 節點逐步同步，所以先是間歇性 HTTPError、之後 404）。修法都推到 #112：`runtime-tools` 失敗時印原因碼、對暫時性錯誤整輪重試；`matroska-tools`、`ocr-tools` 支援 `mirrorURLs`；全部 63 個 Debian 釘選檔加上實際下載比對過 SHA-256 的 snapshot.debian.org 鏡像；`.tools` 快取鍵改 `jelee-tools-v2-` 前綴（見[CI 並行控制](ci-concurrency.md)）。A5 視覺基線取自 #112 CI run 46185749679 的產物（只含四頁、14 張更新）後 CI 全綠，#112 以 merge commit 合入 master（`c449ded146`）。master 合回鏈尾 `feat/s13-wrapup` 時另修兩個在 CI 負載下才出現的失敗：字幕 OCR 在快取未命中與排入之間的真競態（`17a0db75de`，重複計入完成）、訪客語句數測試跨分鐘邊界時重測（`7f1752655d`，產品行為符合 G48.6）。鏈尾 #129 CI（run 46197099045，head `17a0db75de`）全綠後，#113～#129 依序以 merge commit 合入 master（#113 `4c79567322` … #129 `571167d9c2`）。中間分支因各自缺 #112 的修正，合併前由前一個分支依序 merge 進來（只有 `CHANGELOG.md` 同位置新增條目與 `feat/s13-guards` 的 `Makefile` `.PHONY` 行衝突，前者兩邊條目都保留、後者兩個目標都保留）；最後的 `feat/s13-wrapup` 與 `17a0db75de` 的樹逐位元相同（`git diff` 為空），master 現在的樹即 CI 全綠的那棵。中間分支這些 merge 觸發的重跑在合併後取消，未逐一等完。
+
+**第 14 階段（疊接 PR #130 ← #131 ← #133 ← #136 ← #132 ← #134 ← #135 ← 收尾 PR）。**
+- S14-1 #130：過時文件（deployment 探索埠、storage-layout、toolchain、git-workflow、verification-report）。
+- S14-2 #131：`make vuln-check`／`dependency-audit.yml`（govulncheck v1.9.0 獨立模組、npm audit 正式依賴），升 `golang.org/x/net` v0.62.0、`vue-i18n` 11.4.24；15 個標準庫漏洞待 go1.27.4（E22，接受到 2027-01-31）。
+- S14-5 #133：客戶端管控按媒體庫（只限拒絕、經統一過濾器隱藏）與使用者群組範圍，遷移 000115。另含 Windows 工具身分診斷清理重試（`88c86f4c9f`）。
+- S14-3 #136：`image_refresh` 就地補填 local／nfo 圖片內容；演員頭像 `Profile/N`；遷移 000116；兩個遷移測試的系統目錄查詢限定 schema。另修 #132 CI 抓到的真競態（`467c193e77`）：等待處理槽時單檔期限若在等待結束與下一次准入之間到期，原本記為 `timeout`，現在沒取得處理槽一律記為 `busy`（確定性重演測試、反向驗證、3 核滿載 `-race -count=200` 全過）。
+- S14-4 #132：開發者模式再接 5 個開關、5 個附理由不接。
+- S14-6 #134：任務頁、媒體庫元資料設定、人工元資料、使用者設定檔匯入匯出。管理導覽多兩個連結，六個管理頁 24 張視覺基線取自 CI 產物 `web-e2e-46198751193`（`88f6938264`），並與 #134 自己的 `web-e2e-46198753833` 逐像素相同；桌面寬度下部分管理頁導覽換成兩行（外觀小問題，未改版面）。
+- S14-7 #135：lint 基線 linux 2,037→1,753、windows 1,997→1,746（合入 S14-5 後再移除已修正的一條，`c5345a8bf2`），補 naming table 用例。
+每個分支都經過獨立審查工作流程（每項發現兩位懷疑者驗證），確認的問題都用新提交修正並做反向驗證。追溯矩陣狀態不變（24 完成、312 部分完成），因為都還缺實機或真實環境驗收；新驗證項 B32–B35、C55–C57、D58–D62、E22。
+
+**接續。** (1) #113～#129 已合入 master（見上）；#130 的 base 已改為 master；(2) 管理頁視覺基線已依 CI 產物更新（見上）；(3) 第 14 階段 PR 依疊接順序合併；(4) 擁有者：A1、A2、B、C、D 系列與 E22。
+
+---
+
 ## 2026-10-28 Claude 接續：schema86 NFO 寫回清理與容量回收
 
 設計見 [nfo-commit-cleanup.md](nfo-commit-cleanup.md)，完成 [擁有者任務一](owner-dev-tasks.md)。新增每個 token 一列的清理租約（epoch 接手）與不可改刪的清理紀錄；有紀錄的 token 不再計入 attempt 全域容量（256 筆／1 GiB）。`nfo.Writer.CleanNFOWriteCommitFiles` 持 NFO 檔案鎖，只刪除身分與持久紀錄相同的 commit 名稱，以及身分等於先前已結算計畫原目標的 `-backup-evicted`；其他物件保留並計數。`jobs.Runner` 的恢復迴圈每輪結束後清理已收尾的 token。
