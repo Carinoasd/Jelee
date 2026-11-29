@@ -146,10 +146,11 @@ func SecretKey(key string) bool {
 // secretValue reports values that are secret whatever their key: password
 // hashes, otpauth URIs (they carry the TOTP secret), authorization headers,
 // connection strings with credentials, and the opaque token formats the
-// server issues.
+// server issues, the compatibility layer's delivery tickets ("jt1.", ADR
+// 0015) included.
 func secretValue(s string) bool {
 	lower := strings.ToLower(strings.TrimSpace(s))
-	for _, prefix := range []string{"$argon2", "otpauth:", "bearer ", "basic ", "jdm_", "whsec_"} {
+	for _, prefix := range []string{"$argon2", "otpauth:", "bearer ", "basic ", "jdm_", "whsec_", "jt1."} {
 		if strings.HasPrefix(lower, prefix) {
 			return true
 		}
@@ -218,8 +219,10 @@ var (
 	// a statement template, which carry no value and keep statements
 	// readable.
 	placeholderPattern = regexp.MustCompile(`^(\$[0-9]+|\?)$`)
-	// opaquePattern finds the token formats the server issues and otpauth URIs.
-	opaquePattern = regexp.MustCompile(`(?i)\b(jdm_[0-9a-f]+|whsec_[A-Za-z0-9_-]+|otpauth://\S+|\$argon2[^\s'"]*)`)
+	// opaquePattern finds the token formats the server issues and otpauth
+	// URIs. A delivery ticket is found inside a URL's tag member and after
+	// the content part of an image tag too.
+	opaquePattern = regexp.MustCompile(`(?i)\b(jdm_[0-9a-f]+|whsec_[A-Za-z0-9_-]+|jt1\.[A-Za-z0-9_-]{40,}|otpauth://\S+|\$argon2[^\s'"]*)`)
 )
 
 // MaskSecretText masks secrets inside free text such as a SQL statement:
