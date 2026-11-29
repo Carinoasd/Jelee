@@ -1086,7 +1086,7 @@ func estimateImageBytes(input inspectedImage, width, height int, sourceBytes, ou
 	if !ok {
 		return 0, domain.ErrImageTooLarge
 	}
-	// Go 1.27.1 PNG: full 8-byte pixels, plus all Adam7 pass images (their
+	// Go 1.27 PNG: full 8-byte pixels, plus all Adam7 pass images (their
 	// disjoint pixels total <= original pixels), and two rows for every pass.
 	// JPEG: padded planes and progressive [64]int32 coefficients per MCU.
 	// WebP/GIF/BMP/TIFF: see estimateAdditionalFormatBytes.

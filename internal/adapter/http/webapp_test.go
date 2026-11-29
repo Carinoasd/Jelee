@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -232,6 +233,34 @@ func TestWebAppTypesIgnorePlatformMIMETable(t *testing.T) {
 	w := webGet(webHandler(t, webFixture(t)), "GET", "/assets/index-B3x_9kQd.js")
 	if w.Code != 200 || w.Header().Get("Content-Type") != "text/javascript; charset=utf-8" {
 		t.Fatalf("%d %q", w.Code, w.Header().Get("Content-Type"))
+	}
+}
+
+// TestWebAppIgnoresOverlongRangeList pins the Go 1.27.2 fix for
+// GO-2026-6609 (E22): ServeContent ignores a Range header that lists more
+// than 200 ranges instead of building one multipart part per range, so an
+// anonymous request for a static asset cannot amplify CPU and bandwidth.
+func TestWebAppIgnoresOverlongRangeList(t *testing.T) {
+	dist := t.TempDir()
+	body := strings.Repeat("0123456789", 64)
+	writeFile(t, filepath.Join(dist, "index.html"), indexBody)
+	writeFile(t, filepath.Join(dist, "assets", "index-B3x_9kQd.js"), body)
+	h := webHandler(t, dist)
+	parts := make([]string, 201)
+	for i := range parts {
+		parts[i] = strconv.Itoa(i) + "-" + strconv.Itoa(i)
+	}
+	for _, test := range []struct{ ranges, status int }{{2, 206}, {200, 206}, {201, 200}} {
+		r := httptest.NewRequest("GET", "http://localhost/assets/index-B3x_9kQd.js", nil)
+		r.Header.Set("Range", "bytes="+strings.Join(parts[:test.ranges], ","))
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Code != test.status {
+			t.Errorf("%d ranges: status %d, want %d", test.ranges, w.Code, test.status)
+		}
+		if test.status == http.StatusOK && w.Body.String() != body {
+			t.Errorf("%d ranges: body is not the whole file", test.ranges)
+		}
 	}
 }
 

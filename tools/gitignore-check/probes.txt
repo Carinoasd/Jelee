@@ -34,7 +34,7 @@ kept internal/domain/release.go
 kept scripts/release.py
 
 # 2. Toolchain and local installs
-ignored .tools/go/1.27.1/linux-amd64/go/bin/go
+ignored .tools/go/1.27.4/linux-amd64/go/bin/go
 ignored .tools
 ignored .bin/go.cmd
 ignored .venv/bin/python

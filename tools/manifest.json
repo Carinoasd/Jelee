@@ -1,19 +1,19 @@
 {
   "schemaVersion": 1,
   "metadataSource": "https://go.dev/dl/?mode=json",
-  "verifiedOn": "2026-09-30",
+  "verifiedOn": "2026-11-29",
   "containerBuildDependencies": [
     {
       "name": "golang-build-image",
-      "version": "1.27.1-alpine3.24",
+      "version": "1.27.4-alpine3.24",
       "purpose": "Container build stage only; not included in the scratch runtime image",
       "source": "https://hub.docker.com/_/golang",
-      "sourceRevision": "https://github.com/docker-library/golang/tree/c4664da1bd8d0cbc975460744d90c031b409c215/1.27/alpine3.24",
-      "image": "golang:1.27.1-alpine@sha256:8a5910f31396cd4d89662f56c68b3ae31d374308270a1c3bd96672ee5ed43414",
-      "sha256": "8a5910f31396cd4d89662f56c68b3ae31d374308270a1c3bd96672ee5ed43414",
+      "sourceRevision": "https://github.com/docker-library/golang/tree/6aa5c5f09346fb65fdefa941a23eb3cb25ba7b1a/1.27/alpine3.24",
+      "image": "golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280",
+      "sha256": "70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280",
       "platformDigests": {
-        "linux-amd64": "sha256:cd9a32216aee5667f957a62d13a10032a63fd58e14b3f3d9cc8c2122f501e95e",
-        "linux-arm64": "sha256:092dd976c2202d32342b9517d6ff22c2dfd89f66c914aed205fed0643ee4a240"
+        "linux-amd64": "sha256:ea30e25680a5470bac02b08bb0e0a735fb75bd0ab7d431b9b95ee0abef362586",
+        "linux-arm64": "sha256:e8e55b7bf3a0faeba720580aa7e4acc04d516e424a5b275eee4f55e98f28dffd"
       },
       "license": "BSD-3-Clause (Go); Alpine packages retain their individual licenses",
       "attribution": "The Go Authors and Docker Official Images maintainers",
@@ -2873,7 +2873,7 @@
   "tools": [
     {
       "name": "go",
-      "version": "1.27.1",
+      "version": "1.27.4",
       "purpose": "Build, format, vet, test and measure coverage of the Go server",
       "required": true,
       "license": "BSD-3-Clause",
@@ -2881,31 +2881,31 @@
       "homepage": "https://go.dev/",
       "platforms": {
         "windows-amd64": {
-          "url": "https://go.dev/dl/go1.27.1.windows-amd64.zip",
-          "sha256": "a3911b5e0e1b1053f25ed0675f4c1c6aad1e2bfcf253df2b9be4caabd2edd95d",
+          "url": "https://go.dev/dl/go1.27.4.windows-amd64.zip",
+          "sha256": "178ab98950ac69ab25069307dc6ade79f3816e414cce95b4da166a115cde1e7e",
           "archive": "zip",
-          "installPath": "go/1.27.1/windows-amd64",
+          "installPath": "go/1.27.4/windows-amd64",
           "executable": "go/bin/go.exe"
         },
         "windows-arm64": {
-          "url": "https://go.dev/dl/go1.27.1.windows-arm64.zip",
-          "sha256": "13b69b87bb0e83f96bc68560a8cace7f0343b1e03469f1110ea18d17e3234069",
+          "url": "https://go.dev/dl/go1.27.4.windows-arm64.zip",
+          "sha256": "9e7a72565792b8ab370b37ac9ac109799237abacb39ff2f541c438b963c0cc64",
           "archive": "zip",
-          "installPath": "go/1.27.1/windows-arm64",
+          "installPath": "go/1.27.4/windows-arm64",
           "executable": "go/bin/go.exe"
         },
         "linux-amd64": {
-          "url": "https://go.dev/dl/go1.27.1.linux-amd64.tar.gz",
-          "sha256": "63d339f0da5ab53635a56f2490a7984dfe12dfcff22ad749f63edaf590168445",
+          "url": "https://go.dev/dl/go1.27.4.linux-amd64.tar.gz",
+          "sha256": "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840",
           "archive": "tar.gz",
-          "installPath": "go/1.27.1/linux-amd64",
+          "installPath": "go/1.27.4/linux-amd64",
           "executable": "go/bin/go"
         },
         "linux-arm64": {
-          "url": "https://go.dev/dl/go1.27.1.linux-arm64.tar.gz",
-          "sha256": "3450b45a3f9ee8568792736a5c5e70a1f2e9b36c35a8f74958c03e51d7d92bec",
+          "url": "https://go.dev/dl/go1.27.4.linux-arm64.tar.gz",
+          "sha256": "3392582988a273a87ab5043ee1b2c9c17a2c3c00580bf9326c47a2e0aaaeac92",
           "archive": "tar.gz",
-          "installPath": "go/1.27.1/linux-arm64",
+          "installPath": "go/1.27.4/linux-arm64",
           "executable": "go/bin/go"
         }
       }

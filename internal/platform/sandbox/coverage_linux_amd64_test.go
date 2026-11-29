@@ -178,7 +178,7 @@ func captureChildCoverage(t *testing.T, command *exec.Cmd, destination, id strin
 	if json.Unmarshal(stdout.Bytes(), &coverage) != nil || len(coverage.Meta) < 56 || len(coverage.Counters) < 32 || !bytes.Equal(coverage.Meta[:4], []byte{0, 'c', 'v', 'm'}) {
 		t.Fatal("missing actual child coverage snapshot")
 	}
-	// Go 1.27.1 MetaFileHeader stores the 16-byte hash at offset 24. Preserve
+	// Go 1.27 MetaFileHeader stores the 16-byte hash at offset 24. Preserve
 	// the original bytes emitted by runtime/coverage; do not rewrite counters.
 	hash := hex.EncodeToString(coverage.Meta[24:40])
 	if err := os.MkdirAll(destination, 0700); err != nil {

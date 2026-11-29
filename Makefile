@@ -1,4 +1,4 @@
-GO_VERSION := 1.27.1
+GO_VERSION := 1.27.4
 export PATH := $(CURDIR)/.bin:$(PATH)
 GO := $(CURDIR)/.bin/go
 PYTHON := python3

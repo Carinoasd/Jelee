@@ -11,7 +11,7 @@
 # nothing from the OCR packages is executed during the build.
 ARG JELEE_IMAGE=jelee:local
 
-FROM golang:1.27.1-alpine@sha256:8a5910f31396cd4d89662f56c68b3ae31d374308270a1c3bd96672ee5ed43414 AS verify
+FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS verify
 WORKDIR /src
 ENV GOTOOLCHAIN=local CGO_ENABLED=0 GOFLAGS=-mod=readonly
 COPY go.mod go.sum ./
