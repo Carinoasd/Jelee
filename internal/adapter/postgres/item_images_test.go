@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -714,5 +715,99 @@ func TestItemImageSummariesSelectAndAuthorize(t *testing.T) {
 		if err := call(); err != domain.ErrInvalid {
 			t.Fatalf("%s: %v", name, err)
 		}
+	}
+}
+
+// Only rows served from the image store keep a stored original from being
+// reclaimed (G40.5): an upload, a fetched remote image, an embedded cover and
+// an NFO URL row with content count; a local or NFO row that names a library
+// file does not, even when its file has the same bytes as a stored original.
+// The SQL predicate agrees with domain.ItemImageStoreBacked on every row.
+func TestUnreferencedImageOriginalsCountsStoreBackedRows(t *testing.T) {
+	f, uploadItem := itemImageFixture(t)
+	digest := func(label string) (value [32]byte) {
+		copy(value[:], itemImageDigest(label))
+		return value
+	}
+	dU, dR, dE, dL, dN, dNU, dShared, dX := digest("upload"), digest("remote"), digest("embedded"), digest("local"), digest("nfo file"),
+		digest("nfo url"), digest("shared"), digest("nothing")
+	if _, err := f.s.UploadItemImage(f.ctx, f.a, domain.ItemImageInput{ItemID: uploadItem, Type: "Primary", Content: itemImageContent("upload")}, false); err != nil {
+		t.Fatal("upload row", err)
+	}
+	remote := itemImageRemote(metadataItem(t, f), domain.ImageSourceRemote, "https://art.example/remote.jpg")
+	remote.Content = itemImageContent("remote")
+	itemImageUpsert(t, f, remote)
+	itemImageUpsert(t, f, domain.ItemImageInput{ItemID: metadataItem(t, f), Type: "Primary", SourceKind: domain.ImageSourceEmbedded,
+		RootID: f.registration.RootID, RelativePath: "movie/Film.mkv", Content: itemImageContent("embedded")})
+	local := itemImageLocal(f, metadataItem(t, f), "poster.jpg")
+	local.Content = itemImageContent("local")
+	itemImageUpsert(t, f, local)
+	itemImageUpsert(t, f, domain.ItemImageInput{ItemID: metadataItem(t, f), Type: "Primary", SourceKind: domain.ImageSourceNFO,
+		RootID: f.registration.RootID, RelativePath: "movie/folder.jpg", Content: itemImageContent("nfo file")})
+	nfoURL := itemImageRemote(metadataItem(t, f), domain.ImageSourceNFO, "https://art.example/nfo.jpg")
+	nfoURL.Content = itemImageContent("nfo url")
+	itemImageUpsert(t, f, nfoURL)
+	shared := itemImageLocal(f, metadataItem(t, f), "poster.jpg")
+	shared.Content = itemImageContent("shared")
+	itemImageUpsert(t, f, shared)
+	if _, err := f.s.UploadItemImage(f.ctx, f.a, domain.ItemImageInput{ItemID: metadataItem(t, f), Type: "Primary", Content: itemImageContent("shared")}, false); err != nil {
+		t.Fatal("shared upload row", err)
+	}
+
+	got, err := f.s.UnreferencedImageOriginals(f.ctx, [][32]byte{dU, dR, dE, dL, dN, dNU, dShared, dX, dL})
+	want := [][32]byte{dL, dN, dX}
+	slices.SortFunc(want, func(a, b [32]byte) int { return bytes.Compare(a[:], b[:]) })
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("unreferenced originals %x, want %x (%v)", got, want, err)
+	}
+	if got, err := f.s.UnreferencedImageOriginals(f.ctx, nil); got != nil || err != nil {
+		t.Fatal("no candidates", got, err)
+	}
+	if got, err := f.s.UnreferencedImageOriginals(f.ctx, make([][32]byte, domain.ImageOriginalReferenceLimit)); err != nil || len(got) != 1 {
+		t.Fatal("a full batch of candidates", len(got), err)
+	}
+	if _, err := f.s.UnreferencedImageOriginals(f.ctx, make([][32]byte, domain.ImageOriginalReferenceLimit+1)); !errors.Is(err, domain.ErrInvalid) {
+		t.Fatal("an unbounded batch of candidates", err)
+	}
+
+	rows, err := f.s.Pool.Query(f.ctx, `SELECT g.source_kind,g.root_id IS NOT NULL,`+itemImageStoreBacked+` FROM item_images g`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	shapes := map[string]bool{}
+	for rows.Next() {
+		var kind string
+		var hasRoot, backed bool
+		if err := rows.Scan(&kind, &hasRoot, &backed); err != nil {
+			t.Fatal(err)
+		}
+		if backed != domain.ItemImageStoreBacked(kind, hasRoot) {
+			t.Errorf("SQL and domain disagree on a %s row with root=%t: SQL says %t", kind, hasRoot, backed)
+		}
+		shapes[fmt.Sprintf("%s/%t", kind, hasRoot)] = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(shapes) != 6 {
+		t.Fatalf("every schema-valid row shape must be checked: %v", shapes)
+	}
+}
+
+// HasItemImages tells the image store whether the database knows any image
+// at all: a fresh database has no item_images row, and any row counts, a
+// library file's row included, since it shows the catalog is in place.
+func TestHasItemImagesPostgres(t *testing.T) {
+	f, item := itemImageFixture(t)
+	if present, err := f.s.HasItemImages(f.ctx); err != nil || present {
+		t.Fatal("a database without image rows reported images", present, err)
+	}
+	itemImageUpsert(t, f, itemImageLocal(f, item, "poster.jpg"))
+	if present, err := f.s.HasItemImages(f.ctx); err != nil || !present {
+		t.Fatal("a database with a library image row reported none", present, err)
+	}
+	if _, err := f.s.HasItemImages(nil); !errors.Is(err, domain.ErrInvalid) {
+		t.Fatal("a nil context", err)
 	}
 }

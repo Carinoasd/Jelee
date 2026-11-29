@@ -39,7 +39,7 @@
 - **意義**：`volume` 標籤所指目錄的檔案系統可用空間低於 10%。`volume` 是設定鍵名，與 `jelee-cli doctor` 的磁碟檢查相同：`tempdir`、`images.tempRoot`、`images.storeRoot`、`logging.file`（日誌目錄）。
 - **確認**：`jelee-cli doctor --checks disk` 會列出同一目錄的 `disk_space_low`／`disk_space_critical`；在主機上 `df -h` 該目錄。
 - **處置**：
-  - `images.storeRoot`：調低 `images.storeOriginalBytes`／`images.storeVariantBytes` 讓存放區淘汰（存放區是可重建的快取，不要手動刪除其中檔案），或擴充磁碟。
+  - `images.storeRoot`：調低 `images.storeVariantBytes` 讓存放區淘汰變體（變體是可重建的快取）。調低 `images.storeOriginalBytes` **不會**釋放空間，也不可用來釋放空間：它只是原圖的軟上限，原圖（管理員上傳、抓取到的遠端圖片、內嵌封面與章節圖）是唯一副本，從不被淘汰。用 `jelee_images_store_usage_bytes{class="original"}` 與 `{class="variant"}` 判斷是哪一類佔用空間；絕不要手動刪除 `originals/` 或 `released/` 裡的檔案（`variants/` 可在停機時刪除）：不再被引用的原圖由背景工作 `image_original_sweep` 依資料庫引用回收：沒有引用、且 24 小時內沒有寫入或認領的原圖在下一次回收（每 6 小時一次）移入 `released/`，移入 7 天後仍無引用才刪除（`jelee_images_store_released_total`、`jelee_images_store_reclaimed_total`），不需要手動清理；仍被引用的原圖佔滿時請擴充磁碟。日誌出現 WARN `image_original_sweep_skipped` 時，回收因資料庫一列圖片都沒有而暫停（全新或接錯的資料庫、元資料匯入尚未執行）：先確認 `JELEE_DATABASE_URL` 指向正確的資料庫，見[備份與還原](backup-restore.md#典型用法)。資料庫正確、只是圖片列已全部刪除時也會這樣（例如媒體庫沒有本機、NFO 或內嵌圖片，而唯一一張上傳圖片被刪除；或刪除了最後一個媒體庫，圖片列隨條目一起刪除）：這是預期的狀態，存放區分不出它和接錯的資料庫，所以每 6 小時記一次這則 WARN；不再被引用的原圖暫時留在 `originals/`／`released/`，不會遺失，只是空間不會釋放。資料庫一有任何圖片列（上傳、抓取遠端圖片、掃描到有圖片的媒體庫），回收就自動恢復：`originals/` 裡的原圖照上述規則移入 `released/` 並在 7 天後刪除，暫停前已在 `released/` 的原圖從原本移入的時間算起滿 7 天就刪除。在那之前不需要處理；要早點收回空間時，先確認資料庫正確，再為任一條目上傳一張圖片並保留它，回收即恢復。不要為了消除這則 WARN 手動刪除這兩個目錄裡的檔案。
   - `images.tempRoot`／`tempdir`：確認沒有其他程序佔用；Jelee 的暫存檔在請求結束時清除，殘留可在服務停止後刪除。
   - `logging.file`：調低 `logging.file.maxBackups`／`maxSizeMB` 或改用外部日誌。
 - **回復驗證**：`jelee_storage_available_bytes / jelee_storage_size_bytes` 回到 10% 以上，doctor 的 disk 檢查為 ok，告警解除。
@@ -103,8 +103,8 @@
 
 ### JeleeBackgroundJobFailing
 
-- **意義**：某個背景工作（`webhook_delivery`、`watch_stats_aggregation`、`playback_progress_flush`、`subtitle_ocr`，見[背景工作](jobs-api.md#背景工作)）在所有實例上連續 30 分鐘只有失敗、沒有成功。Webhook 不再送出、觀看統計不再更新，或播放進度只留在記憶體（實例重啟會失去）。`subtitle_ocr` 佇列空時每 5 秒有一次成功的空執行，單一壞檔的失敗不會觸發；觸發時通常是取叢集鎖的資料庫不可用，或 Tesseract 執行環境整體失效。
-- **確認**：`jelee_jobs_background_runs_total` 依 `kind`、`outcome` 看失敗與跳過；服務日誌中該元件的警告：`webhook delivery round failed`、`watch statistics aggregation failed`、`playback progress flush failed`、`subtitle OCR job failed`（`code` 為 `subtitle_ocr_*`），以及 `background_lock_unavailable`（取叢集鎖時資料庫不可用）。`jelee_db_pool_connections_acquired` 是否已滿。只有 `skipped` 增加而沒有失敗時不會觸發：那是另一個實例在跑（叢集單例），或共用配額滿（`jelee_resources_waiting`）。
+- **意義**：某個背景工作（`webhook_delivery`、`watch_stats_aggregation`、`playback_progress_flush`、`subtitle_ocr`、`image_original_sweep`，見[背景工作](jobs-api.md#背景工作)）在所有實例上連續 30 分鐘只有失敗、沒有成功。Webhook 不再送出、觀看統計不再更新，播放進度只留在記憶體（實例重啟會失去），或不再被引用的圖片原圖沒有回收（只會延後回收，不會刪除任何東西）。`image_original_sweep` 每 6 小時才執行一次，一次失敗就可能短暫觸發。`subtitle_ocr` 佇列空時每 5 秒有一次成功的空執行，單一壞檔的失敗不會觸發；觸發時通常是取叢集鎖的資料庫不可用，或 Tesseract 執行環境整體失效。
+- **確認**：`jelee_jobs_background_runs_total` 依 `kind`、`outcome` 看失敗與跳過；服務日誌中該元件的警告：`webhook delivery round failed`、`watch statistics aggregation failed`、`playback progress flush failed`、`subtitle OCR job failed`（`code` 為 `subtitle_ocr_*`）、`image original sweep failed`（`code` 為 `image_original_sweep_failed`：查詢引用的資料庫失敗，或存放區的 `originals/`、`released/` 無法列出），以及 `background_lock_unavailable`（取叢集鎖時資料庫不可用）。`jelee_db_pool_connections_acquired` 是否已滿。只有 `skipped` 增加而沒有失敗時不會觸發：那是另一個實例在跑（叢集單例），或共用配額滿（`jelee_resources_waiting`）。
 - **處置**：先恢復資料庫連線（池滿就調高 `JELEE_MAX_CONNECTIONS` 或降低工作並行；每個叢集單例工作執行時佔一條連線）；Webhook 的主鑰問題見 [JeleeWebhookDeadLetters](#jeleewebhookdeadletters) 與 [Webhook](webhooks.md)。進度 flush 長期失敗時不要重啟實例，修好資料庫後下一次 flush 會寫入緩衝中的位置。
 - **回復驗證**：`increase(jelee_jobs_background_runs_total{outcome="succeeded"}[15m])` 對該 `kind` 大於 0，告警解除。
 

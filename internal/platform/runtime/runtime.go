@@ -187,7 +187,7 @@ func newWithLifetime(cfg config.Config, logger *slog.Logger, lifetime *lifetime)
 			}
 			return catalog.WithWatchStats(stats)
 		},
-		func(c config.Config, store *postgres.Store, budget *resources.Budget) (*imageadapter.Processor, error) {
+		func(c config.Config, store *postgres.Store, budget *resources.Budget, l *slog.Logger) (*imageadapter.Processor, error) {
 			if !c.EnableImages {
 				return nil, nil
 			}
@@ -205,7 +205,7 @@ func newWithLifetime(cfg config.Config, logger *slog.Logger, lifetime *lifetime)
 				CacheTTL: time.Duration(p.CacheTTLSeconds) * time.Second, DefaultQuality: p.DefaultQuality,
 				OutputFormats: p.OutputFormats, Crop: p.Crop,
 			}
-			pictures, err := openImageStore(lifetime.ctx, p, store)
+			pictures, err := openImageStore(lifetime.ctx, p, store, l)
 			if err != nil {
 				return nil, err
 			}
@@ -214,6 +214,16 @@ func newWithLifetime(cfg config.Config, logger *slog.Logger, lifetime *lifetime)
 			}
 			processor, err := imageadapter.New(lifetime.ctx, options)
 			if err != nil {
+				if pictures != nil {
+					_ = pictures.Close(context.Background())
+				}
+				return nil, err
+			}
+			// With a store, the reference-driven reclamation of its originals
+			// runs on the background lane, which joins it before the store
+			// and the pool close.
+			if err := lifetime.registerImageOriginalSweep(store, budget, processor); err != nil {
+				_ = processor.Shutdown(context.Background())
 				if pictures != nil {
 					_ = pictures.Close(context.Background())
 				}
@@ -710,8 +720,8 @@ type lifetime struct {
 	// background lane and it is flushed once more after HTTP has drained
 	// (G23.2).
 	progress *app.Progress
-	// background is the job executor's lane for webhook delivery, the
-	// watch statistics roll-up and the progress flush (G41.1).
+	// background is the job executor's lane for the recurring background
+	// jobs of domain.BackgroundJobKinds (G41.1).
 	background *jobworker.Background
 	// audit purges expired audit rows (G46.9); auditDone joins it.
 	audit     *app.AuditJanitor
@@ -1018,10 +1028,18 @@ func (l *lifetime) NotifyJobCancellation(id string) {
 	}
 }
 
+// imageStoreRoots lists the library roots known at startup, for the image
+// store's overlap check; *postgres.Store implements it.
+type imageStoreRoots interface {
+	ListLibraryRootPaths(ctx context.Context, limit int) ([]string, error)
+}
+
 // openImageStore opens the persistent original/variant store only when a
 // root is configured. Library roots known at startup are checked for overlap
 // here; roots added later are checked on every request that reads them.
-func openImageStore(lifetime context.Context, c config.ImagesConfig, catalog *postgres.Store) (*imageadapter.Store, error) {
+// Originals above the soft limit and damaged originals are only reported:
+// the store never deletes an original.
+func openImageStore(lifetime context.Context, c config.ImagesConfig, catalog imageStoreRoots, logger *slog.Logger) (*imageadapter.Store, error) {
 	if c.StoreRoot == "" {
 		return nil, nil
 	}
@@ -1036,7 +1054,26 @@ func openImageStore(lifetime context.Context, c config.ImagesConfig, catalog *po
 	if err != nil {
 		return nil, errors.New("cannot open image store")
 	}
+	warnImageStoreOriginals(store, logger)
 	return store, nil
+}
+
+// warnImageStoreOriginals reports, with numbers only and never a path or a
+// digest, originals above the configured soft limit and damaged originals
+// that startup found and kept.
+func warnImageStoreOriginals(store *imageadapter.Store, logger *slog.Logger) {
+	if logger == nil {
+		return
+	}
+	usage, _, limit, damaged := store.OriginalUsage()
+	if usage > limit {
+		logger.Warn("image store originals exceed the configured soft limit; nothing was removed",
+			"component", "images", "code", "image_store_originals_over_limit", "bytes", usage, "total", limit)
+	}
+	if damaged > 0 {
+		logger.Warn("image store holds damaged originals; they were kept",
+			"component", "images", "code", "image_store_originals_damaged", "count", damaged)
+	}
 }
 
 // logCounterSource adapts the log router to the telemetry interfaces,

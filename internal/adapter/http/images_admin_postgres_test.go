@@ -396,3 +396,159 @@ func TestItemImageAdminHTTPPostgres(t *testing.T) {
 		t.Fatal("hidden item changed", hiddenRows, err)
 	}
 }
+
+// TestItemImageUploadSurvivesStoreLimitsPostgres: an administrator upload is
+// the only copy of its bytes (P0-1, G40.5). Rendering a library poster never
+// copies it into the store's originals, and a restart with the smallest
+// public store limits deletes nothing, although the originals then exceed
+// both the soft byte limit and the entry bound: the upload is still served.
+func TestItemImageUploadSurvivesStoreLimitsPostgres(t *testing.T) {
+	ctx, store, dsn := leakStore(t)
+	adminToken, err := store.Provision(ctx, "image-keeper", access.ClientNative, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	private := adminImagePrivateBase(t)
+	media, scratch, root := filepath.Join(private, "media"), filepath.Join(private, "scratch"), filepath.Join(private, "store")
+	for _, dir := range []string{media, scratch, root} {
+		if err := os.Mkdir(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	library := compatInsert(t, ctx, store, `INSERT INTO libraries(name) VALUES('Keeper Films') RETURNING id::text`)
+	libraryRoot := compatInsert(t, ctx, store, `INSERT INTO library_roots(library_id,path) VALUES($1::uuid,$2) RETURNING id::text`, library, media)
+	var items []string
+	var posters [][32]byte
+	for index, name := range []string{"uploaded", "library"} {
+		var poster bytes.Buffer
+		gray := image.NewGray(image.Rect(0, 0, 40, 60))
+		for i := range gray.Pix {
+			gray.Pix[i] = uint8(60 * (index + 1))
+		}
+		if err := jpeg.Encode(&poster, gray, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(media, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(media, name, "poster.jpg"), poster.Bytes(), 0600); err != nil {
+			t.Fatal(err)
+		}
+		posters = append(posters, sha256.Sum256(poster.Bytes()))
+		item := compatInsert(t, ctx, store, `INSERT INTO items(library_id,title,kind) VALUES($1::uuid,$2,'Movie') RETURNING id::text`, library, "Keeper "+name)
+		compatInsert(t, ctx, store, `INSERT INTO item_images(item_id,library_id,image_type,image_index,source_kind,root_id,relative_path) VALUES($1::uuid,$2::uuid,'Primary',0,'local',$3::uuid,$4) RETURNING id::text`,
+			item, library, libraryRoot, name+"/poster.jpg")
+		items = append(items, item)
+	}
+	cfg := leakConfig(t, dsn, 0)
+	cfg.Images.TempRoot = scratch
+	// The smallest limits the configuration accepts.
+	limits := imageadapter.StoreOptions{Root: root, MediaRoots: []string{media}, OriginalBytes: 64 << 20, VariantBytes: 16 << 20, MaxEntries: 1024}
+	serve := func() (http.Handler, *imageadapter.Store, func()) {
+		t.Helper()
+		pictures, err := imageadapter.OpenStore(context.Background(), limits)
+		if err != nil {
+			t.Fatal("open image store", err)
+		}
+		processor, err := imageadapter.New(context.Background(), imageadapter.Options{TempRoot: scratch, MaxConcurrent: 2, MaxImageBytes: 96 << 20, MaxSourceBytes: 16 << 20,
+			MaxOutputBytes: 2 << 20, CacheBytes: 32 << 20, MaxOutputDimension: 1024, CacheEntries: 128, DefaultQuality: 85, Timeout: 15 * time.Second,
+			CacheTTL: 300 * time.Second, Store: pictures, Index: store})
+		if err != nil {
+			t.Fatal("create image processor", err)
+		}
+		stop := func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = processor.Shutdown(ctx)
+			_ = pictures.Close(ctx)
+		}
+		t.Cleanup(stop)
+		progress, err := app.NewProgress(store, store, app.ProgressOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return leakHandlerWithRenderer(t, store, cfg, &httpAccountPasswords{}, progress, processor), pictures, stop
+	}
+	send := func(handler http.Handler, method, path, contentType string, body []byte) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, "http://localhost"+path, bytes.NewReader(body))
+		if contentType != "" {
+			r.Header.Set("Content-Type", contentType)
+		}
+		r.Header.Set("Authorization", "Bearer "+adminToken)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w
+	}
+	upload := adminImagePNG(t, 64, 48, 20)
+	uploadSum := sha256.Sum256(upload)
+	uploadName := hex.EncodeToString(uploadSum[:])
+	// A width not rendered before makes the store read the original; a
+	// stored variant alone would hide a lost original.
+	servesUpload := func(handler http.Handler, width int) bool {
+		t.Helper()
+		w := send(handler, "GET", "/images/Primary/"+items[0]+"?width="+strconv.Itoa(width)+"&tag="+uploadName, "", nil)
+		return w.Code == http.StatusOK && strings.Contains(w.Header().Get("Cache-Control"), "immutable")
+	}
+
+	handler, pictures, stop := serve()
+	if w := send(handler, "POST", "/api/v1/items/"+items[0]+"/images/Primary?confirm=true", "image/png", upload); w.Code != http.StatusOK {
+		t.Fatalf("upload: %d %s", w.Code, w.Body.String())
+	}
+	if !servesUpload(handler, 32) {
+		t.Fatal("the upload is not served")
+	}
+	// The library poster renders from the library and is not copied.
+	if w := send(handler, "GET", "/images/Primary/"+items[1]+"?width=32", "", nil); w.Code != http.StatusOK {
+		t.Fatalf("library poster: %d", w.Code)
+	}
+	if pictures.HasOriginal(posters[1]) {
+		t.Error("rendering a library poster copied it into the originals")
+	}
+	stop()
+
+	// Fill the originals beyond the entry bound and the byte limit with newer
+	// files, and make the upload the oldest one.
+	now := time.Now()
+	write := func(content []byte, modified time.Time) string {
+		t.Helper()
+		digest := sha256.Sum256(content)
+		name := hex.EncodeToString(digest[:])
+		if err := os.MkdirAll(filepath.Join(root, "originals", name[:2]), 0700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(root, "originals", name[:2], name)
+		if err := os.WriteFile(path, content, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, modified, modified); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	var fakes []string
+	for index := range limits.MaxEntries + 1 {
+		fakes = append(fakes, write([]byte("tiny original "+strconv.Itoa(index)), now.Add(time.Duration(index)*time.Second)))
+	}
+	for index := range 5 {
+		fakes = append(fakes, write(bytes.Repeat([]byte{byte(index + 1)}, 13<<20), now.Add(time.Hour)))
+	}
+	uploadPath := filepath.Join(root, "originals", uploadName[:2], uploadName)
+	if err := os.Chtimes(uploadPath, now.Add(-48*time.Hour), now.Add(-48*time.Hour)); err != nil {
+		t.Fatal("the upload original is missing", err)
+	}
+
+	handler, pictures, _ = serve()
+	if !servesUpload(handler, 24) {
+		t.Error("the upload is not served after a restart above the store limits")
+	}
+	for _, fake := range fakes {
+		if _, err := os.Stat(fake); err != nil {
+			t.Fatal("a restart removed an original", err)
+		}
+	}
+	usage, entries, softLimit, damaged := pictures.OriginalUsage()
+	if entries != len(fakes)+1 || usage <= softLimit || softLimit != limits.OriginalBytes || damaged != 0 {
+		t.Errorf("original usage after the restart: %d bytes in %d files, soft limit %d, %d damaged", usage, entries, softLimit, damaged)
+	}
+}

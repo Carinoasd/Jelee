@@ -32,8 +32,10 @@ type ImagesConfig struct {
 	// most edge detail), center, or off (fill requests are fitted instead).
 	Crop string `json:"crop"`
 	// The persistent original/variant store is used only when StoreRoot is
-	// set; otherwise rendered images live in the memory cache alone. Byte
-	// limits and the index bound are per class.
+	// set; otherwise rendered images live in the memory cache alone.
+	// StoreOriginalBytes is a soft limit for originals that is only
+	// reported: no original is ever deleted or refused. StoreVariantBytes and
+	// StoreEntries bound the rebuildable variant cache and its index.
 	StoreRoot          string `json:"storeRoot"`
 	StoreOriginalBytes int64  `json:"storeOriginalBytes"`
 	StoreVariantBytes  int64  `json:"storeVariantBytes"`

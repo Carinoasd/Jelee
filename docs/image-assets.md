@@ -52,13 +52,19 @@
 
 | 位置 | 内容 | 可否重建 |
 | --- | --- | --- |
-| `JELEE_IMAGE_STORE_ROOT/originals/<sha256 前两位>/<sha256>` | 原图，按内容寻址，相同内容只存一份 | 本地、NFO、内嵌来源可以重建；**锁定的远程图片与管理员上传的图片原图只存在这里**，见[备份与还原](backup-restore.md) |
+| `JELEE_IMAGE_STORE_ROOT/originals/<sha256 前两位>/<sha256>` | 只有无法从媒体库重新读到的原图：管理员上传、抓取到的远程图片（锁定与否都一样：已有内容的行不会再抓）、内嵌封面与章节图；按内容寻址，相同内容只存一份。本地与 NFO 图片在媒体库原处读取，从不复制到这里 | **不可重建，必须备份**，见[备份与还原](backup-restore.md)。不参与 LRU 淘汰，调低上限或重启都不会删除；只由下文的引用回收处理 |
+| `JELEE_IMAGE_STORE_ROOT/released/<sha256 前两位>/<sha256>` | 原图的宽限区：引用回收发现已没有“由存放区供图”的行引用、且 24 小时内没有被写入或认领的原图 | 不可重建；与 `originals/` 一样计入原图用量、一起备份。在这里满 7 天仍无引用才删除，期间被请求、再次写入或重新被引用（例如数据库还原）会自动移回 `originals/` |
 | `JELEE_IMAGE_STORE_ROOT/variants/<世代>/<原图 sha256>/<变体键>` | 缩放后的变体，只有最新世代有效 | 可以重建 |
 | `JELEE_IMAGE_STORE_ROOT/tmp/` | 写入暂存，fsync 后原子重命名 | 不需要备份 |
+| `JELEE_IMAGE_STORE_ROOT/tmp/corrupt-<sha256>-<随机>` | 校验失败的原图，移开保留供人工检查 | 存放区从不删除；确认后可手动删除 |
 | `JELEE_IMAGE_TEMP_ROOT` | 处理过程中的临时文件 | 不需要备份，启动时清扫 |
 | 数据库 `item_images`、`image_variants`、`item_embedded_cover_attempts`、`item_chapter_image_attempts` | 槽位与来源、变体索引（含 LRU 时间）、内嵌封面与章节图尝试记录 | 随 `pg_dump` 备份；元数据导出只包含锁定的图片行 |
 
 未设置 `JELEE_IMAGE_STORE_ROOT` 时不启用持久存放区，只使用内存缓存。存放区目录不能与媒体根目录或 `JELEE_IMAGE_TEMP_ROOT` 重叠；存放区不认识的文件只计数，不读、不移动、不删除。各目录的创建者与清理者见[存储布局](storage-layout.md)。
+
+原图与变体的语义相反：原图是唯一副本，按名称查找、没有内存索引，所以不受条目数上限约束，也不会因为索引未命中而被当成不存在。`JELEE_IMAGE_STORE_ORIGINAL_BYTES` 只是软上限：超过时启动日志记 WARN `image_store_originals_over_limit`，启动扫描发现空文件或超过 64 MiB 的原图时记 WARN `image_store_originals_damaged`，两者都不删除、不拒绝写入任何原图。读取原图时内容与摘要不符，才把文件移到 `tmp/corrupt-*` 并当作未命中；读取错误（例如磁盘或网络文件系统的暂时性错误）只让本次请求改用下一个来源，文件原样保留。原图写入时先同步新建的目录与其父目录，改名后再同步所在目录与 `originals/`，同步失败时上传返回 `image_unavailable` 而不是假装成功。变体是可重建的缓存，按 LRU 淘汰，见[清理与修复](#清理与修复g4011g363g504)。
+
+降级到第 15 阶段之前的版本时要注意：旧版本把 `originals/` 当作缓存，超出 `JELEE_IMAGE_STORE_ORIGINAL_BYTES` 或 `JELEE_IMAGE_STORE_ENTRIES` 时以 LRU 淘汰原图，启动时也删除超出上限的原图；它不认识 `released/`（其中的文件不读取、不移回，也不删除），`tmp/corrupt-*` 当作外来文件保留。降级前先备份 `originals/` 与 `released/`，并把这两个上限调到足以容纳全部原图（最大为 4 TiB 与 2097152），以免旧版本删除唯一副本；再升级回来时，`released/` 照常由引用回收处理。
 
 ## HTTP 接口（G40.8）
 
@@ -105,7 +111,7 @@
 - 删除手动行（包括上传）后不会自动恢复；同一槽位同一来源若有扫描能识别的文件，下次扫描会以扫描行的身份加入。
 - 删除不会影响同一槽位的其他来源；删除上传后，槽位按选图顺序退回扫描行。
 
-删除与更换只动 `item_images` 的引用（G40.11）：媒体目录中的用户原图从不写入、移动或删除，持久存放区中的原图也保留（由存放区自己的淘汰处理）。不再被任何行引用的内容，Jelee 生成的变体会被清除（变体索引行与存放区文件），其他内容的变体不受影响；本地与 NFO 图片的行被删除后，下次扫描会重新发现它们。
+删除与更换只动 `item_images` 的引用（G40.11）：媒体目录中的用户原图从不写入、移动或删除；删除与更换本身也不删除持久存放区中的原图，原图不参与淘汰；不再被任何由存放区供图的行引用的原图，由引用回收在宽限期后处理（见[清理与修复](#清理与修复g4011g363g504)）。不再被任何行引用的内容，Jelee 生成的变体会被清除（变体索引行与存放区文件），其他内容的变体不受影响；本地与 NFO 图片的行被删除后，下次扫描会重新发现它们。
 
 审计：上传写 `image.added`（该槽位此前没有上传行）或 `image.replaced`（替换之前的上传），锁的移交写 `image.unlocked`，锁定与解锁写 `image.locked`／`image.unlocked`，删除每行写一条 `image.deleted`。审计状态只含行 ID、槽位、来源、`reference`、锁与内容摘要，不含路径或网址。
 
@@ -157,9 +163,9 @@
 | `JELEE_IMAGE_OUTPUT_FORMATS` | `jpeg,webp` | `jpeg`、`webp` 的组合；列 `avif` 启动失败 |
 | `JELEE_IMAGE_DEFAULT_FORMAT` | `jpeg` | 必须在 `JELEE_IMAGE_OUTPUT_FORMATS` 中 |
 | `JELEE_IMAGE_CROP` | `smart` | `smart`、`center`、`off` |
-| `JELEE_IMAGE_STORE_ORIGINAL_BYTES` | 4 GiB | 64 MiB–4 TiB |
-| `JELEE_IMAGE_STORE_VARIANT_BYTES` | 1 GiB | 16 MiB–1 TiB |
-| `JELEE_IMAGE_STORE_ENTRIES` | 131072（每类） | 1024–2097152 |
+| `JELEE_IMAGE_STORE_ORIGINAL_BYTES` | 4 GiB | 64 MiB–4 TiB；软上限：超过时启动日志警告（`image_store_originals_over_limit`），从不删除原图 |
+| `JELEE_IMAGE_STORE_VARIANT_BYTES` | 1 GiB | 16 MiB–1 TiB；变体的硬上限 |
+| `JELEE_IMAGE_STORE_ENTRIES` | 131072（变体索引条目数） | 1024–2097152 |
 | `JELEE_ENABLE_EMBEDDED_COVERS` | `false` | 布尔值 |
 | `JELEE_ENABLE_CHAPTER_IMAGES` | `false` | 布尔值；需要探测、图片与 `JELEE_IMAGE_STORE_ROOT` |
 | `JELEE_ENABLE_IMAGE_FETCH` | `false`（仅本地图片） | 布尔值；需要 jobs、图片与 `JELEE_IMAGE_STORE_ROOT` |
@@ -193,12 +199,23 @@ rate(jelee_images_variants_generated_total[5m])
 ## 清理与修复（G40.11、G36.3、G50.4）
 
 - 变体按 LRU 淘汰：变体字节数或条目数达到 `JELEE_IMAGE_STORE_VARIANT_BYTES`／`JELEE_IMAGE_STORE_ENTRIES` 的 90% 时，后台循环通过数据库索引删除最久未用的变体，直到降到 80%；期间被访问过的变体会保留。
-- 通过[管理接口](#管理接口g4010g4011)删除或更换图片后，不再被引用的内容的变体立即清除；原图不删除。
+- 原图从不被淘汰；校验失败的原图移到 `tmp/corrupt-*` 保留，不会被删除。
+- 原图只按数据库引用回收：后台工作 `image_original_sweep`（[背景工作](jobs-api.md#背景工作)，每个实例回收自己的存放区，每 6 小时一次、第一次在启动 6 小时后，执行期间占一个共享 I/O 配额）分两段处理。
+  - “由存放区供图”的行是除了指向媒体库文件的 `local`／`nfo` 行以外的所有行：上传、远程、内嵌与 NFO 网址行。本地与 NFO 文件行在媒体库原处读取，它们的内容摘要不保护存放区中的原图（包括旧版本复制进 `originals/` 的副本）。
+  - 释放：`originals/` 中没有这类行引用、且 24 小时内没有被写入或认领的原图移到 `released/`，移动时间就是宽限期的起点。读取 `originals/` 中的原图不更新时间；写入（新写或内容已存在）会更新，从 `released/` 读回或移回也算。
+  - 回收：`released/` 中重新被引用的原图移回 `originals/`；满 7 天仍无引用的，删除前对这一批待删的原图再查一次数据库，仍无引用、且在该摘要的锁内确认文件仍在 `released/`、没有被认领，才删除。请求读到或再次写入已释放的原图时，它会立即移回。
+  - 成本：每批 128 个文件一句引用查询，有到期待删的再加一句删除前的确认查询；移动不逐个同步目录，每批结束后把这一批移入或移出过原图的目录各同步一次（尽力而为：崩溃后原图仍在两个名称之一，读取或下一次回收会找到它），删除不同步（崩溃撤销的删除由下一次回收重做）。只有新建目录时仍立即同步父目录。
+  - 保证：每次移动与删除都在该摘要的锁内重新检查条件，所以数据库行尚未提交的写入不会失去原图；数据库还原到 7 天内的备份时，只要存放区目录本身保留，该数据库引用的原图都还在，下一次回收会把它们移回。上传也按同一规则回收：删除或更换后不再被引用的上传原图，只要 24 小时内没有被写入或认领，下一次回收（最多 6 小时后）就把它移到 `released/`，所以可能在删除后几小时内就被释放；释放 7 天后仍无引用才删除，也就是删除后至少还保留 7 天。24 小时算的是距上次写入或认领，不是距删除；媒体库中的文件从不受影响（G40.11）。
+  - 数据库里一行 `item_images` 都没有、而存放区有原图时（全新或接错的数据库、元数据导入尚未执行），这样的数据库说明不了哪些原图仍有用：整轮回收跳过，记 WARN `image_original_sweep_skipped`，不移动也不删除任何原图，文件时间也不变，等数据库有了图片行才开始算宽限期。每一轮都先查询数据库，并按目录里实际的文件（而不是启动时统计的数量）判断存放区有没有原图，所以服务运行期间才复制进 `originals/`／`released/` 的原图同样不会被移动或删除。数据库正确、只是图片行已全部删除时（例如媒体库没有本地、NFO 或内嵌图片，唯一一张上传图片被删除；或删除了最后一个媒体库，图片行随条目一起删除）看起来也一样，回收同样每轮跳过并记 WARN：不再被引用的原图暂时留在 `originals/`／`released/`，不会丢失，只是空间不释放。数据库一有任何图片行（上传、抓取远程图片、扫描到有图片的媒体库），回收就自动恢复：`originals/` 中的原图按上面的规则释放，暂停前已在 `released/` 的原图从原来的移入时间算起满 7 天就删除。在此之前不需要处理；要早点收回空间时，先确认数据库正确，再为任一条目上传一张图片并保留它即可。不要为了消除这条 WARN 手动删除这两个目录中的文件（[运维手册](runbook.md#jeleediskspacelow)）。数据库一有图片行（例如先扫描了媒体库），没有被由存放区供图的行引用的原图就照常释放，所以把存放区目录带到新的数据库时，元数据导入要在 7 天内完成，见[备份与还原](backup-restore.md#典型用法)。
+  - 平台拒绝移动或删除时（例如 Windows 上文件被其他进程占用）原图保留原处，计入 `jelee_images_store_remove_errors_total`，下次回收再试。指标 `jelee_images_store_released_total`、`jelee_images_store_restored_total`、`jelee_images_store_reclaimed_total`；某次回收失败时记 WARN `image_original_sweep_failed`，只会延后回收，不会删除任何东西。
+- 通过[管理接口](#管理接口g4010g4011)删除或更换图片后，不再被引用的内容的变体立即清除；删除操作本身不删除原图。
 - `jelee-cli repair image-variants`（或管理员接口 `POST /api/v1/admin/repairs`）以新世代整体作废现有变体，之后按需重新生成；`orphans` 修复动作清理没有对应文件的变体索引行。见[修复](repair.md)。
 - 一致性检查会比对 `item_images` 的引用与存放区清单，见[一致性检查](consistency.md)。
 
 ## 尚未完成
 
+- 原图的引用回收在 Windows 上只由模拟 Windows 拒绝规则的测试验证（文件被占用时保留并在下次重试），尚未实机验证；百万张原图规模的回收耗时与内存尚未量测。
+- 存放区与数据库没有显式绑定（例如在数据库中记录存放区标识），所以回收分不清“图片行已全部删除的正确数据库”与“全新或接错的数据库”：前者的回收也会暂停到再有图片行为止，并每 6 小时记一次 WARN `image_original_sweep_skipped`（见[清理与修复](#清理与修复g4011g363g504)）。
 - 图片管理只有 HTTP 接口，没有 CLI 命令，前端条目页也还没有操作入口。删除扫描写入的行只删除引用，文件仍在时下次扫描会重新加入；没有“不再采用此文件”的记录。
 - 手动或锁定、但还没有内容的 `remote` 行不会被刷新任务抓取，请求时不可用；图片刷新可用通用任务排程定期执行，但没有 CLI 命令。
 - 不支持 AVIF 输出与解码；WebP 只有无损输出（没有可靠的纯 Go 有损编码器，见 [ADR 0010](adr/0010-image-output-formats.md)），也不按 `Accept` 自动协商。

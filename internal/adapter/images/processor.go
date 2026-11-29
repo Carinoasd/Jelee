@@ -43,9 +43,12 @@ type Options struct {
 	DefaultQuality     int
 	Timeout            time.Duration
 	CacheTTL           time.Duration
-	// Store optionally persists originals and variants (G40.5). Index mirrors
-	// variants in the database and drives their eviction; it needs Store. The
-	// processor never closes either; their owner does after Shutdown.
+	// Store optionally persists originals and variants (G40.5). Only bytes
+	// that exist nowhere else become originals (uploads, fetched remote
+	// images, embedded covers, chapter images); library files are read in
+	// place and only their variants are stored. Index mirrors variants in the
+	// database and drives their eviction; it needs Store. The processor never
+	// closes either; their owner does after Shutdown.
 	Store *Store
 	Index app.ImageVariantIndex
 	// OutputFormats limits the encodings a request may ask for (G40.6);
@@ -201,8 +204,11 @@ func (p *Processor) StoreStats() (stats StoreStats, ok bool) {
 }
 
 // OriginalStore returns the persistent original store, or nil when the
-// processor runs without one. Embedded cover extraction (G40.4) writes the
-// originals it copies there; the processor renders them like fetched images.
+// processor runs without one. Embedded cover and chapter image extraction
+// (G40.4, G40.1) write the originals they copy out of media files there; the
+// processor renders them like fetched images. Those originals are the only
+// copy: the store never evicts them, and reclaims one only after no
+// store-backed row has referenced it for the grace period (OriginalSweepTask).
 func (p *Processor) OriginalStore() *Store {
 	if p == nil {
 		return nil
@@ -270,15 +276,14 @@ func (p *Processor) RenderItemImage(ctx context.Context, value domain.ItemImage,
 
 // renderSource is one original prepared for rendering. Key identifies the
 // in-memory cache entry, Content is the digest of the original bytes and
-// names the store bucket. Open is called only on a cache miss.
+// names the store bucket of its variants. Open is called only on a cache
+// miss.
 type renderSource interface {
 	Key() [32]byte
 	Content() [32]byte
 	Open(ctx context.Context, limit int64) (io.ReadSeeker, int64, error)
 	// Verify binds the decoded bytes to the current source before delivery.
 	Verify(context.Context) error
-	// Persist stores the original in the persistent store if it is not there.
-	Persist(context.Context, *Store) error
 	Close() error
 }
 
@@ -286,21 +291,6 @@ func (s *stagedImage) Content() [32]byte { return s.content }
 
 func (s *stagedImage) Open(_ context.Context, _ int64) (io.ReadSeeker, int64, error) {
 	return s.Reader(), s.size, nil
-}
-
-func (s *stagedImage) Persist(ctx context.Context, store *Store) error {
-	if store.HasOriginal(s.content) {
-		return nil
-	}
-	reader := s.Reader()
-	if _, err := reader.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-	digest, _, err := store.PutOriginal(ctx, reader, s.size)
-	if err == nil && digest != s.content {
-		err = domain.ErrImageUnavailable
-	}
-	return err
 }
 
 // storedOriginal reads a content-addressed original from the store. The
@@ -336,8 +326,7 @@ func (s *storedOriginal) Open(ctx context.Context, limit int64) (io.ReadSeeker, 
 	return storeContextReadSeeker{ctx: ctx, object: s.object}, s.object.Size(), nil
 }
 
-func (*storedOriginal) Verify(context.Context) error          { return nil }
-func (*storedOriginal) Persist(context.Context, *Store) error { return nil }
+func (*storedOriginal) Verify(context.Context) error { return nil }
 
 func (s *storedOriginal) Close() error {
 	if s.object == nil {
@@ -510,7 +499,7 @@ func (p *Processor) render(ctx context.Context, request domain.ImageRequest, med
 	if store != nil && !hit && !stored {
 		// Best effort: a failed write leaves a miss that the next request
 		// repeats; it never fails a representation that is already verified.
-		p.persist(operation, store, source, content, variant, value.data)
+		p.persist(operation, store, content, variant, value.data)
 		if err := operation.Err(); err != nil {
 			return result, err
 		}
@@ -597,13 +586,12 @@ func (p *Processor) readVariant(ctx context.Context, store *Store, content, vari
 	return encodedImage{data: data, width: config.Width, height: config.Height, etag: `"` + hex.EncodeToString(digest[:]) + `"`}, true, nil
 }
 
-// persist writes the original (once per content digest), the variant and
-// its index row, then wakes eviction. The index row follows the file, so an
-// index entry never names a variant that was not written.
-func (p *Processor) persist(ctx context.Context, store *Store, source renderSource, content, variant [32]byte, data []byte) {
-	if err := source.Persist(ctx, store); err != nil {
-		p.storeFailures.Add(1)
-	}
+// persist writes the variant and its index row, then wakes eviction. The
+// index row follows the file, so an index entry never names a variant that
+// was not written. The original is never copied: library files are read in
+// place, and every store-backed original was stored when its row's content
+// was recorded.
+func (p *Processor) persist(ctx context.Context, store *Store, content, variant [32]byte, data []byte) {
 	if _, err := store.PutVariant(ctx, content, variant, bytes.NewReader(data), int64(len(data))); err != nil {
 		p.storeFailures.Add(1)
 		return

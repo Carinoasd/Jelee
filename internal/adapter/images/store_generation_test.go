@@ -11,8 +11,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/MoYuanCN/Jelee/internal/domain"
 )
@@ -377,4 +379,90 @@ func TestStoreOpenVariantRacingRemovalUnderWindowsRulesMisses(t *testing.T) {
 	if stats := store.Stats(); stats.VariantEntries != 1 || stats.Corrupt != 0 || stats.RemoveErrors != 0 {
 		t.Fatalf("racing reader changed accounting %+v", stats)
 	}
+}
+
+// Under the Windows refusals the reclamation keeps every original it cannot
+// move or delete and retries it later: a pinned original is not released and
+// keeps its mtime, so the next pass releases it once unpinned; a pinned
+// released original is served in place and not deleted; reads racing passes
+// only ever miss or fail as unavailable, and the accounting stays exact.
+func TestStoreSweepUnderWindowsRules(t *testing.T) {
+	fixture := newStoreFixture(t)
+	rules := newStoreWindowsRules()
+	clock := newSweepClock()
+	store := sweepStore(t, fixture, clock, rules.install)
+	content := "original pinned by another process"
+	digest := sweepPut(t, store, content)
+	written := clock.get()
+	clock.add(48 * time.Hour)
+	refs := newSweepRefs()
+	original := filepath.ToSlash(storeOriginalName(storeOriginalsDir, digest))
+	released := filepath.ToSlash(storeOriginalName(storeReleasedDir, digest))
+
+	rules.pin(original)
+	if got := sweepPass(t, store, refs); got.Released != 0 || sweepArea(t, fixture.root, digest) != "originals" {
+		t.Fatalf("a pinned original was released %+v", got)
+	}
+	if !sweepModified(t, fixture.root, storeOriginalsDir, digest).Equal(written) || store.Stats().RemoveErrors != 1 {
+		t.Errorf("a refused release kept a new mtime or was not counted %+v", store.Stats())
+	}
+	rules.unpinAll()
+	if got := sweepPass(t, store, refs); got.Released != 1 || sweepArea(t, fixture.root, digest) != "released" {
+		t.Fatalf("the unpinned original was not released by the next pass %+v", got)
+	}
+
+	// A pinned released original is served in place and stays released.
+	rules.pin(released)
+	object, err := store.OpenOriginal(context.Background(), digest, true)
+	if err != nil || string(storeRead(t, object)) != content || sweepArea(t, fixture.root, digest) != "released" {
+		t.Fatal("a pinned released original was not served in place", err)
+	}
+	clock.add(8 * 24 * time.Hour)
+	if got := sweepPass(t, store, refs); got.Reclaimed != 0 || sweepArea(t, fixture.root, digest) != "released" {
+		t.Fatalf("a pinned released original was deleted %+v", got)
+	}
+	if stats := store.Stats(); stats.RemoveErrors != 3 || stats.Restored != 0 || stats.Reclaimed != 0 {
+		t.Errorf("refused moves and deletions %+v", stats)
+	}
+	rules.unpinAll()
+	if got := sweepPass(t, store, refs); got.Reclaimed != 1 || sweepArea(t, fixture.root, digest) != "" {
+		t.Fatalf("the unpinned released original was not reclaimed %+v", got)
+	}
+	sweepAccounting(t, fixture.root, store)
+
+	// Reads racing release, restore and reclaim passes.
+	var digests [][32]byte
+	for index := range 8 {
+		digests = append(digests, sweepPut(t, store, "racing original "+strconv.Itoa(index)))
+	}
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for reader := range 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for index := reader; ; index++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				object, err := store.OpenOriginal(context.Background(), digests[index%len(digests)], true)
+				switch {
+				case err == nil:
+					_ = object.Close()
+				case !errors.Is(err, domain.ErrNotFound) && !errors.Is(err, domain.ErrImageUnavailable):
+					t.Error("a read racing the sweep failed", err)
+					return
+				}
+			}
+		}()
+	}
+	for range 6 {
+		clock.add(4 * 24 * time.Hour)
+		sweepPass(t, store, refs)
+	}
+	close(stop)
+	wg.Wait()
+	sweepAccounting(t, fixture.root, store)
 }

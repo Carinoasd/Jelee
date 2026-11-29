@@ -15,10 +15,11 @@ import (
 )
 
 var (
-	_ app.ItemImageRepository    = (*Store)(nil)
-	_ app.ImageVariantIndex      = (*Store)(nil)
-	_ app.ItemImageSummaryReader = (*Store)(nil)
-	_ app.ItemImageManager       = (*Store)(nil)
+	_ app.ItemImageRepository     = (*Store)(nil)
+	_ app.ImageVariantIndex       = (*Store)(nil)
+	_ app.ItemImageSummaryReader  = (*Store)(nil)
+	_ app.ItemImageManager        = (*Store)(nil)
+	_ app.ImageOriginalReferences = (*Store)(nil)
 )
 
 const itemImageColumns = `g.id::text,g.item_id::text,g.library_id::text,g.image_type,g.image_index,g.source_kind,
@@ -662,7 +663,9 @@ func readItemImageRows(ctx context.Context, tx pgx.Tx, item, imageType string, i
 }
 
 // unreferencedImageContent returns the distinct digests among candidates
-// that no item_images row references within tx.
+// that no item_images row references within tx. Every row counts, local
+// and NFO file rows included: their digest names the bucket of the
+// variants rendered from the library file.
 func unreferencedImageContent(ctx context.Context, tx pgx.Tx, candidates [][]byte) ([][32]byte, error) {
 	if len(candidates) == 0 {
 		return nil, nil
@@ -672,12 +675,68 @@ func unreferencedImageContent(ctx context.Context, tx pgx.Tx, candidates [][]byt
 	if err != nil {
 		return nil, storageError(err)
 	}
+	return scanImageDigests(rows)
+}
+
+// itemImageStoreBacked selects the item_images rows g whose bytes come from
+// the image store: every row except a local or NFO row that names a library
+// file. It mirrors domain.ItemImageStoreBacked; keep both in step.
+const itemImageStoreBacked = `NOT (g.root_id IS NOT NULL AND g.source_kind IN ('local','nfo'))`
+
+// UnreferencedImageOriginals returns the distinct candidates that no
+// store-backed item_images row references, in ascending order: the stored
+// originals the image store may release and later reclaim (G40.5). Local
+// and NFO file rows do not count, since their digest only describes a
+// library file that is read in place. It takes no actor: like the variant
+// index it is internal bookkeeping keyed by content digest, and the answer
+// carries no catalog data. Each candidate is one probe of
+// item_images_content_idx.
+func (s *Store) UnreferencedImageOriginals(ctx context.Context, candidates [][32]byte) ([][32]byte, error) {
+	if ctx == nil || len(candidates) > domain.ImageOriginalReferenceLimit {
+		return nil, domain.ErrInvalid
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	values := make([][]byte, len(candidates))
+	for i := range candidates {
+		values[i] = candidates[i][:]
+	}
+	rows, err := s.Pool.Query(ctx, `SELECT DISTINCT d FROM unnest($1::bytea[]) d
+ WHERE NOT EXISTS(SELECT 1 FROM item_images g WHERE g.content_sha256=d AND `+itemImageStoreBacked+`) ORDER BY d`, values)
+	if err != nil {
+		return nil, storageError(err)
+	}
+	return scanImageDigests(rows)
+}
+
+// HasItemImages reports whether any item_images row exists. The image store
+// reclaims originals only against a database that knows images at all: one
+// without a single row is fresh or the wrong one, or its metadata import has
+// not run yet. Like UnreferencedImageOriginals it takes no actor; the answer
+// carries no catalog data.
+func (s *Store) HasItemImages(ctx context.Context) (bool, error) {
+	if ctx == nil {
+		return false, domain.ErrInvalid
+	}
+	var present bool
+	if err := s.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM item_images)`).Scan(&present); err != nil {
+		return false, storageError(err)
+	}
+	return present, nil
+}
+
+// scanImageDigests reads one bytea digest column and closes rows.
+func scanImageDigests(rows pgx.Rows) ([][32]byte, error) {
 	defer rows.Close()
 	var result [][32]byte
 	for rows.Next() {
 		var digest []byte
 		if err := rows.Scan(&digest); err != nil {
 			return nil, storageError(err)
+		}
+		if len(digest) != 32 {
+			return nil, domain.ErrDatabase
 		}
 		var value [32]byte
 		copy(value[:], digest)

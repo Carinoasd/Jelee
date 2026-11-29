@@ -12,7 +12,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -328,13 +331,19 @@ func TestStoreCorruptObjectsMissAndRebuild(t *testing.T) {
 		t.Fatal("verified open served a corrupt original", err)
 	}
 	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatal("corrupt original kept", err)
+		t.Fatal("corrupt original stayed under its name", err)
+	}
+	// Originals are irreplaceable: the damaged copy is kept for inspection.
+	if quarantine := storeQuarantined(t, fixture.root, digest); len(quarantine) != 1 {
+		t.Fatal("corrupt original was not quarantined", quarantine)
 	}
 	if _, _, err := store.PutOriginal(context.Background(), bytes.NewReader(original), 1<<20); err != nil {
 		t.Fatal(err)
 	}
+	// Originals have no index, so no expected size: only verification, which
+	// every production read asks for, sees a truncation.
 	storeCorrupt(t, path, func(data []byte) []byte { return data[:100] })
-	if _, err := store.OpenOriginal(context.Background(), digest, false); !errors.Is(err, domain.ErrNotFound) {
+	if _, err := store.OpenOriginal(context.Background(), digest, true); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatal("truncated original served", err)
 	}
 	// After a restart the index takes sizes from disk; the content hash still
@@ -430,28 +439,35 @@ func TestStoreEvictsLeastRecentlyUsedWithinBounds(t *testing.T) {
 func TestStoreEntryBoundIsIndependentOfBytes(t *testing.T) {
 	fixture := newStoreFixture(t)
 	store := openTestStore(t, fixture.options(1<<20, 1<<20, 2))
-	var digests [][32]byte
+	clock := &storeClock{now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	store.now = clock.get
+	source := sha256.Sum256([]byte("source"))
+	var keys [][32]byte
 	for index := range 3 {
-		digest, _, err := store.PutOriginal(context.Background(), bytes.NewReader([]byte{byte(index)}), 16)
-		if err != nil {
+		clock.advance()
+		key := StoreVariantKey("primary-v1", "jpeg", index+1, 1, 85)
+		if _, err := store.PutVariant(context.Background(), source, key, bytes.NewReader([]byte{byte(index)}), 16); err != nil {
 			t.Fatal(err)
 		}
-		digests = append(digests, digest)
+		keys = append(keys, key)
 	}
-	if stats := store.Stats(); stats.OriginalEntries != 2 || stats.Evictions != 1 || len(storeFiles(t, fixture.root)) != 2 {
+	if stats := store.Stats(); stats.VariantEntries != 2 || stats.Evictions != 1 || len(storeFiles(t, fixture.root)) != 2 {
 		t.Fatalf("entry bound %+v", stats)
 	}
-	if _, err := store.OpenOriginal(context.Background(), digests[0], true); !errors.Is(err, domain.ErrNotFound) {
-		t.Fatal("oldest original kept", err)
+	if _, err := store.OpenVariant(context.Background(), source, keys[0]); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatal("oldest variant kept", err)
 	}
 	if err := store.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	// A rebuild with a smaller bound keeps memory at the bound and removes
-	// the oldest files instead of indexing the whole tree.
+	// the oldest variant files instead of indexing the whole tree.
 	reopened := openTestStore(t, fixture.options(1<<20, 1<<20, 1))
-	if stats := reopened.Stats(); stats.OriginalEntries != 1 || len(storeFiles(t, fixture.root)) != 1 {
+	if stats := reopened.Stats(); stats.VariantEntries != 1 || len(storeFiles(t, fixture.root)) != 1 {
 		t.Fatalf("rebuild bound %+v", stats)
+	}
+	if got, err := storeVariantContent(t, reopened, source, keys[2]); err != nil || got != string([]byte{2}) {
+		t.Fatal("the newest variant was not the one kept", err)
 	}
 }
 
@@ -802,9 +818,9 @@ func storeConcurrentEvictionAndClear(t *testing.T, configure func(*Store)) {
 	}
 	files := storeFiles(t, fixture.root)
 	store.mu.Lock()
-	indexed := len(store.classes[storeVariants].entries)
-	bytesIndexed := store.classes[storeVariants].bytes
-	for key := range store.classes[storeVariants].entries {
+	indexed := len(store.variants.entries)
+	bytesIndexed := store.variants.bytes
+	for key := range store.variants.entries {
 		if !slices.Contains(files, storeVariantPath(store, key.source, key.variant)) {
 			t.Error("indexed variant missing on disk")
 		}
@@ -837,5 +853,553 @@ func TestProcessorStoreStatsReportsAttachedStore(t *testing.T) {
 	stats, ok := with.StoreStats()
 	if !ok || stats != store.Stats() || stats.VariantMisses != 1 {
 		t.Fatalf("processor store stats: %+v %v", stats, ok)
+	}
+}
+
+// storeSyncRecorder records every directory sync below the store root and
+// fails the syncs of one chosen directory.
+type storeSyncRecorder struct {
+	mu     sync.Mutex
+	synced []string
+	fail   string
+}
+
+func (r *storeSyncRecorder) install(s *Store) {
+	next := s.syncDir
+	s.syncDir = func(name string) error {
+		name = filepath.ToSlash(filepath.Clean(name))
+		r.mu.Lock()
+		r.synced = append(r.synced, name)
+		failing := r.fail != "" && name == r.fail
+		r.mu.Unlock()
+		if failing {
+			return errors.New("injected directory sync failure")
+		}
+		return next(name)
+	}
+}
+
+// reset forgets the recorded syncs and fails the syncs of fail from now on.
+func (r *storeSyncRecorder) reset(fail string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.synced, r.fail = nil, fail
+}
+
+func (r *storeSyncRecorder) recorded() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.synced)
+}
+
+// storeOriginalBucket names the directory that holds an original.
+func storeOriginalBucket(digest [32]byte) string {
+	return "originals/" + hex.EncodeToString(digest[:1])
+}
+
+// A successful original put implies a durable name: the bucket that holds
+// the new name and the directory that holds the bucket are flushed, and a
+// failed flush is reported instead of success. The complete file stays, so
+// a retry succeeds and flushes again. Startup flushes the store root after
+// creating its top-level directories.
+func TestStoreOriginalNameIsDurableBeforePutReturns(t *testing.T) {
+	fixture := newStoreFixture(t)
+	recorder := &storeSyncRecorder{}
+	store, err := openStoreWith(context.Background(), fixture.options(1<<20, 1<<20, 16), recorder.install)
+	if err != nil {
+		t.Fatal("open store", err)
+	}
+	t.Cleanup(func() { _ = store.Close(context.Background()) })
+	if synced := recorder.recorded(); !slices.Contains(synced, ".") {
+		t.Error("startup created the top-level directories without flushing the store root", synced)
+	}
+	// Two originals in two different buckets.
+	var contents [][]byte
+	for index := 0; len(contents) < 2; index++ {
+		content := []byte("upload bytes whose name must be durable " + strconv.Itoa(index))
+		digest := sha256.Sum256(content)
+		if len(contents) == 0 || storeOriginalBucket(digest) != storeOriginalBucket(sha256.Sum256(contents[0])) {
+			contents = append(contents, content)
+		}
+	}
+	// A put into a new bucket flushes the bucket and, for the new bucket
+	// itself, the originals directory.
+	first := sha256.Sum256(contents[0])
+	recorder.reset("")
+	if digest, _, err := store.PutOriginal(context.Background(), bytes.NewReader(contents[0]), 1<<20); err != nil || digest != first {
+		t.Fatal("put original", err)
+	}
+	if synced := recorder.recorded(); !slices.Contains(synced, storeOriginalBucket(first)) || !slices.Contains(synced, "originals") {
+		t.Error("a put into a new bucket did not flush the bucket and its parent", synced)
+	}
+	// A failed bucket flush is reported; the complete bytes are kept.
+	second := sha256.Sum256(contents[1])
+	name := hex.EncodeToString(second[:])
+	path := filepath.Join(fixture.root, "originals", name[:2], name)
+	recorder.reset(storeOriginalBucket(second))
+	if _, _, err := store.PutOriginal(context.Background(), bytes.NewReader(contents[1]), 1<<20); !errors.Is(err, domain.ErrImageUnavailable) {
+		t.Error("put reported success although its name is not durable", err)
+	}
+	if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, contents[1]) {
+		t.Error("the complete original was not kept after a failed flush", err)
+	}
+	// A retry with a working flush succeeds and flushes the name again.
+	recorder.reset("")
+	if digest, _, err := store.PutOriginal(context.Background(), bytes.NewReader(contents[1]), 1<<20); err != nil || digest != second {
+		t.Fatal("retry after a failed flush", err)
+	}
+	if synced := recorder.recorded(); !slices.Contains(synced, storeOriginalBucket(second)) || !slices.Contains(synced, "originals") {
+		t.Error("the retry did not flush the bucket and its parent", synced)
+	}
+	if stats := store.Stats(); stats.Deduplicated != 1 || stats.OriginalEntries != 2 {
+		t.Errorf("the retry did not deduplicate the kept file %+v", stats)
+	}
+	// A duplicate put proves a durable name too: it flushes the existing name
+	// again and reports a failed flush.
+	recorder.reset(storeOriginalBucket(second))
+	if _, _, err := store.PutOriginal(context.Background(), bytes.NewReader(contents[1]), 1<<20); !errors.Is(err, domain.ErrImageUnavailable) {
+		t.Error("a duplicate put reported success although its name was not flushed", err)
+	}
+	recorder.reset("")
+	object, err := store.OpenOriginal(context.Background(), second, true)
+	if err != nil || !bytes.Equal(storeRead(t, object), contents[1]) {
+		t.Fatal("original after the retry", err)
+	}
+	if files := storeFiles(t, filepath.Join(fixture.root, "tmp")); len(files) != 0 {
+		t.Error("staging files left", files)
+	}
+}
+
+// A variant whose name cannot be flushed is not kept: the put reports the
+// failure, nothing is indexed and no file is left; a later put rebuilds it.
+// A new bucket is flushed into its generation before a name is put in it.
+func TestStoreVariantNameSyncFailureIsReported(t *testing.T) {
+	fixture := newStoreFixture(t)
+	recorder := &storeSyncRecorder{}
+	store, err := openStoreWith(context.Background(), fixture.options(1<<20, 1<<20, 16), recorder.install)
+	if err != nil {
+		t.Fatal("open store", err)
+	}
+	t.Cleanup(func() { _ = store.Close(context.Background()) })
+	generation := filepath.ToSlash(storeGenerationDir(store.generation.Load()))
+	key := StoreVariantKey("primary-v1", "jpeg", 1, 1, 85)
+	kept := sha256.Sum256([]byte("kept source"))
+	recorder.reset("")
+	storePutTestVariant(t, store, kept, key, "kept")
+	if synced := recorder.recorded(); !slices.Contains(synced, generation) || !slices.Contains(synced, generation+"/"+hex.EncodeToString(kept[:])) {
+		t.Error("a put into a new bucket did not flush the bucket and its generation", synced)
+	}
+	source := sha256.Sum256([]byte("source"))
+	recorder.reset(generation + "/" + hex.EncodeToString(source[:]))
+	if _, err := store.PutVariant(context.Background(), source, key, bytes.NewReader([]byte("variant")), 1024); !errors.Is(err, domain.ErrImageUnavailable) {
+		t.Error("variant put reported success although its name is not durable", err)
+	}
+	if stats := store.Stats(); stats.VariantEntries != 1 || stats.VariantBytes != storeHeaderBytes+4 {
+		t.Errorf("a variant whose name is not durable was indexed %+v", stats)
+	}
+	if files := storeFiles(t, fixture.root); !slices.Equal(files, []string{storeVariantPath(store, kept, key)}) {
+		t.Error("a variant whose name is not durable was left on disk", files)
+	}
+	recorder.reset("")
+	storePutTestVariant(t, store, source, key, "variant")
+	if got, err := storeVariantContent(t, store, source, key); err != nil || got != "variant" {
+		t.Fatal("rebuilt variant", got, err)
+	}
+}
+
+// A directory the store creates is flushed into its parent before anything
+// is put in it, and a failed flush is an error, never ignored: startup fails
+// when the store root cannot be flushed after creating a top-level
+// directory, and a retry flushes it when it creates the rest; a variant put
+// into a new bucket fails, and leaves no file or index entry, when the
+// bucket cannot be flushed into its generation; a release into a new bucket
+// of released/ that cannot be flushed into released/ keeps the original
+// below originals/, with its mtime, for the next pass.
+func TestStoreDirectoryCreationReportsAFailedParentFlush(t *testing.T) {
+	fixture := newStoreFixture(t)
+	options := fixture.options(1<<20, 1<<20, 16)
+	recorder := &storeSyncRecorder{fail: "."}
+	if store, err := openStoreWith(context.Background(), options, recorder.install); !errors.Is(err, domain.ErrImageUnavailable) || store != nil {
+		if store != nil {
+			_ = store.Close(context.Background())
+		}
+		t.Fatal("startup succeeded although the store root was not flushed", err)
+	}
+	if synced := recorder.recorded(); !slices.Equal(synced, []string{"."}) {
+		t.Error("the failed startup did not stop at the failed root flush", synced)
+	}
+	recorder.reset("")
+	clock := newSweepClock()
+	store := sweepStore(t, fixture, clock, recorder.install)
+	if synced := recorder.recorded(); !slices.Contains(synced, ".") {
+		t.Error("the retried startup did not flush the store root", synced)
+	}
+
+	generation := filepath.ToSlash(storeGenerationDir(store.generation.Load()))
+	source, key := sha256.Sum256([]byte("source of a new bucket")), StoreVariantKey("primary-v1", "jpeg", 1, 1, 85)
+	recorder.reset(generation)
+	if _, err := store.PutVariant(context.Background(), source, key, strings.NewReader("variant"), 1024); !errors.Is(err, domain.ErrImageUnavailable) {
+		t.Error("a variant put into a new bucket succeeded although the bucket was not flushed into its generation", err)
+	}
+	if synced := recorder.recorded(); !slices.Contains(synced, generation) {
+		t.Error("the new bucket was not flushed into its generation", synced)
+	}
+	if stats := store.Stats(); stats.VariantEntries != 0 || stats.VariantBytes != 0 {
+		t.Errorf("a variant whose bucket is not durable was indexed %+v", stats)
+	}
+	if files := storeFiles(t, fixture.root); len(files) != 0 {
+		t.Error("a variant whose bucket is not durable left files", files)
+	}
+	recorder.reset("")
+	storePutTestVariant(t, store, source, key, "variant")
+
+	digest := sweepPut(t, store, "an original released into a new bucket")
+	written := clock.get()
+	clock.add(48 * time.Hour)
+	refs := newSweepRefs()
+	recorder.reset(storeReleasedDir)
+	if got := sweepPass(t, store, refs); got.Released != 0 || sweepArea(t, fixture.root, digest) != "originals" {
+		t.Errorf("a release into a bucket that is not durable moved the original %+v", got)
+	}
+	if synced := recorder.recorded(); !slices.Contains(synced, storeReleasedDir) {
+		t.Error("the new bucket was not flushed into released/", synced)
+	}
+	if !sweepModified(t, fixture.root, storeOriginalsDir, digest).Equal(written) || store.Stats().RemoveErrors != 1 {
+		t.Errorf("a refused release kept a new mtime or was not counted %+v", store.Stats())
+	}
+	recorder.reset("")
+	if got := sweepPass(t, store, refs); got.Released != 1 || sweepArea(t, fixture.root, digest) != "released" {
+		t.Errorf("the next pass did not release the original %+v", got)
+	}
+	sweepAccounting(t, fixture.root, store)
+}
+
+// storeQuarantined lists the quarantine copies of one original below tmp/.
+func storeQuarantined(t *testing.T, root string, digest [32]byte) []string {
+	t.Helper()
+	prefix := "corrupt-" + hex.EncodeToString(digest[:]) + "-"
+	var names []string
+	for _, name := range storeFiles(t, filepath.Join(root, "tmp")) {
+		if strings.HasPrefix(name, prefix) && storeHexName(strings.TrimPrefix(name, prefix), 32) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// Originals are irreplaceable: neither the byte limit nor the entry bound
+// evicts one while the store runs, and a restart with lower limits deletes
+// none of them, even one larger than the new byte limit. The byte limit is
+// only reported as exceeded.
+func TestStoreOriginalsAreNeverEvicted(t *testing.T) {
+	fixture := newStoreFixture(t)
+	store := openTestStore(t, fixture.options(4096, 1<<20, 2))
+	var digests [][32]byte
+	contents := make(map[[32]byte][]byte)
+	for index := range 5 {
+		content := bytes.Repeat([]byte{byte(index + 1)}, 2048)
+		digest, _, err := store.PutOriginal(context.Background(), bytes.NewReader(content), 4096)
+		if err != nil {
+			t.Fatal("put original", index, err)
+		}
+		digests = append(digests, digest)
+		contents[digest] = content
+	}
+	check := func(s *Store, when string) {
+		t.Helper()
+		for index, digest := range digests {
+			object, err := s.OpenOriginal(context.Background(), digest, true)
+			if err != nil {
+				t.Errorf("%s: original %d is gone: %v", when, index, err)
+				continue
+			}
+			if !bytes.Equal(storeRead(t, object), contents[digest]) {
+				t.Errorf("%s: original %d changed", when, index)
+			}
+		}
+	}
+	check(store, "running above both bounds")
+	if stats := store.Stats(); stats.Evictions != 0 || stats.OriginalEntries != 5 || stats.OriginalBytes != 5*2048 {
+		t.Errorf("originals were evicted %+v", stats)
+	}
+	if err := store.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reopened := openTestStore(t, fixture.options(1024, 1<<20, 1))
+	check(reopened, "after a restart with lower limits")
+	usage, entries, limit, damaged := reopened.OriginalUsage()
+	if usage != 5*2048 || entries != 5 || limit != 1024 || damaged != 0 || usage <= limit {
+		t.Errorf("original usage after the restart: %d bytes in %d files, soft limit %d, %d damaged", usage, entries, limit, damaged)
+	}
+	if stats := reopened.Stats(); stats.Corrupt != 0 || stats.Evictions != 0 || stats.OriginalEntries != 5 {
+		t.Errorf("restart accounting %+v", stats)
+	}
+	if files := storeFiles(t, fixture.root); len(files) != 5 {
+		t.Error("original files after the restart", files)
+	}
+}
+
+// A read error while verifying an original is not corruption: the only copy
+// is kept untouched and the open fails as unavailable, so the caller falls
+// back, and a put of the same bytes fails rather than keep a copy it could
+// not rehash; a later open serves the original again.
+func TestStoreReadErrorKeepsOriginal(t *testing.T) {
+	fixture := newStoreFixture(t)
+	content := bytes.Repeat([]byte("irreplaceable"), 512)
+	digest := sha256.Sum256(content)
+	name := hex.EncodeToString(digest[:])
+	file := filepath.Join("originals", name[:2], name)
+	var failReads atomic.Bool
+	store, err := openStoreWith(context.Background(), fixture.options(1<<20, 1<<20, 16), func(s *Store) {
+		next := s.openName
+		s.openName = func(opened string) (*os.File, error) {
+			if failReads.Load() && filepath.Clean(opened) == file {
+				// A handle whose reads fail, as with EIO from a flaky disk.
+				return os.OpenFile(filepath.Join(fixture.root, opened), os.O_WRONLY, 0)
+			}
+			return next(opened)
+		}
+	})
+	if err != nil {
+		t.Fatal("open store", err)
+	}
+	t.Cleanup(func() { _ = store.Close(context.Background()) })
+	if _, _, err := store.PutOriginal(context.Background(), bytes.NewReader(content), 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	failReads.Store(true)
+	if _, err := store.OpenOriginal(context.Background(), digest, true); !errors.Is(err, domain.ErrImageUnavailable) {
+		t.Error("a read error was not reported as unavailable", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(fixture.root, file)); err != nil || !bytes.Equal(data, content) {
+		t.Error("a read error removed or changed the only copy", err)
+	}
+	if quarantine := storeQuarantined(t, fixture.root, digest); len(quarantine) != 0 {
+		t.Error("a read error quarantined the original", quarantine)
+	}
+	// A put of the same bytes cannot rehash the copy it would keep: it fails
+	// instead of trusting it, and leaves it as it is.
+	if _, _, err := store.PutOriginal(context.Background(), bytes.NewReader(content), 1<<20); !errors.Is(err, domain.ErrImageUnavailable) {
+		t.Error("a put kept a copy it could not read", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(fixture.root, file)); err != nil || !bytes.Equal(data, content) {
+		t.Error("a put that could not read the copy changed it", err)
+	}
+	if quarantine := storeQuarantined(t, fixture.root, digest); len(quarantine) != 0 {
+		t.Error("a read error during a put quarantined the original", quarantine)
+	}
+	if stats := store.Stats(); stats.Corrupt != 0 || stats.OriginalEntries != 1 || stats.Deduplicated != 0 {
+		t.Errorf("a read error was counted as corruption %+v", stats)
+	}
+	failReads.Store(false)
+	object, err := store.OpenOriginal(context.Background(), digest, true)
+	if err != nil || !bytes.Equal(storeRead(t, object), content) {
+		t.Fatal("the original after the read error", err)
+	}
+	if _, _, err := store.PutOriginal(context.Background(), bytes.NewReader(content), 1<<20); err != nil || store.Stats().Deduplicated != 1 {
+		t.Error("a put after the read error", err, store.Stats())
+	}
+}
+
+// An original that fails verification is never deleted: it is moved to
+// tmp/corrupt-<sha256>-<nonce> for inspection, kept across a restart without
+// being counted foreign, and a put of the correct bytes stores a fresh copy.
+func TestStoreCorruptOriginalIsQuarantinedNotDeleted(t *testing.T) {
+	fixture := newStoreFixture(t)
+	store := openTestStore(t, fixture.options(1<<20, 1<<20, 16))
+	content := bytes.Repeat([]byte{7}, 4096)
+	digest, _, err := store.PutOriginal(context.Background(), bytes.NewReader(content), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := hex.EncodeToString(digest[:])
+	path := filepath.Join(fixture.root, "originals", name[:2], name)
+	storeCorrupt(t, path, func(data []byte) []byte { data[10] ^= 1; return data })
+	damaged, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.OpenOriginal(context.Background(), digest, true); !errors.Is(err, domain.ErrNotFound) {
+		t.Error("a corrupt original was served", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Error("a corrupt original stayed under its name", err)
+	}
+	kept := storeQuarantined(t, fixture.root, digest)
+	if len(kept) != 1 {
+		t.Fatal("the corrupt original was not quarantined", storeFiles(t, fixture.root))
+	}
+	if data, err := os.ReadFile(filepath.Join(fixture.root, "tmp", kept[0])); err != nil || !bytes.Equal(data, damaged) {
+		t.Error("the quarantine copy does not hold the damaged bytes", err)
+	}
+	if stats := store.Stats(); stats.Corrupt != 1 || stats.OriginalEntries != 0 || stats.OriginalBytes != 0 || stats.RemoveErrors != 0 {
+		t.Errorf("quarantine accounting %+v", stats)
+	}
+	if err := store.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reopened := openTestStore(t, fixture.options(1<<20, 1<<20, 16))
+	if got := storeQuarantined(t, fixture.root, digest); !slices.Equal(got, kept) {
+		t.Error("restart did not keep the quarantine copy", got)
+	}
+	if stats := reopened.Stats(); stats.Foreign != 0 || stats.OriginalEntries != 0 || stats.Corrupt != 0 {
+		t.Errorf("restart accounted the quarantine copy %+v", stats)
+	}
+	if again, _, err := reopened.PutOriginal(context.Background(), bytes.NewReader(content), 1<<20); err != nil || again != digest {
+		t.Fatal("put the correct bytes again", err)
+	}
+	object, err := reopened.OpenOriginal(context.Background(), digest, true)
+	if err != nil || !bytes.Equal(storeRead(t, object), content) {
+		t.Fatal("fresh copy of a quarantined original", err)
+	}
+	if got := storeQuarantined(t, fixture.root, digest); !slices.Equal(got, kept) {
+		t.Error("the fresh copy replaced the quarantine copy", got)
+	}
+}
+
+// A copy below an original's name is not taken on trust because its length
+// is right: before a put discards its staged bytes, whose digest it computed
+// while staging, it rehashes the copy it would keep. A copy that matches is
+// kept, the same file; a damaged one is quarantined and the staged bytes take
+// its name, after which a released copy of the same bytes is dropped.
+func TestStoreOriginalPutRehashesTheCopyItWouldKeep(t *testing.T) {
+	fixture := newStoreFixture(t)
+	store := openTestStore(t, fixture.options(1<<20, 1<<20, 16))
+	content := bytes.Repeat([]byte("irreplaceable upload bytes "), 200)
+	digest, _, err := store.PutOriginal(context.Background(), bytes.NewReader(content), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(fixture.root, storeOriginalName(storeOriginalsDir, digest))
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, _, err := store.PutOriginal(context.Background(), bytes.NewReader(content), 1<<20); err != nil || again != digest {
+		t.Fatal("put the same bytes again", err)
+	}
+	if after, err := os.Stat(path); err != nil || !os.SameFile(before, after) || store.Stats().Deduplicated != 1 {
+		t.Errorf("a put replaced a matching copy %+v (%v)", store.Stats(), err)
+	}
+	if err := store.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// One flipped bit below originals/, the right bytes in released/.
+	released := filepath.Join(fixture.root, storeOriginalName(storeReleasedDir, digest))
+	if err := os.MkdirAll(filepath.Dir(released), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(released, content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	storeCorrupt(t, path, func(data []byte) []byte { data[100] ^= 1; return data })
+	damaged, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store = openTestStore(t, fixture.options(1<<20, 1<<20, 16))
+	if again, _, err := store.PutOriginal(context.Background(), bytes.NewReader(content), 1<<20); err != nil || again != digest {
+		t.Fatal("put the right bytes over a damaged copy of the same length", err)
+	}
+	object, err := store.OpenOriginal(context.Background(), digest, true)
+	if err != nil {
+		t.Fatal("a put of the right bytes reported success, but the original is not servable", err)
+	}
+	if !bytes.Equal(storeRead(t, object), content) {
+		t.Error("the original after the put does not hold the right bytes")
+	}
+	kept := storeQuarantined(t, fixture.root, digest)
+	if len(kept) != 1 {
+		t.Fatal("the damaged copy was not set aside", storeFiles(t, fixture.root))
+	}
+	if data, err := os.ReadFile(filepath.Join(fixture.root, "tmp", kept[0])); err != nil || !bytes.Equal(data, damaged) {
+		t.Error("the quarantine copy does not hold the damaged bytes", err)
+	}
+	if _, err := os.Lstat(released); !errors.Is(err, fs.ErrNotExist) {
+		t.Error("the released copy was kept next to the stored one", err)
+	}
+	if stats := store.Stats(); stats.Corrupt != 1 || stats.Deduplicated != 0 || stats.OriginalEntries != 1 || stats.OriginalBytes != int64(len(content)) {
+		t.Errorf("accounting after the put over a damaged copy %+v", stats)
+	}
+	sweepAccounting(t, fixture.root, store)
+}
+
+// Damage found under an original's name is never deleted and never blocks
+// the correct bytes: startup counts an empty file as damaged and keeps it,
+// an open refuses to serve it, and a put of the right bytes sets a copy of
+// the wrong length aside before storing them. A put never replaces a name
+// the store did not write.
+func TestStoreOriginalPutSetsDamagedCopiesAsideAndRefusesForeignNames(t *testing.T) {
+	fixture := newStoreFixture(t)
+	create := func(content []byte, written []byte) (digest [32]byte, path string) {
+		t.Helper()
+		digest = sha256.Sum256(content)
+		name := hex.EncodeToString(digest[:])
+		path = filepath.Join(fixture.root, "originals", name[:2], name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if written == nil {
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.WriteFile(path, written, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return digest, path
+	}
+	// Left by an interrupted older version or a damaged disk, before startup.
+	truncatedContent := bytes.Repeat([]byte("truncated original "), 300)
+	truncated, truncatedPath := create(truncatedContent, truncatedContent[:100])
+	emptyContent := []byte("empty original")
+	empty, emptyPath := create(emptyContent, []byte{})
+	foreignContent := []byte("a directory took this name")
+	foreign, foreignPath := create(foreignContent, nil)
+	store := openTestStore(t, fixture.options(1<<20, 1<<20, 16))
+	if usage, entries, _, damaged := store.OriginalUsage(); usage != 100 || entries != 2 || damaged != 1 {
+		t.Errorf("startup accounting: %d bytes in %d files, %d damaged", usage, entries, damaged)
+	}
+	if stats := store.Stats(); stats.Corrupt != 1 || stats.Foreign != 1 {
+		t.Errorf("startup counted %+v", stats)
+	}
+	if _, err := store.OpenOriginal(context.Background(), empty, true); !errors.Is(err, domain.ErrImageUnavailable) {
+		t.Error("an empty original was not refused", err)
+	}
+	for _, path := range []string{truncatedPath, emptyPath, foreignPath} {
+		if _, err := os.Lstat(path); err != nil {
+			t.Fatal("startup or an open removed a damaged original", err)
+		}
+	}
+	for name, test := range map[string]struct {
+		digest           [32]byte
+		content, damaged []byte
+		path             string
+	}{
+		"truncated": {truncated, truncatedContent, truncatedContent[:100], truncatedPath},
+		"empty":     {empty, emptyContent, []byte{}, emptyPath},
+	} {
+		if got, _, err := store.PutOriginal(context.Background(), bytes.NewReader(test.content), 1<<20); err != nil || got != test.digest {
+			t.Fatal("put the correct bytes over a damaged copy", name, err)
+		}
+		if data, err := os.ReadFile(test.path); err != nil || !bytes.Equal(data, test.content) {
+			t.Error("the correct bytes were not stored over the damaged copy", name, err)
+		}
+		kept := storeQuarantined(t, fixture.root, test.digest)
+		if len(kept) != 1 {
+			t.Fatal("the damaged copy was not set aside", name, kept)
+		}
+		if data, err := os.ReadFile(filepath.Join(fixture.root, "tmp", kept[0])); err != nil || !bytes.Equal(data, test.damaged) {
+			t.Error("the quarantine copy does not hold the damaged bytes", name, err)
+		}
+	}
+	if _, _, err := store.PutOriginal(context.Background(), bytes.NewReader(foreignContent), 1<<20); !errors.Is(err, domain.ErrImageUnavailable) {
+		t.Error("a put replaced a foreign name", err)
+	}
+	if info, err := os.Lstat(foreignPath); err != nil || !info.IsDir() || store.HasOriginal(foreign) {
+		t.Error("the foreign name changed", err)
+	}
+	usage, entries, _, _ := store.OriginalUsage()
+	if stats := store.Stats(); stats.Corrupt != 3 || usage != int64(len(truncatedContent)+len(emptyContent)) || entries != 2 {
+		t.Errorf("accounting after the puts: %d bytes in %d files, %+v", usage, entries, stats)
 	}
 }

@@ -52,7 +52,7 @@ schema47工作指標固定222個series，連同本機指標共22個families／23
 
 ## 背景工作指標
 
-Webhook 投遞、觀看統計彙總、播放進度 flush 與字幕 OCR 派送是任務執行器的背景工作（G41.1，[背景工作](jobs-api.md#背景工作)），每個實例另輸出 4 個家族：
+Webhook 投遞、觀看統計彙總、播放進度 flush、字幕 OCR 派送與圖片原圖回收是任務執行器的背景工作（G41.1，[背景工作](jobs-api.md#背景工作)），每個實例另輸出 4 個家族：
 
 | Prometheus 名稱 | 型別 | 意義 |
 | --- | --- | --- |
@@ -61,9 +61,9 @@ Webhook 投遞、觀看統計彙總、播放進度 flush 與字幕 OCR 派送是
 | `jelee_jobs_background_wait_seconds` | histogram | 一次執行從到期（間隔、喚醒或整批再跑）到開始的等待，包含取得叢集鎖與共用配額 |
 | `jelee_jobs_background_duration_seconds` | histogram | 一次執行從開始到結束的耗時 |
 
-固定 labels：`kind`（playback_progress_flush／subtitle_ocr／watch_stats_aggregation／webhook_delivery）、`priority`（只有 background），runs 另有 `outcome`。四個種類都會輸出，本實例沒有啟用的種類（例如沒開字幕 OCR）為零。`subtitle_ocr` 的一次執行是辨識一個來源（佇列空時是一次不做事的成功執行，每 5 秒一次）；`failed` 是該來源辨識失敗（壞檔、工具不可用），與 `jelee_subtitle_ocr_jobs_failed_total` 同步增加；每張圖等共用 CPU 配額的時間算在 `duration` 內。`skipped` 是沒有開始的執行：另一個實例持有叢集鎖，或共用配額滿；服務停止時還沒開始的執行記為 `cancelled`，沒有等待與耗時樣本。兩個 histogram 的上界與共享工作的等待相同（0.1、0.5、1、2.5、5、10、30、60、300、1800、3600、86400 秒、+Inf），因為一次執行通常不到一秒。
+固定 labels：`kind`（image_original_sweep／playback_progress_flush／subtitle_ocr／watch_stats_aggregation／webhook_delivery）、`priority`（只有 background），runs 另有 `outcome`。五個種類都會輸出，本實例沒有啟用的種類（例如沒開字幕 OCR、沒設圖片存放區）為零。`image_original_sweep` 每個實例每 6 小時執行一次（啟動 6 小時後第一次），一次執行是一輪原圖引用回收；`failed` 是查詢引用的資料庫失敗或存放區無法列出，只會延後回收，不會刪除任何原圖。`subtitle_ocr` 的一次執行是辨識一個來源（佇列空時是一次不做事的成功執行，每 5 秒一次）；`failed` 是該來源辨識失敗（壞檔、工具不可用），與 `jelee_subtitle_ocr_jobs_failed_total` 同步增加；每張圖等共用 CPU 配額的時間算在 `duration` 內。`skipped` 是沒有開始的執行：另一個實例持有叢集鎖，或共用配額滿；服務停止時還沒開始的執行記為 `cancelled`，沒有等待與耗時樣本。兩個 histogram 的上界與共享工作的等待相同（0.1、0.5、1、2.5、5、10、30、60、300、1800、3600、86400 秒、+Inf），因為一次執行通常不到一秒。
 
-這些值在程序記憶體內、隨程序啟動歸零，和 `jelee_jobs_shared_*` 不同：多個副本的數值可以相加。共 4 個家族、140 個系列（4＋16＋60＋60；第 13 階段加入 `subtitle_ocr` 前為 105 個）；正式端點因此由 55 個家族變為 59 個，加入 `subtitle_ocr` 不增加家族。
+這些值在程序記憶體內、隨程序啟動歸零，和 `jelee_jobs_shared_*` 不同：多個副本的數值可以相加。共 4 個家族、175 個系列（5＋20＋75＋75；第 15 階段加入 `image_original_sweep` 前為 140 個，第 13 階段加入 `subtitle_ocr` 前為 105 個）；正式端點因此由 55 個家族變為 59 個，之後加入的種類都不增加家族。
 
 ## 共用配額等待時長分布（G41.8）
 
@@ -125,15 +125,18 @@ vet、三命令 build、模組 checksum、格式、增量品牌與 gitignore 通
 | `jelee_images_cache_entries` | gauge | 記憶體快取項目數 |
 | `jelee_images_cache_usage_bytes` | gauge | 記憶體快取佔用 bytes |
 
-持久存放區指標（14 個 family）只在設定存放區時註冊。未啟用存放區時整組不輸出，而不是輸出零，避免監控把「沒有存放區」誤判成「冷存放區、命中率零」；是否有存放區在啟動後不會改變。`class` 是唯一 label，固定為 `original` 或 `variant`。
+持久存放區指標（17 個 family；第 15 階段加入原圖回收的三個計數前為 14 個）只在設定存放區時註冊。未啟用存放區時整組不輸出，而不是輸出零，避免監控把「沒有存放區」誤判成「冷存放區、命中率零」；是否有存放區在啟動後不會改變。`class` 是唯一 label，固定為 `original` 或 `variant`。
 
 | Prometheus 名稱 | 型別 | 意義 |
 | --- | --- | --- |
 | `jelee_images_store_hits_total{class}` | counter | 存放區查找命中 |
 | `jelee_images_store_misses_total{class}` | counter | 存放區查找未命中 |
-| `jelee_images_store_entries{class}` | gauge | 存放區物件數 |
-| `jelee_images_store_usage_bytes{class}` | gauge | 存放區佔用 bytes |
-| `jelee_images_store_evictions_total` | counter | 存放區容量淘汰 |
+| `jelee_images_store_entries{class}` | gauge | 存放區物件數；原圖包含 `released/` 中尚未刪除的 |
+| `jelee_images_store_usage_bytes{class}` | gauge | 存放區佔用 bytes；原圖包含 `released/` |
+| `jelee_images_store_evictions_total` | counter | 變體容量淘汰（原圖從不淘汰） |
+| `jelee_images_store_released_total` | counter | 沒有存放區供圖的列引用、移到 `released/` 的原圖 |
+| `jelee_images_store_restored_total` | counter | 因為被讀取、再次寫入或重新被引用而移回 `originals/` 的原圖 |
+| `jelee_images_store_reclaimed_total` | counter | 在 `released/` 滿 7 天仍無引用而刪除的原圖 |
 | `jelee_images_store_corrupt_total` | counter | 偵測到的損壞物件 |
 | `jelee_images_store_deduplicated_total` | counter | 內容已存在而略過的寫入 |
 | `jelee_images_store_cleared_total` | counter | 清除變體的次數 |

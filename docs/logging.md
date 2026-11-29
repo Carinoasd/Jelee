@@ -265,7 +265,7 @@ echo "$ADMIN_TOKEN" | jelee-cli logs levels --token-stdin
 | `userId`、`clientId`（会话 ID）、`deviceId`（摘要） | 认证中间件（原生 API）；兼容层认证后写入访问日志 |
 | `itemId`、`libraryId`、`taskId` | 认证中间件按匹配的路由参数（`/api/v1/items/{id}`、`{itemId}`、`/api/v1/libraries/{id}`、`{libraryId}`、`/api/v1/jobs/{id}`） |
 | `taskId`、`libraryId`、`jobRunId`、`kind` | 任务执行器领取任务时（`internal/platform/jobs/runner.go`），该任务的所有日志与它启动的 goroutine |
-| `kind` | 背景工作线（Webhook 投递、观看统计汇总、播放进度 flush）每次执行时（`internal/platform/jobs/background.go`），该次执行与任务自己写的日志；背景执行没有任务行，所以没有 `taskId`／`jobRunId` |
+| `kind` | 背景工作线（Webhook 投递、观看统计汇总、播放进度 flush、字幕 OCR、图片原图回收）每次执行时（`internal/platform/jobs/background.go`），该次执行与任务自己写的日志；背景执行没有任务行，所以没有 `taskId`／`jobRunId` |
 
 守门测试：`TestContextFieldsAreInjectedAcrossGoroutines`、`TestRouteFieldsAndRecordedIdentity`。
 
@@ -304,7 +304,7 @@ echo "$ADMIN_TOKEN" | jelee-cli logs levels --token-stdin
 - `job progress`（INFO，组件 `jobs`）：心跳成功后读一次任务进度（`app.JobProgressReader`，PostgreSQL 以同一个租约围栏的单行查询读已提交状态，不写不续租），最多每分钟一条：`count`（已完成单位数，盘点为目录、其他种类为已处理项目）、`total` 与 `progress`（百分比，已知时）；读取失败时跳过，不影响租约；
 - `inventory job completed`（INFO）：`state`、`code`，以及最后一次读到的 `count`／`total`／`progress`。
 
-背景工作线（Webhook 投递、观看统计汇总、播放进度 flush）每次执行带 `kind`：执行结束写 DEBUG `background job run finished`（`outcome`、`durationMs`），没开始的执行写 DEBUG `background job run not started`（`outcome` 为 `skipped` 或 `cancelled`）；任务自己的记录也带 `kind`，并以 `count` 给出本次处理量（`watch statistics aggregated`、`webhook delivery round finished`、`playback progress flushed`，DEBUG）。
+背景工作线（Webhook 投递、观看统计汇总、播放进度 flush、字幕 OCR、图片原图回收）每次执行带 `kind`：执行结束写 DEBUG `background job run finished`（`outcome`、`durationMs`），没开始的执行写 DEBUG `background job run not started`（`outcome` 为 `skipped` 或 `cancelled`）；任务自己的记录也带 `kind`，并以 `count` 给出本次处理量（`watch statistics aggregated`、`webhook delivery round finished`、`playback progress flushed`，DEBUG）。图片原图回收（`image_original_sweep`，组件 `images`）每轮写 DEBUG `image originals swept`（`count` 为删除的原图数，`total` 为对照引用检查过的原图数）；服务运行中某轮失败写 WARN `image original sweep failed`（`code` 为 `image_original_sweep_failed`），随服务停止而取消的一轮不写；存放区有原图而数据库一行 `item_images` 都没有时，这一轮跳过并写 WARN `image original sweep skipped`（`code` 为 `image_original_sweep_skipped`），不写 DEBUG 摘要；记录里没有内容摘要或路径。
 
 守门测试：`TestRunnerLogsJobProgressWithTaskFields`、`TestRunnerProgressReadFailureIsSkipped`、`TestJobLogFieldsNameTheKind`、`TestBackgroundRunRecordsNameTheKind`（`internal/platform/jobs/`，正式日志路由），`TestMediaAndTaskFieldsPassTheWhitelist`（`internal/platform/logging/`），真 PG `TestJobProgressReadFencesWithoutWrites`。
 

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -262,8 +263,9 @@ func TestImageProcessorPersistentStoreAndIndex(t *testing.T) {
 	}
 	first := processorTestNew(t, options)
 	data, etag := render(first)
-	if !store.HasOriginal(original) || index.len() != 1 || index.puts != 1 || first.Stats().Decodes != 1 {
-		t.Fatal("original, variant or index row was not written")
+	// The poster is read in place; the store keeps only the variant.
+	if store.HasOriginal(original) || index.len() != 1 || index.puts != 1 || first.Stats().Decodes != 1 {
+		t.Fatal("the library file was copied, or the variant or index row was not written")
 	}
 	if _, entries, _, _ := store.VariantUsage(); entries != 1 {
 		t.Fatal("variant not stored")
@@ -283,22 +285,13 @@ func TestImageProcessorPersistentStoreAndIndex(t *testing.T) {
 	if index.len() != 1 || index.misses != 1 || third.Stats().Decodes != 0 {
 		t.Fatal("lost index row was not restored")
 	}
-	// The original in the store is a byte-identical copy.
-	object, err := store.OpenOriginal(context.Background(), original, true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if object.Size() <= 0 {
-		t.Fatal("empty stored original")
-	}
-	_ = object.Close()
 	// Without a store nothing persistent is involved.
 	plain := processorTestNew(t, processorTestOptions(scratch))
 	render(plain)
 	if plain.Stats().VariantHits != 0 {
 		t.Fatal("variant hit without a store")
 	}
-	if files := storeFiles(t, storeRoot); len(files) != 2 {
+	if files := storeFiles(t, storeRoot); len(files) != 1 {
 		t.Fatal("unexpected store objects", files)
 	}
 	imageScratchEmpty(t, scratch)
@@ -424,4 +417,62 @@ func TestImageProcessorEvictsThroughIndexAboveHighWater(t *testing.T) {
 			t.Fatal("index names a removed variant")
 		}
 	}
+}
+
+// Library files are read in place: rendering a local or an NFO row, or the
+// Primary poster, never copies the library file into the store's originals,
+// which hold only bytes that exist nowhere else. The variants are stored,
+// and a processor with an empty memory cache serves them without decoding.
+func TestImageProcessorNeverCopiesLibraryFilesIntoOriginals(t *testing.T) {
+	source, scratch := imageSourceFixture(t)
+	store, root := assetTestStore(t, source, 16<<20)
+	options := processorTestOptions(scratch)
+	options.Store = store
+	local := assetTestJPEG(t, filepath.Join(source.RootPath, "movie", "fanart.jpg"), 96, 48, 40)
+	nfo := assetTestJPEG(t, filepath.Join(source.RootPath, "movie", "extras", "clearlogo.jpeg"), 64, 32, 120)
+	poster := assetTestJPEG(t, filepath.Join(source.RootPath, "movie", "Film-poster.jpg"), 80, 40, 90)
+	rows := []domain.ItemImage{
+		assetTestRow(source, domain.ImageSourceLocal, "Backdrop", 1, "movie/fanart.jpg"),
+		assetTestRow(source, domain.ImageSourceNFO, "Logo", 0, "movie/extras/clearlogo.jpeg"),
+	}
+	render := func(p *Processor) {
+		t.Helper()
+		for _, row := range rows {
+			result, err := p.RenderItemImage(context.Background(), row, domain.ImageRequest{Type: row.Type, Index: row.Index, Width: 32})
+			if err != nil {
+				t.Fatal("render", row.SourceKind, err)
+			}
+			assetTestRead(t, result.Body)
+		}
+		result, err := p.Render(context.Background(), source, domain.ImageRequest{Width: 40})
+		if err != nil || result.ContentSHA256 != poster {
+			t.Fatal("render the Primary poster", err)
+		}
+		assetTestRead(t, result.Body)
+	}
+	first := processorTestNew(t, options)
+	render(first)
+	for name, digest := range map[string][32]byte{"local": local, "nfo": nfo, "poster": poster} {
+		if store.HasOriginal(digest) {
+			t.Errorf("rendering the %s file copied it into the originals", name)
+		}
+	}
+	var originals []string
+	for _, name := range storeFiles(t, root) {
+		if strings.HasPrefix(name, "originals/") {
+			originals = append(originals, name)
+		}
+	}
+	if len(originals) != 0 {
+		t.Error("library files were copied into the originals", originals)
+	}
+	if stats := store.Stats(); stats.OriginalEntries != 0 || stats.VariantEntries != 3 {
+		t.Errorf("store after rendering library files %+v", stats)
+	}
+	second := processorTestNew(t, options)
+	render(second)
+	if stats := second.Stats(); stats.Decodes != 0 || stats.VariantHits != 3 || first.Stats().StoreFailures != 0 {
+		t.Errorf("the stored variants were not served: first %+v, second %+v", first.Stats(), stats)
+	}
+	imageScratchEmpty(t, scratch)
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"hash/crc32"
 	"image"
 	"image/color"
@@ -224,4 +225,86 @@ func TestImageProcessorClearsOnlyGeneratedVariantsOfOneOriginal(t *testing.T) {
 	if err := p.ClearItemImageVariants(ctx, cleared); err != nil {
 		t.Fatal("clearing twice", err)
 	}
+}
+
+// An administrator upload is the only copy of its bytes. It survives store
+// bounds far below what is stored and a restart with even lower bounds,
+// whatever else is written or rendered meanwhile: fetched remote images and
+// library renders, which add nothing to the originals.
+func TestImageProcessorUploadSurvivesStoreBoundsAndRestart(t *testing.T) {
+	source, scratch := imageSourceFixture(t)
+	root := filepath.Join(filepath.Dir(source.RootPath), "store")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	open := func(originalBytes int64, entries int) (*Processor, *Store) {
+		t.Helper()
+		store := openTestStore(t, StoreOptions{Root: root, MediaRoots: []string{source.RootPath}, OriginalBytes: originalBytes, VariantBytes: 16 << 20, MaxEntries: entries})
+		options := processorTestOptions(scratch)
+		options.Store = store
+		return processorTestNew(t, options), store
+	}
+	p, store := open(4096, 2)
+	upload := uploadTestPNG(t, 24, 16)
+	content, err := p.IngestItemImage(ctx, bytes.NewReader(upload), int64(len(upload)))
+	if err != nil {
+		t.Fatal("ingest upload", err)
+	}
+	row := domain.ItemImage{ID: "10000000-0000-4000-8000-0000000000d1", ItemID: source.ItemID, LibraryID: source.LibraryID, Type: "Primary",
+		SourceKind: domain.ImageSourceUpload, Locked: true, Manual: true, Content: &content}
+	kept := [][32]byte{sha256.Sum256(upload)}
+	for index := range 3 {
+		fetched := uploadTestPNG(t, 20+index, 12)
+		if _, err := p.IngestFetchedItemImage(ctx, fetched); err != nil {
+			t.Fatal("ingest fetched image", index, err)
+		}
+		kept = append(kept, sha256.Sum256(fetched))
+	}
+	for index := range 5 {
+		name := fmt.Sprintf("movie/backdrop%d.jpg", index+1)
+		assetTestJPEG(t, filepath.Join(source.RootPath, filepath.FromSlash(name)), 40, 30, uint8(30*index+1))
+		library := assetTestRow(source, domain.ImageSourceLocal, "Backdrop", index+1, name)
+		result, err := p.RenderItemImage(ctx, library, domain.ImageRequest{Type: "Backdrop", Index: index + 1, Width: 16})
+		if err != nil {
+			t.Fatal("render library file", index, err)
+		}
+		assetTestRead(t, result.Body)
+	}
+	// Each check renders a new width, so the original is read: a stored
+	// variant alone would hide a lost original.
+	renderUpload := func(p *Processor, width int, when string) {
+		t.Helper()
+		result, err := p.RenderItemImage(ctx, row, domain.ImageRequest{Width: width})
+		if err != nil {
+			t.Errorf("%s: the upload is gone: %v", when, err)
+			return
+		}
+		if data := assetTestRead(t, result.Body); len(data) == 0 || result.ContentSHA256 != kept[0] {
+			t.Errorf("%s: the upload was not served", when)
+		}
+	}
+	renderUpload(p, 16, "above the store bounds")
+	var originals []string
+	for _, name := range storeFiles(t, root) {
+		if strings.HasPrefix(name, "originals/") {
+			originals = append(originals, name)
+		}
+	}
+	if len(originals) != len(kept) {
+		t.Error("the originals hold more than the upload and the fetched images", originals)
+	}
+	for index, digest := range kept {
+		if !store.HasOriginal(digest) {
+			t.Error("stored image is gone", index)
+		}
+	}
+	if err := p.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(ctx); err != nil {
+		t.Fatal(err)
+	}
+	restarted, _ := open(1024, 1)
+	renderUpload(restarted, 12, "after a restart with lower bounds")
 }
