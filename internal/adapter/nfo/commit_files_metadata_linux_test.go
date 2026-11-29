@@ -18,6 +18,8 @@ func withUmask(t *testing.T, mask int) {
 	t.Cleanup(func() { syscall.Umask(old) })
 }
 
+// fileOwner returns the permission bits together with setuid, setgid and
+// sticky, so that a copied set-id bit fails every mode comparison.
 func fileOwner(t *testing.T, path string) (os.FileMode, uint32, uint32) {
 	t.Helper()
 	info, err := os.Lstat(path)
@@ -25,7 +27,7 @@ func fileOwner(t *testing.T, path string) (os.FileMode, uint32, uint32) {
 		t.Fatal(err)
 	}
 	st := info.Sys().(*syscall.Stat_t)
-	return info.Mode().Perm(), st.Uid, st.Gid
+	return info.Mode() & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky), st.Uid, st.Gid
 }
 
 func prepareMetadataFixture(t *testing.T, mode os.FileMode) settleFixtureState {
@@ -70,6 +72,28 @@ func TestNFOCommitFilesRestoreOriginalPermissionBits(t *testing.T) {
 				t.Fatalf("restored target mode %v, want %v", got, mode)
 			}
 		})
+	}
+}
+
+// P2-6: setuid and setgid of the original stay on the original object only;
+// the copies, and therefore the replaced target, never take them.
+func TestNFOCommitFilesNeverCopySetIDBits(t *testing.T) {
+	withUmask(t, 0o022)
+	s := prepareMetadataFixture(t, os.ModeSetuid|os.ModeSetgid|0o664)
+	if got, _, _ := fileOwner(t, filepath.Join(s.path, "movie.nfo")); got != os.ModeSetuid|os.ModeSetgid|0o664 {
+		t.Fatalf("fixture original mode %v", got)
+	}
+	names := s.files.plan.names()
+	for _, name := range []string{names[1], names[2], names[3], names[4]} {
+		if got, _, _ := fileOwner(t, filepath.Join(s.path, name)); got != 0o664 {
+			t.Fatalf("%s mode %v, want %v", name, got, os.FileMode(0o664))
+		}
+	}
+	if _, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, nativeNFOWriteOperations()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := fileOwner(t, filepath.Join(s.path, "movie.nfo")); got != 0o664 {
+		t.Fatalf("replaced target mode %v, want %v", got, os.FileMode(0o664))
 	}
 }
 
