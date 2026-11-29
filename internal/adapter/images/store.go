@@ -143,6 +143,9 @@ type Store struct {
 	openName   func(name string) (*os.File, error)
 	renameName func(oldName, newName string) error
 	removeName func(name string) error
+	// syncDir flushes one directory below the root. Every directory sync
+	// goes through it, so tests can record and fail them.
+	syncDir func(name string) error
 	// Writers hold tree shared from rename to index insertion. ClearVariants
 	// holds it exclusively while it switches the live generation.
 	tree sync.RWMutex
@@ -194,6 +197,7 @@ func openStoreWith(ctx context.Context, options StoreOptions, configure func(*St
 	s := &Store{root: root, path: filepath.Clean(options.Root), limits: [2]int64{options.OriginalBytes, options.VariantBytes}, maxEntries: options.MaxEntries,
 		now: time.Now, syncFile: (*os.File).Sync, openName: root.Open, renameName: root.Rename, removeName: root.Remove,
 		locks: make(map[storeKey]*storeKeyLock), done: make(chan struct{})}
+	s.syncDir = s.syncDirectory
 	for index := range s.classes {
 		s.classes[index].entries = make(map[storeKey]*list.Element)
 	}
@@ -603,9 +607,20 @@ func (s *Store) publish(key storeKey, staged *storeStaged) ([]*storeEntry, error
 		return nil, domain.ErrImageUnavailable
 	}
 	staged.name = ""
-	// The object is already complete; a failed directory sync only weakens
-	// crash durability of the name, which a later miss rebuilds.
-	_ = s.syncDirectory(directory)
+	// A put that succeeds implies a durable name. An original whose name
+	// cannot be flushed keeps its complete file, unindexed, so a retry
+	// publishes and flushes it again; a variant is derived data and is
+	// dropped, so the next miss rebuilds it.
+	if key.class == storeOriginals {
+		if err := s.syncOriginalName(directory); err != nil {
+			return nil, domain.ErrImageUnavailable
+		}
+	} else if err := s.syncDir(directory); err != nil {
+		if err := s.removeName(key.file(generation)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			s.removeErrors.Add(1)
+		}
+		return nil, domain.ErrImageUnavailable
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	lru := &s.classes[key.class]
@@ -1063,7 +1078,7 @@ func (s *Store) ClearVariants(ctx context.Context) error {
 	}
 	// The new directory is the durable commit point: a restart makes the
 	// highest generation live, so cleared variants cannot be indexed again.
-	if err := s.syncDirectory(storeVariantsDir); err != nil {
+	if err := s.syncDir(storeVariantsDir); err != nil {
 		s.tree.Unlock()
 		return domain.ErrImageUnavailable
 	}
@@ -1097,11 +1112,8 @@ func (s *Store) openGeneration(ctx context.Context) error {
 		return err
 	}
 	if live == 0 {
+		// ensureDir flushes the first generation into variants/.
 		live = 1
-		if err := s.ensureDir(storeGenerationDir(live)); err != nil {
-			return err
-		}
-		_ = s.syncDirectory(storeVariantsDir) // Losing it loses only cache.
 	}
 	s.generation.Store(live)
 	return s.ensureDir(storeGenerationDir(live))
@@ -1149,8 +1161,13 @@ func (s *Store) sweepVariants(ctx context.Context) error {
 	}
 }
 
+// ensureDir makes name a private directory of the store. A directory it
+// creates is flushed into its parent before anything is renamed into it, so
+// a crash cannot lose the directory together with the names inside it.
 func (s *Store) ensureDir(name string) error {
-	if err := s.root.Mkdir(name, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
+	err := s.root.Mkdir(name, 0700)
+	created := err == nil
+	if err != nil && !errors.Is(err, fs.ErrExist) {
 		return domain.ErrImageUnavailable
 	}
 	before, err := s.root.Lstat(name)
@@ -1167,7 +1184,20 @@ func (s *Store) ensureDir(name string) error {
 	if statErr != nil || privateErr != nil || closeErr != nil || !os.SameFile(before, info) {
 		return domain.ErrImageUnavailable
 	}
+	// filepath.Dir("originals") is the store root, ".".
+	if created {
+		if err := s.syncDir(filepath.Dir(name)); err != nil {
+			return domain.ErrImageUnavailable
+		}
+	}
 	return nil
+}
+
+// syncOriginalName flushes the bucket that holds a new original name and
+// the originals directory that holds the bucket: the flush that followed the
+// bucket's creation may have failed for an earlier put.
+func (s *Store) syncOriginalName(bucket string) error {
+	return errors.Join(s.syncDir(bucket), s.syncDir(filepath.Dir(bucket)))
 }
 
 func (s *Store) syncDirectory(name string) error {

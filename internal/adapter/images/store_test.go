@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -837,5 +838,146 @@ func TestProcessorStoreStatsReportsAttachedStore(t *testing.T) {
 	stats, ok := with.StoreStats()
 	if !ok || stats != store.Stats() || stats.VariantMisses != 1 {
 		t.Fatalf("processor store stats: %+v %v", stats, ok)
+	}
+}
+
+// storeSyncRecorder records every directory sync below the store root and
+// fails the syncs of one chosen directory.
+type storeSyncRecorder struct {
+	mu     sync.Mutex
+	synced []string
+	fail   string
+}
+
+func (r *storeSyncRecorder) install(s *Store) {
+	next := s.syncDir
+	s.syncDir = func(name string) error {
+		name = filepath.ToSlash(filepath.Clean(name))
+		r.mu.Lock()
+		r.synced = append(r.synced, name)
+		failing := r.fail != "" && name == r.fail
+		r.mu.Unlock()
+		if failing {
+			return errors.New("injected directory sync failure")
+		}
+		return next(name)
+	}
+}
+
+// reset forgets the recorded syncs and fails the syncs of fail from now on.
+func (r *storeSyncRecorder) reset(fail string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.synced, r.fail = nil, fail
+}
+
+func (r *storeSyncRecorder) recorded() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.Clone(r.synced)
+}
+
+// storeOriginalBucket names the directory that holds an original.
+func storeOriginalBucket(digest [32]byte) string {
+	return "originals/" + hex.EncodeToString(digest[:1])
+}
+
+// A successful original put implies a durable name: the bucket that holds
+// the new name and the directory that holds the bucket are flushed, and a
+// failed flush is reported instead of success. The complete file stays, so
+// a retry succeeds and flushes again. Startup flushes the store root after
+// creating its top-level directories.
+func TestStoreOriginalNameIsDurableBeforePutReturns(t *testing.T) {
+	fixture := newStoreFixture(t)
+	recorder := &storeSyncRecorder{}
+	store, err := openStoreWith(context.Background(), fixture.options(1<<20, 1<<20, 16), recorder.install)
+	if err != nil {
+		t.Fatal("open store", err)
+	}
+	t.Cleanup(func() { _ = store.Close(context.Background()) })
+	if synced := recorder.recorded(); !slices.Contains(synced, ".") {
+		t.Error("startup created the top-level directories without flushing the store root", synced)
+	}
+	// Two originals in two different buckets.
+	var contents [][]byte
+	for index := 0; len(contents) < 2; index++ {
+		content := []byte("upload bytes whose name must be durable " + strconv.Itoa(index))
+		digest := sha256.Sum256(content)
+		if len(contents) == 0 || storeOriginalBucket(digest) != storeOriginalBucket(sha256.Sum256(contents[0])) {
+			contents = append(contents, content)
+		}
+	}
+	// A put into a new bucket flushes the bucket and, for the new bucket
+	// itself, the originals directory.
+	first := sha256.Sum256(contents[0])
+	recorder.reset("")
+	if digest, _, err := store.PutOriginal(context.Background(), bytes.NewReader(contents[0]), 1<<20); err != nil || digest != first {
+		t.Fatal("put original", err)
+	}
+	if synced := recorder.recorded(); !slices.Contains(synced, storeOriginalBucket(first)) || !slices.Contains(synced, "originals") {
+		t.Error("a put into a new bucket did not flush the bucket and its parent", synced)
+	}
+	// A failed bucket flush is reported; the complete bytes are kept.
+	second := sha256.Sum256(contents[1])
+	name := hex.EncodeToString(second[:])
+	path := filepath.Join(fixture.root, "originals", name[:2], name)
+	recorder.reset(storeOriginalBucket(second))
+	if _, _, err := store.PutOriginal(context.Background(), bytes.NewReader(contents[1]), 1<<20); !errors.Is(err, domain.ErrImageUnavailable) {
+		t.Error("put reported success although its name is not durable", err)
+	}
+	if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, contents[1]) {
+		t.Error("the complete original was not kept after a failed flush", err)
+	}
+	// A retry with a working flush succeeds and flushes the name again.
+	recorder.reset("")
+	if digest, _, err := store.PutOriginal(context.Background(), bytes.NewReader(contents[1]), 1<<20); err != nil || digest != second {
+		t.Fatal("retry after a failed flush", err)
+	}
+	if synced := recorder.recorded(); !slices.Contains(synced, storeOriginalBucket(second)) || !slices.Contains(synced, "originals") {
+		t.Error("the retry did not flush the bucket and its parent", synced)
+	}
+	object, err := store.OpenOriginal(context.Background(), second, true)
+	if err != nil || !bytes.Equal(storeRead(t, object), contents[1]) {
+		t.Fatal("original after the retry", err)
+	}
+	if files := storeFiles(t, filepath.Join(fixture.root, "tmp")); len(files) != 0 {
+		t.Error("staging files left", files)
+	}
+}
+
+// A variant whose name cannot be flushed is not kept: the put reports the
+// failure, nothing is indexed and no file is left; a later put rebuilds it.
+// A new bucket is flushed into its generation before a name is put in it.
+func TestStoreVariantNameSyncFailureIsReported(t *testing.T) {
+	fixture := newStoreFixture(t)
+	recorder := &storeSyncRecorder{}
+	store, err := openStoreWith(context.Background(), fixture.options(1<<20, 1<<20, 16), recorder.install)
+	if err != nil {
+		t.Fatal("open store", err)
+	}
+	t.Cleanup(func() { _ = store.Close(context.Background()) })
+	generation := filepath.ToSlash(storeGenerationDir(store.generation.Load()))
+	key := StoreVariantKey("primary-v1", "jpeg", 1, 1, 85)
+	kept := sha256.Sum256([]byte("kept source"))
+	recorder.reset("")
+	storePutTestVariant(t, store, kept, key, "kept")
+	if synced := recorder.recorded(); !slices.Contains(synced, generation) || !slices.Contains(synced, generation+"/"+hex.EncodeToString(kept[:])) {
+		t.Error("a put into a new bucket did not flush the bucket and its generation", synced)
+	}
+	source := sha256.Sum256([]byte("source"))
+	recorder.reset(generation + "/" + hex.EncodeToString(source[:]))
+	if _, err := store.PutVariant(context.Background(), source, key, bytes.NewReader([]byte("variant")), 1024); !errors.Is(err, domain.ErrImageUnavailable) {
+		t.Error("variant put reported success although its name is not durable", err)
+	}
+	if stats := store.Stats(); stats.VariantEntries != 1 || stats.VariantBytes != storeHeaderBytes+4 {
+		t.Errorf("a variant whose name is not durable was indexed %+v", stats)
+	}
+	if files := storeFiles(t, fixture.root); !slices.Equal(files, []string{storeVariantPath(store, kept, key)}) {
+		t.Error("a variant whose name is not durable was left on disk", files)
+	}
+	recorder.reset("")
+	storePutTestVariant(t, store, source, key, "variant")
+	if got, err := storeVariantContent(t, store, source, key); err != nil || got != "variant" {
+		t.Fatal("rebuilt variant", got, err)
 	}
 }
