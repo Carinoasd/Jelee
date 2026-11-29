@@ -132,6 +132,14 @@ func TestBrowseReadsRunWithoutJIT(t *testing.T) {
 			_, err := traced.ListResume(f.ctx, user, domain.ResumeQuery{Offset: 5, Limit: 10})
 			return err
 		}},
+		{"episodes past the end", func() error {
+			_, err := traced.ListEpisodes(f.ctx, user, domain.EpisodeQuery{SeriesID: f.series, Offset: 5, Limit: 10})
+			return err
+		}},
+		{"next up past the end", func() error {
+			_, err := traced.ListNextUp(f.ctx, user, domain.NextUpQuery{SeriesID: f.series, Resumable: true, Offset: 5, Limit: 10})
+			return err
+		}},
 	} {
 		recorder.take()
 		if err := tc.read(); err != nil {

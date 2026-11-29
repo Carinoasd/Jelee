@@ -42,3 +42,18 @@ func TestValidBrowseQuery(t *testing.T) {
 		}
 	}
 }
+
+// The numbered and date-added orders and the played filter are valid
+// listing requests (P1-1); an unknown key still is not.
+func TestValidBrowseQueryShowKeys(t *testing.T) {
+	played := false
+	q := BrowseQuery{Limit: 20, Played: &played, Sort: []BrowseSort{{Key: BrowseSortDateAdded, Descending: true}, {Key: BrowseSortNumbered, Descending: true},
+		{Key: BrowseSortProductionYear, Descending: true}, {Key: BrowseSortName}}}
+	if !ValidBrowseQuery(q) {
+		t.Fatal("show keys refused")
+	}
+	q.Sort = []BrowseSort{{Key: "indexNumber"}}
+	if ValidBrowseQuery(q) {
+		t.Fatal("unknown key accepted")
+	}
+}

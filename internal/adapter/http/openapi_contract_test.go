@@ -108,6 +108,14 @@ func (httpBrowseRepository) GetBrowseItem(context.Context, string, string) (doma
 	return domain.BrowseItem{}, domain.ErrNotFound
 }
 
+func (httpBrowseRepository) ListEpisodes(context.Context, string, domain.EpisodeQuery) (domain.BrowsePage, error) {
+	return domain.BrowsePage{Items: []domain.BrowseItem{}}, nil
+}
+
+func (httpBrowseRepository) ListNextUp(context.Context, string, domain.NextUpQuery) (domain.BrowsePage, error) {
+	return domain.BrowsePage{Items: []domain.BrowseItem{}}, nil
+}
+
 // contractRouter builds the real router with every service present so that
 // only the rollout flags in cfg decide which routes are registered.
 func contractRouter(t *testing.T, cfg config.Config, options ...Option) http.Handler {
