@@ -467,9 +467,10 @@ func storeParseGeneration(name string) (uint64, bool) {
 }
 
 // PutOriginal stores bytes under their SHA-256. A digest already present is
-// deduplicated: the staged copy is discarded and the existing file is kept.
-// Success implies a durable name. The soft limit never refuses a put; limit
-// only bounds this one object.
+// deduplicated once the existing file is rehashed: a match keeps it and
+// discards the staged copy, a damaged one is quarantined and replaced by the
+// staged bytes. Success implies a durable name. The soft limit never refuses
+// a put; limit only bounds this one object.
 func (s *Store) PutOriginal(ctx context.Context, input io.Reader, limit int64) (digest [32]byte, size int64, err error) {
 	if s == nil || ctx == nil || input == nil {
 		return digest, 0, domain.ErrInvalid
@@ -510,22 +511,35 @@ func (s *Store) commitOriginal(ctx context.Context, staged *storeStaged) error {
 	bucket := filepath.Dir(name)
 	info, err := s.root.Lstat(name)
 	switch {
-	case err == nil && info.Mode().IsRegular() && info.Size() == staged.size:
-		// The same digest and size is the same content. The put still has to
-		// imply a durable name: an earlier put may have failed after its
-		// rename, before its flush. The mtime records the latest write.
-		now := s.now()
-		_ = s.root.Chtimes(name, now, now)
-		if err := s.syncOriginalName(bucket); err != nil {
-			return domain.ErrImageUnavailable
-		}
-		s.deduplicated.Add(1)
-		s.dropReleasedLocked(staged.digest, info.Size())
-		return nil
 	case err == nil && !info.Mode().IsRegular():
 		// Never replace something the store did not write.
 		s.foreign.Add(1)
 		return domain.ErrImageUnavailable
+	case err == nil && info.Size() == staged.size:
+		// The same digest and size is the same content only if the copy is
+		// not damaged: the staged bytes are known good, so the copy kept in
+		// their place is rehashed first. A read error says nothing about the
+		// content and fails the put, leaving the copy as it is.
+		switch _, err := s.verifyOriginal(ctx, staged.digest, name, info); {
+		case err == nil:
+			// The put still has to imply a durable name: an earlier put may
+			// have failed after its rename, before its flush. The mtime
+			// records the latest write.
+			now := s.now()
+			_ = s.root.Chtimes(name, now, now)
+			if err := s.syncOriginalName(bucket); err != nil {
+				return domain.ErrImageUnavailable
+			}
+			s.deduplicated.Add(1)
+			s.dropReleasedLocked(staged.digest, info.Size())
+			return nil
+		case !errors.Is(err, errStoreMismatch):
+			return err
+		}
+		s.corrupt.Add(1)
+		if err := s.quarantine(staged.digest, name, info); err != nil {
+			return err
+		}
 	case err == nil:
 		// A copy of the wrong length is damaged: set it aside, never delete it.
 		s.corrupt.Add(1)
@@ -575,6 +589,39 @@ func (s *Store) quarantine(digest [32]byte, name string, info fs.FileInfo) error
 	s.originalEntries.Add(-1)
 	s.originalBytes.Add(-info.Size())
 	return nil
+}
+
+// verifyOriginal rehashes the copy of an original at name, below originals/
+// or released/, which must still be the file expected describes; it runs
+// under the digest's key lock, before the store discards another copy in
+// favour of this one. It returns nil when the content matches the digest and
+// errStoreMismatch when it does not or its size is out of bounds. A
+// cancelled ctx returns ctx.Err(); any other failure, a read error included,
+// is domain.ErrImageUnavailable: it says nothing about the content, so the
+// caller keeps every copy as it is.
+func (s *Store) verifyOriginal(ctx context.Context, digest [32]byte, name string, expected fs.FileInfo) (fs.FileInfo, error) {
+	file, err := s.openName(name)
+	if err != nil {
+		return nil, domain.ErrImageUnavailable
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || !info.Mode().IsRegular() || !os.SameFile(info, expected) {
+		return nil, domain.ErrImageUnavailable
+	}
+	if info.Size() < 1 || info.Size() > storeOriginalMaxBytes {
+		return info, errStoreMismatch
+	}
+	if err := verifyStoreDigest(ctx, file, 0, info.Size(), digest); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, ctxErr
+		}
+		if errors.Is(err, errStoreMismatch) {
+			return info, errStoreMismatch
+		}
+		return nil, domain.ErrImageUnavailable
+	}
+	return info, nil
 }
 
 // quarantineOpened sets aside an original that failed verification, but only

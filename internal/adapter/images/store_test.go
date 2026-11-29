@@ -1141,7 +1141,8 @@ func TestStoreOriginalsAreNeverEvicted(t *testing.T) {
 
 // A read error while verifying an original is not corruption: the only copy
 // is kept untouched and the open fails as unavailable, so the caller falls
-// back; a later open serves the original again.
+// back, and a put of the same bytes fails rather than keep a copy it could
+// not rehash; a later open serves the original again.
 func TestStoreReadErrorKeepsOriginal(t *testing.T) {
 	fixture := newStoreFixture(t)
 	content := bytes.Repeat([]byte("irreplaceable"), 512)
@@ -1176,13 +1177,27 @@ func TestStoreReadErrorKeepsOriginal(t *testing.T) {
 	if quarantine := storeQuarantined(t, fixture.root, digest); len(quarantine) != 0 {
 		t.Error("a read error quarantined the original", quarantine)
 	}
-	if stats := store.Stats(); stats.Corrupt != 0 || stats.OriginalEntries != 1 {
+	// A put of the same bytes cannot rehash the copy it would keep: it fails
+	// instead of trusting it, and leaves it as it is.
+	if _, _, err := store.PutOriginal(context.Background(), bytes.NewReader(content), 1<<20); !errors.Is(err, domain.ErrImageUnavailable) {
+		t.Error("a put kept a copy it could not read", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(fixture.root, file)); err != nil || !bytes.Equal(data, content) {
+		t.Error("a put that could not read the copy changed it", err)
+	}
+	if quarantine := storeQuarantined(t, fixture.root, digest); len(quarantine) != 0 {
+		t.Error("a read error during a put quarantined the original", quarantine)
+	}
+	if stats := store.Stats(); stats.Corrupt != 0 || stats.OriginalEntries != 1 || stats.Deduplicated != 0 {
 		t.Errorf("a read error was counted as corruption %+v", stats)
 	}
 	failReads.Store(false)
 	object, err := store.OpenOriginal(context.Background(), digest, true)
 	if err != nil || !bytes.Equal(storeRead(t, object), content) {
 		t.Fatal("the original after the read error", err)
+	}
+	if _, _, err := store.PutOriginal(context.Background(), bytes.NewReader(content), 1<<20); err != nil || store.Stats().Deduplicated != 1 {
+		t.Error("a put after the read error", err, store.Stats())
 	}
 }
 
@@ -1240,6 +1255,73 @@ func TestStoreCorruptOriginalIsQuarantinedNotDeleted(t *testing.T) {
 	if got := storeQuarantined(t, fixture.root, digest); !slices.Equal(got, kept) {
 		t.Error("the fresh copy replaced the quarantine copy", got)
 	}
+}
+
+// A copy below an original's name is not taken on trust because its length
+// is right: before a put discards its staged bytes, whose digest it computed
+// while staging, it rehashes the copy it would keep. A copy that matches is
+// kept, the same file; a damaged one is quarantined and the staged bytes take
+// its name, after which a released copy of the same bytes is dropped.
+func TestStoreOriginalPutRehashesTheCopyItWouldKeep(t *testing.T) {
+	fixture := newStoreFixture(t)
+	store := openTestStore(t, fixture.options(1<<20, 1<<20, 16))
+	content := bytes.Repeat([]byte("irreplaceable upload bytes "), 200)
+	digest, _, err := store.PutOriginal(context.Background(), bytes.NewReader(content), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(fixture.root, storeOriginalName(storeOriginalsDir, digest))
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again, _, err := store.PutOriginal(context.Background(), bytes.NewReader(content), 1<<20); err != nil || again != digest {
+		t.Fatal("put the same bytes again", err)
+	}
+	if after, err := os.Stat(path); err != nil || !os.SameFile(before, after) || store.Stats().Deduplicated != 1 {
+		t.Errorf("a put replaced a matching copy %+v (%v)", store.Stats(), err)
+	}
+	if err := store.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// One flipped bit below originals/, the right bytes in released/.
+	released := filepath.Join(fixture.root, storeOriginalName(storeReleasedDir, digest))
+	if err := os.MkdirAll(filepath.Dir(released), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(released, content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	storeCorrupt(t, path, func(data []byte) []byte { data[100] ^= 1; return data })
+	damaged, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store = openTestStore(t, fixture.options(1<<20, 1<<20, 16))
+	if again, _, err := store.PutOriginal(context.Background(), bytes.NewReader(content), 1<<20); err != nil || again != digest {
+		t.Fatal("put the right bytes over a damaged copy of the same length", err)
+	}
+	object, err := store.OpenOriginal(context.Background(), digest, true)
+	if err != nil {
+		t.Fatal("a put of the right bytes reported success, but the original is not servable", err)
+	}
+	if !bytes.Equal(storeRead(t, object), content) {
+		t.Error("the original after the put does not hold the right bytes")
+	}
+	kept := storeQuarantined(t, fixture.root, digest)
+	if len(kept) != 1 {
+		t.Fatal("the damaged copy was not set aside", storeFiles(t, fixture.root))
+	}
+	if data, err := os.ReadFile(filepath.Join(fixture.root, "tmp", kept[0])); err != nil || !bytes.Equal(data, damaged) {
+		t.Error("the quarantine copy does not hold the damaged bytes", err)
+	}
+	if _, err := os.Lstat(released); !errors.Is(err, fs.ErrNotExist) {
+		t.Error("the released copy was kept next to the stored one", err)
+	}
+	if stats := store.Stats(); stats.Corrupt != 1 || stats.Deduplicated != 0 || stats.OriginalEntries != 1 || stats.OriginalBytes != int64(len(content)) {
+		t.Errorf("accounting after the put over a damaged copy %+v", stats)
+	}
+	sweepAccounting(t, fixture.root, store)
 }
 
 // Damage found under an original's name is never deleted and never blocks

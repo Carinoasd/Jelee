@@ -295,7 +295,7 @@ func (s *Store) reclaimReleased(ctx context.Context, refs app.ImageOriginalRefer
 		return false, false, err
 	}
 	if len(unreferenced) != 1 || unreferenced[0] != digest {
-		return false, s.restoreLocked(digest), nil
+		return false, s.restoreLocked(ctx, digest), nil
 	}
 	err = s.removeName(name)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -323,25 +323,36 @@ func (s *Store) restore(ctx context.Context, digest [32]byte) (bool, error) {
 	if info, err := s.root.Lstat(storeOriginalName(storeReleasedDir, digest)); err != nil || !info.Mode().IsRegular() {
 		return false, nil
 	}
-	return s.restoreLocked(digest), nil
+	return s.restoreLocked(ctx, digest), nil
 }
 
 // restoreLocked moves the released copy of an original back below originals/
 // and stamps the mtime, which claims the original like a put. A copy already
-// below originals/ wins and the released one is dropped as a duplicate. It
-// runs under the digest's key lock and reports whether the original is below
-// originals/ and no released copy is left. A move the platform refuses keeps
-// the released file, which still serves reads.
-func (s *Store) restoreLocked(digest [32]byte) bool {
+// below originals/ is rehashed first: one that matches wins and the released
+// copy is dropped as a duplicate, a damaged one is quarantined and the
+// released copy moves back in its place, and one that cannot be read keeps
+// both. It runs under the digest's key lock and reports whether the original
+// is below originals/ and no released copy is left. A move the platform
+// refuses keeps the released file, which still serves reads.
+func (s *Store) restoreLocked(ctx context.Context, digest [32]byte) bool {
 	name, from := storeOriginalName(storeOriginalsDir, digest), storeOriginalName(storeReleasedDir, digest)
 	current, err := s.root.Lstat(name)
 	switch {
 	case err == nil && current.Mode().IsRegular():
-		if !s.dropReleasedLocked(digest, current.Size()) {
+		switch _, err := s.verifyOriginal(ctx, digest, name, current); {
+		case err == nil:
+			if !s.dropReleasedLocked(digest, current.Size()) {
+				return false
+			}
+			s.restored.Add(1)
+			return true
+		case !errors.Is(err, errStoreMismatch):
 			return false
 		}
-		s.restored.Add(1)
-		return true
+		s.corrupt.Add(1)
+		if s.quarantine(digest, name, current) != nil {
+			return false
+		}
 	case err == nil || !errors.Is(err, fs.ErrNotExist):
 		return false // A foreign name is never replaced; the original stays released.
 	}
@@ -364,18 +375,24 @@ func (s *Store) restoreLocked(digest [32]byte) bool {
 }
 
 // dropReleasedLocked removes the released copy of an original whose name
-// below originals/ holds size bytes; it runs under the digest's key lock and
-// reports whether no released copy is left. Only a copy of the same length
-// is the same content: one of another length means one of the two is
-// damaged, which only a verified read tells, so both are kept.
+// below originals/ holds size bytes that match the digest: the caller has
+// just published or rehashed them. It runs under the digest's key lock and
+// reports whether no released copy is left. A released copy of the same
+// length is a duplicate, or damaged bytes that the verified copy makes
+// worthless, and is removed; one of another length is damaged and is
+// quarantined, like every original that fails verification.
 func (s *Store) dropReleasedLocked(digest [32]byte, size int64) bool {
 	name := storeOriginalName(storeReleasedDir, digest)
 	info, err := s.root.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return true
 	}
-	if err != nil || !info.Mode().IsRegular() || info.Size() != size {
+	if err != nil || !info.Mode().IsRegular() {
 		return false
+	}
+	if info.Size() != size {
+		s.corrupt.Add(1)
+		return s.quarantine(digest, name, info) == nil
 	}
 	if err := s.removeName(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		s.removeErrors.Add(1)
@@ -409,7 +426,7 @@ func (s *Store) rescueOriginal(ctx context.Context, digest [32]byte) (*os.File, 
 	if !info.Mode().IsRegular() {
 		return nil, "", fs.ErrNotExist // Never read something the store did not write.
 	}
-	if s.restoreLocked(digest) {
+	if s.restoreLocked(ctx, digest) {
 		file, err := s.openName(name)
 		return file, name, err
 	}

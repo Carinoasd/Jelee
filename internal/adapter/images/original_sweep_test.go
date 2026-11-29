@@ -574,11 +574,66 @@ func TestStoreReadsAndPutsClaimReleasedOriginals(t *testing.T) {
 	}
 }
 
+// sweepWrite writes content as the copy of digest below area, modified at
+// modified, while the store is closed.
+func sweepWrite(t *testing.T, root, area string, digest [32]byte, content []byte, modified time.Time) {
+	t.Helper()
+	path := filepath.Join(root, storeOriginalName(area, digest))
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, content, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, modified, modified); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A restore does not take the copy below originals/ on trust either: when
+// both names hold a copy of a referenced original, the one below originals/
+// is rehashed before the released one is dropped. A damaged copy there is
+// quarantined and the released copy moves back, so the original stays
+// servable instead of losing its only good bytes.
+func TestStoreSweepRestoreRehashesTheCopyItWouldKeep(t *testing.T) {
+	fixture := newStoreFixture(t)
+	clock := newSweepClock()
+	store := sweepStore(t, fixture, clock)
+	content := []byte(strings.Repeat("an original a restored database references again ", 64))
+	digest := sweepPut(t, store, string(content))
+	if err := store.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	damaged := bytes.Clone(content)
+	damaged[200] ^= 1
+	sweepWrite(t, fixture.root, storeOriginalsDir, digest, damaged, clock.get())
+	sweepWrite(t, fixture.root, storeReleasedDir, digest, content, clock.get())
+	store = sweepStore(t, fixture, clock)
+	clock.add(time.Hour)
+	if got := sweepPass(t, store, newSweepRefs(digest)); got.Restored != 1 || sweepArea(t, fixture.root, digest) != "originals" {
+		t.Errorf("restore over a damaged copy %+v, %q", got, sweepArea(t, fixture.root, digest))
+	}
+	object, err := store.OpenOriginal(context.Background(), digest, true)
+	if err != nil {
+		t.Fatal("the restore kept the damaged copy and dropped the good one", err)
+	}
+	if !bytes.Equal(storeRead(t, object), content) {
+		t.Error("the restored original does not hold the right bytes")
+	}
+	if kept := storeQuarantined(t, fixture.root, digest); len(kept) != 1 {
+		t.Error("the damaged copy was not set aside", kept)
+	}
+	if stats := store.Stats(); stats.Corrupt != 1 || stats.OriginalEntries != 1 || stats.RemoveErrors != 0 {
+		t.Errorf("accounting after the restore %+v", stats)
+	}
+	sweepAccounting(t, fixture.root, store)
+}
+
 // Names the store did not write are never replaced, and duplicates keep the
 // accounting exact: a release replaces an older released copy of the same
 // bytes, a directory in the way of a move keeps the original where it is,
-// and a released copy whose length differs from the one below originals/ is
-// kept, since only a verified read tells which of the two is damaged.
+// and once the copy below originals/ verifies, a released copy of another
+// length is provably damaged and is quarantined, not kept next to it.
 func TestStoreSweepKeepsForeignNamesAndDuplicatesExact(t *testing.T) {
 	fixture := newStoreFixture(t)
 	clock := newSweepClock()
@@ -618,7 +673,8 @@ func TestStoreSweepKeepsForeignNamesAndDuplicatesExact(t *testing.T) {
 	}
 	sweepAccounting(t, fixture.root, store)
 
-	// A released copy of another length is kept when the original comes back.
+	// A released copy of another length is set aside when the original comes
+	// back and the copy below originals/ verifies.
 	stale := filepath.Join(fixture.root, storeOriginalName(storeReleasedDir, d))
 	if err := os.Rename(stale, filepath.Join(fixture.root, storeOriginalName(storeOriginalsDir, d))); err != nil {
 		t.Fatal(err)
@@ -631,12 +687,22 @@ func TestStoreSweepKeepsForeignNamesAndDuplicatesExact(t *testing.T) {
 	}
 	store = sweepStore(t, fixture, clock)
 	refs.set(d, true)
-	if got := sweepPass(t, store, refs); got.Restored != 0 || sweepArea(t, fixture.root, d) != "both" {
-		t.Errorf("a released copy of another length was dropped or moved %+v, %q", got, sweepArea(t, fixture.root, d))
+	if got := sweepPass(t, store, refs); got.Restored != 1 || sweepArea(t, fixture.root, d) != "originals" {
+		t.Errorf("a released copy of another length was kept or moved %+v, %q", got, sweepArea(t, fixture.root, d))
+	}
+	kept := storeQuarantined(t, fixture.root, d)
+	if len(kept) != 1 {
+		t.Fatal("the damaged released copy was not set aside", kept)
+	}
+	if data, err := os.ReadFile(filepath.Join(fixture.root, "tmp", kept[0])); err != nil || string(data) != "damaged" {
+		t.Error("the quarantine copy does not hold the damaged released bytes", err)
 	}
 	object, err := store.OpenOriginal(context.Background(), d, true)
 	if err != nil || string(storeRead(t, object)) != duplicated {
 		t.Fatal("the original below originals/ after the pass", err)
+	}
+	if stats := store.Stats(); stats.Corrupt != 1 || stats.RemoveErrors != 0 {
+		t.Errorf("accounting after the quarantine %+v", stats)
 	}
 	sweepAccounting(t, fixture.root, store)
 }
