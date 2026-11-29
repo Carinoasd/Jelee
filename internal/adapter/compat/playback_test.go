@@ -27,11 +27,20 @@ type fakeResolver struct {
 	root    string
 	sources []string
 	tracks  []string
+	// files serves further sources, such as the later parts of a
+	// multi-part version: source ID to a file below root.
+	files map[string]string
 }
 
 func (f *fakeResolver) Resolve(_ context.Context, p access.Principal, id string) (media.Source, error) {
 	f.sources = append(f.sources, id)
-	if id != testSourceID || p.Kind != access.ClientNative {
+	if p.Kind != access.ClientNative {
+		return media.Source{}, media.ErrNotFound
+	}
+	if file, ok := f.files[id]; ok {
+		return media.Source{Root: f.root, RelativePath: file, ContentType: "video/x-matroska"}, nil
+	}
+	if id != testSourceID {
 		return media.Source{}, media.ErrNotFound
 	}
 	return media.Source{Root: f.root, RelativePath: "movie.mkv", ContentType: "video/x-matroska"}, nil

@@ -299,6 +299,27 @@ func TestCompatImagesPostgres(t *testing.T) {
 	if w := do(handler, http.MethodGet, "/compat/Items/"+leakWire(f.series)+"/Images/Primary?tag="+composite, nil); w.Code != http.StatusUnauthorized || w.Body.Len() != 0 {
 		t.Fatalf("A's ticket for B's series: %d", w.Code)
 	}
+	// Switched off (compatDeliveryTickets=false), an instance answers as
+	// before tickets existed: listings carry the content tags alone, a
+	// request without credentials is refused whatever its tag, and with
+	// credentials only a tag that is the content tag selects the long cache
+	// policy; a composite tag listed while tickets were on selects none.
+	off, disabled := leakConfig(t, dsn, 0), false
+	off.CompatDeliveryTickets = &disabled
+	plain := leakHandlerWithRenderer(t, traced, off, &httpAccountPasswords{}, progress, renderer)
+	var offPage struct{ Items []compatImageItem }
+	if w := do(plain, http.MethodGet, "/compat/Items?Ids="+movieWire, compatTokenAuth(f.tokenA)); w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &offPage) != nil ||
+		len(offPage.Items) != 1 || offPage.Items[0].ImageTags["Primary"] != tagV1 {
+		t.Fatalf("listing switched off: %d %s", w.Code, w.Body)
+	}
+	for tag, policy := range map[string]string{tagV1: "private, max-age=31536000, immutable", composite: "private, no-cache, must-revalidate", tagV1 + ".x": "private, no-cache, must-revalidate"} {
+		if w := do(plain, http.MethodGet, "/compat/Items/"+movieWire+"/Images/Primary?tag="+tag, compatTokenAuth(f.tokenA)); w.Code != http.StatusOK || w.Header().Get("Cache-Control") != policy {
+			t.Fatalf("tag %q switched off: %d %q, want %q", tag, w.Code, w.Header().Get("Cache-Control"), policy)
+		}
+	}
+	if w := do(plain, http.MethodGet, "/compat/Items/"+movieWire+"/Images/Primary?tag="+composite, nil); w.Code != http.StatusUnauthorized || w.Body.Len() != 0 {
+		t.Fatalf("ticket switched off: %d", w.Code)
+	}
 	header := compatTokenAuth(f.tokenA)
 	header.Set("If-None-Match", etagV1)
 	if w := do(handler, http.MethodGet, "/compat/Items/"+movieWire+"/Images/Primary?maxWidth=300&width=200&quality=80", header); w.Code != http.StatusNotModified || w.Body.Len() != 0 {
