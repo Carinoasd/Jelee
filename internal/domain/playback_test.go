@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -206,10 +207,61 @@ func TestNormalizeClientCapabilities(t *testing.T) {
 		{MaxBitrate: -1}, {MaxBitrate: ClientCapabilityBitrateMax + 1},
 		{Containers: []string{""}}, {VideoCodecs: []string{strings.Repeat("a", 33)}}, {AudioCodecs: []string{"a b"}},
 		{SubtitleFormats: []string{"é"}}, {Containers: make([]string, 33)},
+		// The documented list bound of the server's own API holds for
+		// readable tokens too; only device profiles are read past it.
+		{AudioCodecs: distinctTokens(ClientCapabilityListMax+1, "codec")},
 	} {
 		if _, err := NormalizeClientCapabilities(bad); err != ErrInvalid {
 			t.Errorf("accepted %+v", bad)
 		}
+	}
+}
+
+// distinctTokens returns n readable capability tokens, none an alias of
+// another.
+func distinctTokens(n int, prefix string) []string {
+	out := make([]string, 0, n)
+	for i := range n {
+		out = append(out, prefix+strconv.Itoa(i))
+	}
+	return out
+}
+
+// TestReadProfileCapabilities pins the device profile reading (P2-9): each
+// list keeps its first DeviceProfileListMax distinct tokens in declared
+// order, duplicates and aliases take no place, and what is left after the
+// bound is counted, never checked.
+func TestReadProfileCapabilities(t *testing.T) {
+	long := distinctTokens(DeviceProfileListMax+6, "codec")
+	c, unread, err := ReadProfileCapabilities(ClientCapabilities{AudioCodecs: long})
+	if err != nil || unread != 6 || !slices.Equal(c.AudioCodecs, long[:DeviceProfileListMax]) {
+		t.Fatalf("long list: %d tokens, %d unread, %v", len(c.AudioCodecs), unread, err)
+	}
+	var pairs []string
+	for range 40 {
+		pairs = append(pairs, "mkv", "Matroska")
+	}
+	if c, unread, err = ReadProfileCapabilities(ClientCapabilities{Containers: pairs}); err != nil || unread != 0 || !slices.Equal(c.Containers, []string{"mkv"}) {
+		t.Fatalf("aliases and duplicates: %v, %d unread, %v", c.Containers, unread, err)
+	}
+	full := distinctTokens(DeviceProfileListMax, "codec")
+	c, unread, err = ReadProfileCapabilities(ClientCapabilities{VideoCodecs: append(slices.Clone(full), full[0], "bad token", "codec1")})
+	if err != nil || unread != 2 || !slices.Equal(c.VideoCodecs, full) {
+		t.Fatalf("unreadable token past the bound: %d tokens, %d unread, %v", len(c.VideoCodecs), unread, err)
+	}
+	if _, _, err := ReadProfileCapabilities(ClientCapabilities{VideoCodecs: append([]string{"bad token"}, full...)}); err != ErrInvalid {
+		t.Fatalf("unreadable token inside the bound: %v", err)
+	}
+	// Aliases map as in the strict reading, and unread sums every list.
+	c, unread, err = ReadProfileCapabilities(ClientCapabilities{Containers: []string{"MKV", "matroska", "TS"},
+		VideoCodecs: append([]string{"HVC1", "x264"}, distinctTokens(DeviceProfileListMax, "v")...),
+		AudioCodecs: append([]string{"E-AC-3", "dca"}, distinctTokens(DeviceProfileListMax+1, "a")...), SubtitleFormats: []string{"SubRip", "srt"}})
+	if err != nil || unread != 5 || !slices.Equal(c.Containers, []string{"mkv", "mpegts"}) || !slices.Equal(c.VideoCodecs[:2], []string{"hevc", "h264"}) ||
+		len(c.VideoCodecs) != DeviceProfileListMax || !slices.Equal(c.AudioCodecs[:2], []string{"eac3", "dts"}) || !slices.Equal(c.SubtitleFormats, []string{"srt"}) {
+		t.Fatalf("normalized: %+v, %d unread, %v", c, unread, err)
+	}
+	if _, _, err := ReadProfileCapabilities(ClientCapabilities{MaxBitrate: -1}); err != ErrInvalid {
+		t.Fatalf("negative ceiling: %v", err)
 	}
 }
 

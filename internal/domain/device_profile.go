@@ -214,8 +214,13 @@ func directPlayProfileReasons(profiles []DirectPlayProfile, source PlaybackSourc
 	return best
 }
 
+// directPlayProfileFailures checks one video direct play profile. Each of
+// its lists is read up to DeviceProfileListMax distinct tokens
+// (ReadProfileCapabilities): a client-built list longer than the server's
+// own API bound still declares what it holds, and a codec only past the
+// bound is not accepted (DeviceProfileUnread lets the caller log that).
 func directPlayProfileFailures(p DirectPlayProfile, source PlaybackSource) []string {
-	caps, err := NormalizeClientCapabilities(ClientCapabilities{Containers: p.Containers, VideoCodecs: p.VideoCodecs, AudioCodecs: p.AudioCodecs})
+	caps, _, err := ReadProfileCapabilities(ClientCapabilities{Containers: p.Containers, VideoCodecs: p.VideoCodecs, AudioCodecs: p.AudioCodecs})
 	if err != nil {
 		// A list the server cannot read declares nothing it can rely on.
 		return slices.Clone(directPlayBaseOrder)
@@ -231,6 +236,27 @@ func directPlayProfileFailures(p DirectPlayProfile, source PlaybackSource) []str
 		failed = append(failed, PlaybackReasonAudioCodec)
 	}
 	return failed
+}
+
+// DeviceProfileUnread counts the declared entries of the video direct play
+// profiles the evaluation leaves unread because a list holds more than
+// DeviceProfileListMax distinct tokens, for the caller's log; zero for nil.
+// A profile with an unreadable token counts nothing: it accepts nothing,
+// which its reasons already say.
+func DeviceProfileUnread(profile *DeviceProfile) int {
+	if profile == nil {
+		return 0
+	}
+	unread := 0
+	for _, p := range profile.DirectPlay {
+		if !p.Video {
+			continue
+		}
+		if _, n, err := ReadProfileCapabilities(ClientCapabilities{Containers: p.Containers, VideoCodecs: p.VideoCodecs, AudioCodecs: p.AudioCodecs}); err == nil {
+			unread += n
+		}
+	}
+	return unread
 }
 
 // PrimaryVideoTrack is the video stream decisions check.

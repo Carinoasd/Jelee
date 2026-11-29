@@ -219,6 +219,8 @@ func (rt *router) playbackInfo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if playableKind(item.Kind) {
+		// Once per request, before the declaration is evaluated.
+		rt.logProfileUnread(r.Context(), req, item.ID)
 		// Sources come in the user's default version order (G20.2); the
 		// declaration only removes what the client cannot play as it is,
 		// so the first listed source is the default version.

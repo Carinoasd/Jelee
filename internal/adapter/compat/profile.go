@@ -320,6 +320,25 @@ func (rt *router) logExternalAudioProfiles(ctx context.Context, req playbackRequ
 	}
 }
 
+// profileListTruncated is the fixed code of logProfileUnread.
+const profileListTruncated = "device_profile_list_truncated"
+
+// logProfileUnread records, at info level, that the declared device profile
+// had direct play lists longer than domain.DeviceProfileListMax: the item,
+// the fixed code and the number of entries left unread, never a token. The
+// evaluation read each list up to the bound, so a codec declared only past
+// it is reported as not supported.
+func (rt *router) logProfileUnread(ctx context.Context, req playbackRequest, itemID string) {
+	logger := rt.opts.Library.Logger
+	if logger == nil {
+		return
+	}
+	if unread := domain.DeviceProfileUnread(req.profile); unread > 0 {
+		logger.InfoContext(ctx, "device profile list truncated", "component", "compat", "itemId", itemID,
+			"code", profileListTruncated, "count", unread)
+	}
+}
+
 // logUnsupported records, at info level, why each source was left out of
 // a NoCompatibleStream answer (G10.5): only source IDs and fixed codes.
 func logUnsupported(ctx context.Context, logger *slog.Logger, sources []string, excluded [][]string) {
