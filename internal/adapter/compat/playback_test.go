@@ -71,6 +71,13 @@ type playbackHarness struct {
 
 func newPlaybackHarness(t *testing.T, hidden int) *playbackHarness {
 	t.Helper()
+	return newPlaybackHarnessOptions(t, hidden, nil)
+}
+
+// newPlaybackHarnessOptions is newPlaybackHarness that also lets the caller
+// change the router options, such as delivery tickets.
+func newPlaybackHarnessOptions(t *testing.T, hidden int, change func(*Options)) *playbackHarness {
+	t.Helper()
 	root := t.TempDir()
 	for name, data := range map[string][]byte{"movie.mkv": testMovieBytes, "movie.zho.ass": testAssBytes, "movie.eng.srt": testSrtBytes, "movie.jpn.ac3": testAc3Bytes} {
 		if err := os.WriteFile(filepath.Join(root, name), data, 0o600); err != nil {
@@ -93,7 +100,8 @@ func newPlaybackHarness(t *testing.T, hidden int) *playbackHarness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &playbackHarness{libraryHarness: newLibraryHarnessWith(t, hidden, true, delivery), resolver: resolver}
+	library := newLibraryHarnessOptions(t, hidden, func(o *LibraryOptions) { o.DirectPlay, o.Delivery = true, delivery }, change)
+	return &playbackHarness{libraryHarness: library, resolver: resolver}
 }
 
 func (h *playbackHarness) post(target, token, body string) *httptest.ResponseRecorder {

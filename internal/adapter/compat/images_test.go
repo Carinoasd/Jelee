@@ -76,8 +76,15 @@ type imageHarness struct {
 
 func newImageHarness(t *testing.T, hidden int) *imageHarness {
 	t.Helper()
-	images := &fakeImages{available: map[string]bool{"Primary/0": true, "Backdrop/0": true, "Backdrop/2": true, "ClearLogo/0": true, "Thumb/0": true, "Profile/3": true}}
-	h := newLibraryHarnessConfig(t, hidden, func(o *LibraryOptions) { o.DirectPlay, o.Images = true, images })
+	return newImageHarnessOptions(t, hidden, nil)
+}
+
+// newImageHarnessOptions is newImageHarness that also lets the caller change
+// the router options, such as delivery tickets.
+func newImageHarnessOptions(t *testing.T, hidden int, change func(*Options)) *imageHarness {
+	t.Helper()
+	images := &fakeImages{available: map[string]bool{"Primary/0": true, "Backdrop/0": true, "Backdrop/1": true, "Backdrop/2": true, "ClearLogo/0": true, "Thumb/0": true, "Profile/3": true}}
+	h := newLibraryHarnessOptions(t, hidden, func(o *LibraryOptions) { o.DirectPlay, o.Images = true, images }, change)
 	return &imageHarness{libraryHarness: h, images: images}
 }
 
@@ -135,7 +142,12 @@ func TestParseImageQuery(t *testing.T) {
 		"format=PNG":                                 {},
 		"format=jpg&tag=ABCdef0123":                  {Request: domain.ImageRequest{Format: "jpeg"}, Tag: "ABCdef0123"},
 		"tag=not-a-hex-tag":                          {},
-		"tag=" + strings.Repeat("a", 129):            {},
+		// A listed tag with a delivery ticket: the content tag is the part
+		// before the first dot.
+		"tag=ABCdef0123.jt1.AQID":         {Tag: "ABCdef0123"},
+		"tag=.jt1.AQID":                   {},
+		"tag=jt1.AQID":                    {},
+		"tag=" + strings.Repeat("a", 129): {},
 		"percentPlayed=42.5&unplayedCount=3&blur=10&backgroundColor=%23000&foregroundLayer=x&unknown=1": {},
 	} {
 		got, err := parseImageQuery(q(raw))

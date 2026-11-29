@@ -176,6 +176,7 @@ var goldenModels = map[string]string{
 	"playback_info.json":                  "PlaybackInfoResponse",
 	"playback_info_codec_conditions.json": "PlaybackInfoResponse",
 	"playback_info_no_compatible.json":    "PlaybackInfoResponse",
+	"playback_info_tickets.json":          "PlaybackInfoResponse",
 	"shows_seasons.json":                  "BaseItemDtoQueryResult",
 	"shows_episodes.json":                 "BaseItemDtoQueryResult",
 	"shows_next_up.json":                  "BaseItemDtoQueryResult",

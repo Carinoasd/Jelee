@@ -177,11 +177,18 @@ func newLibraryHarnessWith(t *testing.T, hidden int, direct bool, delivery Deliv
 // complete the library options.
 func newLibraryHarnessConfig(t *testing.T, hidden int, configure func(*LibraryOptions)) *libraryHarness {
 	t.Helper()
+	return newLibraryHarnessOptions(t, hidden, configure, nil)
+}
+
+// newLibraryHarnessOptions is newLibraryHarnessConfig that also lets the
+// caller change the router options, such as delivery tickets.
+func newLibraryHarnessOptions(t *testing.T, hidden int, configure func(*LibraryOptions), change func(*Options)) *libraryHarness {
+	t.Helper()
 	library := &LibraryOptions{HiddenStatus: hidden, ClientIP: func(*http.Request) string { return testClientIP }}
 	configure(library)
 	h := &libraryHarness{catalog: &fakeCatalog{page: domain.BrowsePage{Items: []domain.BrowseItem{testMovie}, Total: 41}}}
 	library.Catalog = h.catalog
-	handler, err := NewRouter(Options{
+	opts := Options{
 		Authenticate: func(_ context.Context, token string) (access.Principal, error) {
 			h.authCalls++
 			switch token {
@@ -203,7 +210,11 @@ func newLibraryHarnessConfig(t *testing.T, hidden int, configure func(*LibraryOp
 		ServerID: testServerID,
 		Timeout:  time.Second,
 		Library:  library,
-	})
+	}
+	if change != nil {
+		change(&opts)
+	}
+	handler, err := NewRouter(opts)
 	if err != nil {
 		t.Fatal(err)
 	}

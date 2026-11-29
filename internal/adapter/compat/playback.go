@@ -42,20 +42,22 @@ func (rt *router) playbackRoutes() {
 		return
 	}
 	// Streams are not bounded by the request timeout: only their lookups
-	// are, and the delivery handler applies its own write deadlines.
+	// are, and the delivery handler applies its own write deadlines. The
+	// delivery routes of a source also accept its delivery ticket from a
+	// request without credentials (ADR 0015).
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
-		rt.handle(method, "/Videos/{itemId}/stream", true, rt.videoStream)
-		rt.handle(method, "/Videos/{itemId}/stream.{container}", true, rt.videoStream)
-		rt.handle(method, "/Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/Stream.{format}", true, rt.subtitleStream)
-		rt.handle(method, "/Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/{startPositionTicks}/Stream.{format}", true, rt.subtitleStream)
+		rt.handleDelivery(method, "/Videos/{itemId}/stream", ticketScopeSource, rt.videoStream)
+		rt.handleDelivery(method, "/Videos/{itemId}/stream.{container}", ticketScopeSource, rt.videoStream)
+		rt.handleDelivery(method, "/Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/Stream.{format}", ticketScopeSource, rt.subtitleStream)
+		rt.handleDelivery(method, "/Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/{startPositionTicks}/Stream.{format}", ticketScopeSource, rt.subtitleStream)
 		// An external audio file as it is (G16.4); a Jelee route in the
 		// upstream subtitle URL form, since upstream has none.
-		rt.handle(method, "/Videos/{itemId}/{mediaSourceId}/Audio/{index}/Stream.{format}", true, rt.audioTrackStream)
+		rt.handleDelivery(method, "/Videos/{itemId}/{mediaSourceId}/Audio/{index}/Stream.{format}", ticketScopeSource, rt.audioTrackStream)
 		if rt.opts.Library.Extracted != nil {
-			rt.handle(method, "/Videos/{itemId}/{mediaSourceId}/Attachments/{index}", true, rt.attachmentStream)
+			rt.handleDelivery(method, "/Videos/{itemId}/{mediaSourceId}/Attachments/{index}", ticketScopeSource, rt.attachmentStream)
 		}
 		// The catalog has no audio items, so every audio stream is a
-		// missing item.
+		// missing item; no ticket names one.
 		rt.handle(method, "/Audio/{itemId}/stream", true, rt.audioStream)
 		rt.handle(method, "/Audio/{itemId}/stream.{container}", true, rt.audioStream)
 	}
@@ -253,6 +255,8 @@ func (rt *router) playbackInfo(w http.ResponseWriter, r *http.Request) {
 			rt.externalBitmapSubtitles(req, itemID, source, &info)
 			rt.logSubtitleProfiles(r.Context(), req, source, info)
 			rt.logExternalAudioProfiles(r.Context(), req, source)
+			// Every DeliveryUrl exists now, OCR and bitmap ones included.
+			rt.ticketMediaSource(r.Context(), itemID, &info)
 			result.MediaSources = append(result.MediaSources, info)
 		}
 	}
@@ -302,8 +306,10 @@ func externalSubtitles(source domain.PlaybackSource) []externalSubtitle {
 }
 
 // subtitleURL is the upstream form of an external subtitle URL, relative to
-// the server address the client was configured with. It carries no
-// credential: clients authenticate it like every other request.
+// the server address the client was configured with. It carries no token:
+// with delivery tickets, ticketMediaSource appends the session's
+// short-lived ticket; otherwise clients authenticate it like every other
+// request.
 func subtitleURL(itemID, sourceID string, index int, format string) string {
 	return fmt.Sprintf("/Videos/%s/%s/Subtitles/%d/0/Stream.%s", itemID, sourceID, index, format)
 }
@@ -371,17 +377,25 @@ func (rt *router) findSource(w http.ResponseWriter, r *http.Request, itemID, sou
 		rt.writeLibraryError(w, err)
 		return domain.PlaybackSource{}, false
 	}
+	var source domain.PlaybackSource
 	if sourceID == "" && len(sources) > 0 {
 		// The best version; of a multi-part version, its first part.
-		return sources[0], true
+		source = sources[0]
+	} else if _, part, ok := domain.FindPart(sources, sourceID); ok {
+		// A later part of a multi-part version (G21.1) is delivered like
+		// a version of the item.
+		source = part.PlaybackSource
+	} else {
+		writeError(w, rt.opts.Library.HiddenStatus)
+		return domain.PlaybackSource{}, false
 	}
-	// A later part of a multi-part version (G21.1) is delivered like a
-	// version of the item.
-	if _, part, ok := domain.FindPart(sources, sourceID); ok {
-		return part.PlaybackSource, true
+	// A delivery ticket names one source: the default version a URL
+	// without MediaSourceId resolves to must be that one, too.
+	if !ticketAllows(r.Context(), source.ID) {
+		writeError(w, http.StatusUnauthorized)
+		return domain.PlaybackSource{}, false
 	}
-	writeError(w, rt.opts.Library.HiddenStatus)
-	return domain.PlaybackSource{}, false
+	return source, true
 }
 
 // additionalParts answers GET /Videos/{itemId}/AdditionalParts (G21.1):
@@ -427,6 +441,7 @@ func (rt *router) additionalParts(w http.ResponseWriter, r *http.Request) {
 					writeError(w, http.StatusInternalServerError)
 					return
 				}
+				rt.ticketMediaSource(r.Context(), dto.ID, &info)
 				dto.MediaSources = []mediaSourceInfo{info}
 				dto.RunTimeTicks = ticks(part.DurationMicros)
 				result.Items = append(result.Items, dto)
@@ -650,8 +665,8 @@ func sameSubtitleFormat(requested, extension string) bool {
 }
 
 // externalAudioURL is the form of an external audio file URL, relative to
-// the server address the client was configured with and without any
-// credential, like subtitleURL.
+// the server address the client was configured with and without any token,
+// like subtitleURL (ticketMediaSource adds the ticket).
 func externalAudioURL(itemID, sourceID string, index int, format string) string {
 	return fmt.Sprintf("/Videos/%s/%s/Audio/%d/Stream.%s", itemID, sourceID, index, format)
 }

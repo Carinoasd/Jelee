@@ -171,13 +171,17 @@ type baseItemDto struct {
 // (TranscodingUrl, TranscodingContainer, ...) are omitted; the struct
 // deliberately has no field for them.
 type mediaSourceInfo struct {
-	Protocol              string        `json:"Protocol"`
-	ID                    string        `json:"Id"`
-	Type                  string        `json:"Type"`
-	Container             string        `json:"Container,omitempty"`
-	Size                  *int64        `json:"Size,omitempty"`
-	Name                  string        `json:"Name"`
-	IsRemote              bool          `json:"IsRemote"`
+	Protocol  string `json:"Protocol"`
+	ID        string `json:"Id"`
+	Type      string `json:"Type"`
+	Container string `json:"Container,omitempty"`
+	Size      *int64 `json:"Size,omitempty"`
+	Name      string `json:"Name"`
+	IsRemote  bool   `json:"IsRemote"`
+	// ETag is the calling session's delivery ticket for this source
+	// (ticket.go, ADR 0015); clients echo it as the tag member of the
+	// stream URL. Absent without tickets.
+	ETag                  string        `json:"ETag,omitempty"`
 	RunTimeTicks          *int64        `json:"RunTimeTicks,omitempty"`
 	ReadAtNativeFramerate bool          `json:"ReadAtNativeFramerate"`
 	IgnoreDts             bool          `json:"IgnoreDts"`
@@ -1026,6 +1030,7 @@ func (rt *router) itemByID(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusInternalServerError)
 				return
 			}
+			rt.ticketMediaSource(r.Context(), dto.ID, &info)
 			dto.MediaSources = append(dto.MediaSources, info)
 		}
 		if len(sources) > 0 {

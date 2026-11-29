@@ -102,8 +102,8 @@ const imageDimensionMax = 2048
 
 func (rt *router) imageRoutes() {
 	for _, method := range []string{http.MethodGet, http.MethodHead} {
-		rt.handle(method, "/Items/{itemId}/Images/{imageType}", true, rt.itemImage)
-		rt.handle(method, "/Items/{itemId}/Images/{imageType}/{imageIndex}", true, rt.itemImage)
+		rt.handleDelivery(method, "/Items/{itemId}/Images/{imageType}", ticketScopeImage, rt.itemImage)
+		rt.handleDelivery(method, "/Items/{itemId}/Images/{imageType}/{imageIndex}", ticketScopeImage, rt.itemImage)
 	}
 }
 
@@ -128,9 +128,11 @@ func isImagePath(rest string) bool {
 // Upstream lets anyone fetch an item image without credentials. Here the
 // route needs a native session like every other library route (a token in
 // api_key or ApiKey is accepted, which is how players put credentials into
-// image URLs): knowing an item identifier must not be enough to see its
-// artwork (G48.3), and the image is read with the caller's own library
-// grant, so a missing and an invisible item get the same answer.
+// image URLs), or, from a request without credentials, the image ticket of
+// such a session that a listing put into the image tag (ADR 0015):
+// knowing an item identifier must not be enough to see its artwork
+// (G48.3), and the image is read with the session's own library grant, so a
+// missing and an invisible item get the same answer.
 func (rt *router) itemImage(w http.ResponseWriter, r *http.Request) {
 	principal, ok := access.PrincipalFromContext(r.Context())
 	if !ok || principal.Kind != access.ClientNative {
@@ -212,8 +214,10 @@ func imageIndex(raw string) (int, error) {
 // Content-Type states what was sent. The overlay and effect members
 // (PercentPlayed, UnplayedCount, Blur, BackgroundColor, ForegroundLayer)
 // are checked for syntax and ignored: the picture is delivered without
-// them. Other members are ignored like upstream; transformation parameters
-// never reach here (media.GuardImage).
+// them. Tag is the content tag of a listed image tag: the part before the
+// first dot, where a listing with delivery tickets puts the image ticket
+// after it. Other members are ignored like upstream; transformation
+// parameters never reach here (media.GuardImage).
 func parseImageQuery(q browseQuery) (ImageDelivery, error) {
 	var d ImageDelivery
 	bound := func(names ...string) (int, error) {
@@ -277,7 +281,7 @@ func parseImageQuery(q browseQuery) (ImageDelivery, error) {
 			return d, errBadQuery
 		}
 	}
-	if tag := q.get("tag"); validImageTag(tag) {
+	if tag, _, _ := strings.Cut(q.get("tag"), "."); validImageTag(tag) {
 		d.Tag = tag
 	}
 	return d, nil
@@ -411,7 +415,11 @@ func (o imageOptions) typeLimit(name string) int {
 // attachImages fills ImageTags, BackdropImageTags and, when asked for,
 // PrimaryImageAspectRatio of the items among dtos (native identifiers ids)
 // from one batched read for userID. Library folders have no images. Without
-// the image module every item keeps empty tags.
+// the image module every item keeps empty tags. A tag is the slot's content
+// tag (ItemImageSummary.Tag); with delivery tickets, the request's session
+// appends its image ticket for the item ("<tag>.<ticket>", ADR 0015), so a
+// poster loader without credentials can fetch it while the content tag
+// still selects the cache policy.
 func (rt *router) attachImages(ctx context.Context, userID string, dtos []baseItemDto, ids []string, opts imageOptions, aspect bool) error {
 	backdrops := min(opts.typeLimit(imageTypeBackdrop), domain.ItemImageSummaryGalleryMax)
 	for i := range dtos {
@@ -442,10 +450,18 @@ func (rt *router) attachImages(ctx context.Context, userID string, dtos []baseIt
 	if err != nil {
 		return err
 	}
+	issuer, tickets := ticketIssuerFrom(ctx)
 	for i := range dtos {
 		found := summaries[ids[i]]
 		if len(found) == 0 || dtos[i].Type == itemTypeCollectionFolder {
 			continue
+		}
+		// suffix is ".<image ticket>" of the item, or empty.
+		suffix := ""
+		if tickets {
+			if text := issuer.image(ids[i]); text != "" {
+				suffix = "." + text
+			}
 		}
 		slots := make(map[string]map[int]domain.ItemImageSummary, len(found))
 		for _, s := range found {
@@ -461,7 +477,7 @@ func (rt *router) attachImages(ctx context.Context, userID string, dtos []baseIt
 				}
 				for _, slot := range kind.slots {
 					if s, ok := slots[slot][0]; ok {
-						dtos[i].ImageTags[kind.name] = s.Tag() //nolint:gosec // G602: i ranges over dtos
+						dtos[i].ImageTags[kind.name] = s.Tag() + suffix //nolint:gosec // G602: i ranges over dtos
 						break
 					}
 				}
@@ -474,7 +490,7 @@ func (rt *router) attachImages(ctx context.Context, userID string, dtos []baseIt
 			if !ok {
 				break
 			}
-			dtos[i].BackdropImageTags = append(dtos[i].BackdropImageTags, s.Tag()) //nolint:gosec // G602: i ranges over dtos
+			dtos[i].BackdropImageTags = append(dtos[i].BackdropImageTags, s.Tag()+suffix) //nolint:gosec // G602: i ranges over dtos
 		}
 		if s, ok := slots["Primary"][0]; aspect && ok && s.Width > 0 && s.Height > 0 {
 			ratio := float64(s.Width) / float64(s.Height)
