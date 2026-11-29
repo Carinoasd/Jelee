@@ -6,7 +6,7 @@ Jelee 正在以独立 Go 服务逐步接管视频目录与原文件直投。本�
 
 ## 当前实现
 
-- Go 1.27.1、fx 生命周期、chi HTTP、pgx PostgreSQL，以及内嵌的 up/down 数据库迁移。
+- Go 1.27.4、fx 生命周期、chi HTTP、pgx PostgreSQL，以及内嵌的 up/down 数据库迁移。
 - Argon2id 密码登录、用户管理、会话轮换/撤销、登录限速/锁定与库权限 API；本地 CLI 初始化账户和注册已有视频文件。
 - 带 SQL 库权限过滤的目录列表、详情和原文件流式接口；单段/多段 Range 与条件请求。
 - 生产请求拒绝转码、HLS、DASH 与重封装；web 会话不能播放，native 会话类型来自数据库。

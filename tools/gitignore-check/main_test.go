@@ -7,7 +7,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/MoYuanCN/Jelee/tools/internal/gittest"
 )
+
+func TestMain(m *testing.M) { gittest.Main(m) }
+
+// TestUnderGitHook runs the other tests again with the GIT_DIR and
+// GIT_INDEX_FILE that git exports to a hook in a linked worktree: they must
+// pass and leave that repository alone (see gittest).
+func TestUnderGitHook(t *testing.T) { gittest.RunUnderHook(t) }
 
 const sampleIgnore = `## Sample
 ## 1. Build
@@ -207,6 +216,35 @@ func TestEvaluateProbes(t *testing.T) {
 	joined := strings.Join(problems, "\n")
 	if !strings.Contains(joined, "src/a.go should be ignored") || !strings.Contains(joined, `pattern "bin/" decides no probe`) {
 		t.Fatalf("problems: %v", problems)
+	}
+}
+
+// The pre-commit hook runs this tool with the GIT_DIR and GIT_INDEX_FILE that
+// git exports to hooks; in a linked worktree GIT_DIR is the absolute
+// .git/worktrees/<name> directory. The scratch repository must not pick them
+// up: its `git init` then re-initialised the committing repository and wrote
+// core.bare = true into the shared config, so the main checkout and every
+// other worktree stopped working after one commit.
+func TestEvaluateProbesIgnoresCallerRepository(t *testing.T) {
+	caller := gittest.NewCaller(t)
+	before := caller.State(t)
+	for _, kv := range caller.HookEnv() {
+		name, value, _ := strings.Cut(kv, "=")
+		t.Setenv(name, value)
+	}
+	probes, err := parseProbes("ignored bin/x\nkept src/a.go\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	results, evalErr := evaluateProbes(sampleIgnore, probes)
+	if after := caller.State(t); after != before {
+		t.Fatalf("the committing repository changed:\n--- before\n%s--- after\n%s", before, after)
+	}
+	if evalErr != nil {
+		t.Fatal(evalErr)
+	}
+	if !results[0].ignored || results[1].ignored {
+		t.Fatalf("results %+v", results)
 	}
 }
 

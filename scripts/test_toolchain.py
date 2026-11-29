@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 import io
+import json
+import re
 from pathlib import Path
 import tarfile
 import shutil
@@ -241,6 +243,42 @@ class BootstrapSecurityTest(unittest.TestCase):
             self.skipTest("Host cannot create test symlinks: " + str(error))
         with self.assertRaises(ValueError):
             local_path(self.root, link / "outside")
+
+
+class PinnedGoVersionTest(unittest.TestCase):
+    """E22: every file that names the Go toolchain moves with tools/manifest.json."""
+
+    def test_every_go_pin_names_the_manifest_version(self):
+        manifest = json.loads((ROOT / "tools/manifest.json").read_text(encoding="utf-8"))
+        go, = [tool for tool in manifest["tools"] if tool["name"] == "go"]
+        version = go["version"]
+        for target, spec in go["platforms"].items():
+            archive = "zip" if target.startswith("windows-") else "tar.gz"
+            with self.subTest(pin="tools/manifest.json go " + target):
+                self.assertEqual(spec["url"], "https://go.dev/dl/go" + version + "." + target + "." + archive)
+                self.assertEqual(spec["installPath"], "go/" + version + "/" + target)
+        image, = [item for item in manifest["containerBuildDependencies"] if item["name"] == "golang-build-image"]
+        with self.subTest(pin="tools/manifest.json golang-build-image"):
+            self.assertTrue(image["version"].startswith(version + "-alpine"), image["version"])
+            self.assertEqual(image["image"], "golang:" + version + "-alpine@sha256:" + image["sha256"])
+        for module in ("go.mod", "tools/vulncheck/go.mod", "scripts/ignore-engine-eval/go.mod"):
+            with self.subTest(pin=module):
+                self.assertRegex((ROOT / module).read_text(encoding="utf-8"), r"(?m)^go " + re.escape(version) + r"$")
+        with self.subTest(pin="Makefile"):
+            self.assertRegex((ROOT / "Makefile").read_text(encoding="utf-8"),
+                             r"(?m)^GO_VERSION := " + re.escape(version) + r"$")
+        for dockerfile in ("Dockerfile", "deploy/ocr/Dockerfile"):
+            with self.subTest(pin=dockerfile):
+                stages = re.findall(r"(?m)^FROM (golang:\S+)", (ROOT / dockerfile).read_text(encoding="utf-8"))
+                self.assertEqual(stages, [image["image"]])
+        keys = 0
+        for workflow in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            named = re.findall(r"jelee-tools-v\d+-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-go([0-9.]+)-",
+                               workflow.read_text(encoding="utf-8"))
+            with self.subTest(pin=".github/workflows/" + workflow.name):
+                self.assertEqual(named, [version] * len(named))
+            keys += len(named)
+        self.assertGreater(keys, 0, "no .tools cache key found in .github/workflows")
 
 
 if __name__ == "__main__":

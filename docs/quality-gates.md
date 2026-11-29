@@ -102,7 +102,7 @@
 | --- | --- | ---: | ---: | --- |
 | internal/access | 關鍵 | 96.2% | 94 | 達標 |
 | internal/adapter/compat | 關鍵 | 82.5% | 80 | **差 2.5 點** |
-| internal/adapter/http | 關鍵 | 85.7% | 83 | 達標 |
+| internal/adapter/http | 關鍵 | 83.1%¹ | 81 | **差 1.9 點**¹ |
 | internal/adapter/media | 關鍵 | 93.3% | 91 | 達標 |
 | internal/adapter/media/ignore | 關鍵 | 86.2% | 84 | 達標 |
 | internal/adapter/bitmapsub | 關鍵 | 99.3% | 97 | 達標 |
@@ -129,11 +129,13 @@
 | internal/domain/medianame | 核心 | 97.6% | 95 | 達標 |
 | internal/platform/config | 核心 | 94.4% | 92 | 達標 |
 | internal/platform/jobs | 核心 | 75.2% | 73 | 達標 |
-| internal/platform/legacyignore | 核心 | 92.4% | 90 | 達標 |
+| internal/platform/legacyignore | 核心 | 90.0%¹ | 88 | 達標 |
 | internal/platform/logging | 核心 | 91.5% | 89 | 達標 |
 | internal/platform/resources | 核心 | 97.8% | 95 | 達標 |
 | internal/platform/tracing | 核心 | 92.6% | 90 | 達標 |
 | internal/platform/tracing/otlpexport | 核心 | 96.9% | 94 | 達標 |
+
+¹ 2026-11-29 第 15 階段 S15-5（E22）升級到 go1.27.4 後重新量測（同樣不連 PostgreSQL）。go1.27.2 起 `cmd/cover` 改為按每個分割區段各自計算語句數，同一組測試下 `internal/adapter/http` 由 85.8% 變為 83.1%（舊值主要被 `*_openapi.go` 的路由規格灌高）、`internal/platform/legacyignore` 由 90.2% 變為 90.0%；依上面的棘輪規則（實測向下取整再減 2 點）把兩者最低值調為 81 與 88，`internal/adapter/http` 在設定中寫明理由。程式與測試沒有因此減少；`internal/adapter/http` 以新的計算方式實際未達關鍵目標 85%，列為後續補測試的工作。其他包在 go1.27.4 下都仍高於原最低值，未調整。
 
 尚未納入門禁：`internal/adapter/postgres`（可見性 SQL 的實際落點，但測試需要真實 PostgreSQL，CI 中分成 4 片 race 執行，需合併分片覆蓋率後才能計算，列為後續工作）、`internal/platform/runtime`／`sandbox`／`process`（原生沙箱與程序管理，覆蓋率高度依賴主機能力）與 `cmd/*`。這些包沒有被宣稱達標。
 
@@ -167,11 +169,13 @@
 - **Go**：固定版本的 govulncheck v1.9.0（BSD-3-Clause，Go Authors）放在獨立模組 `tools/vulncheck/`（`go.mod` 的 `tool` 指令，版本與 `go.sum` 雜湊固定），不會成為 Jelee 模組的依賴，也不進任何執行檔；用 `.bin/go -C tools/vulncheck tool govulncheck` 以原始碼模式掃全部套件。只有**程式實際呼叫到**的漏洞（符號層級的 finding）會擋；只在模組或套件層級出現、程式不會呼叫的照列不擋。
 - **npm**：`npm audit --omit=dev` 讀根目錄 `package-lock.json`（不需要 `node_modules`）。正式依賴（打進前端 bundle 的 Vue、vue-router、Pinia、vue-i18n、openapi-fetch 與其傳遞依賴）的 high／critical 會擋；moderate 以下與只在開發期使用的套件（ESLint、Vitest 等）照列不擋，因為它們不進入交付物。
 
-**接受清單** `tools/vulncheck/accepted.json`：無法在同一個改動裡升級修掉的漏洞，逐條寫明生態、ID（Go 另寫模組：同一個 OSV 可能同時屬於標準庫與 `golang.org/x/net`，接受前者不會放過後者）、理由與到期日。到期即失敗，不再被回報的條目印警告提醒刪除；單元測試要求每條到期日在一年內。目前的條目是 15 個已呼叫到的標準庫漏洞，修正在 go1.27.2–go1.27.4，而固定的工具鏈是 go1.27.1；升級工具鏈牽涉 `tools/manifest.json` 四個平台的壓縮包雜湊與容器建置映像摘要，列為擁有者決定 E22，接受期限到 2027-01-31。
+**接受清單** `tools/vulncheck/accepted.json`：無法在同一個改動裡升級修掉的漏洞，逐條寫明生態、ID（Go 另寫模組：同一個 OSV 可能同時屬於標準庫與 `golang.org/x/net`，接受前者不會放過後者）、理由與到期日。到期即失敗，不再被回報的條目印警告提醒刪除；單元測試要求每條到期日在一年內。目前沒有任何接受條目：第 14 階段 S14-2 曾暫掛 15 個已呼叫到的標準庫漏洞（修正在 go1.27.2–go1.27.4，當時固定的工具鏈是 go1.27.1，升級列為擁有者決定 E22，期限 2027-01-31）；第 15 階段 S15-5 把工具鏈升到 go1.27.4 後它們全部不再回報，清單已清空。
 
 **不誤殺離線與既有流程。** 兩個來源都要連網（`vuln.go.dev`、npm registry），所以不放進 `make lint`，離線開發與既有 CI 作業照舊；連不到時以 `vuln_source_unavailable` 結束碼 2，不會當作通過。CI 用獨立 workflow，除了 push 與 PR，每日也跑一次，因為新的公告不需要本倉庫有任何改動就會出現：某天突然變紅時，先看是不是新公告，再決定升級或加一條有期限的接受。
 
 **第 14 階段 S14-2 的處理。** 首次掃描時 `golang.org/x/net v0.59.0`（間接依賴）有 5 個已呼叫到的漏洞（修正在 v0.60.0），升到 v0.62.0 一併修掉另外兩個未呼叫的；`vue-i18n 11.4.13` 的兩則 high（`escapeParameter`）升到同一 minor 的 11.4.24。`golang.org/x/crypto` 有一則只在模組層級、未被呼叫的公告，修正只在尚未發版的偽版本，照列不擋。
+
+**第 15 階段 S15-5（E22）的處理。** 工具鏈由 go1.27.1 升到 go1.27.4：清單四個平台的官方壓縮包、`golang:1.27.4-alpine3.24` 的 index 摘要與其餘釘選一起改（步驟見[項目本地工具鏈](toolchain.md)的「升级 Go」），15 條標準庫接受全部刪除。2026-11-29 實測：go1.27.1 加空接受清單時 `make vuln-check-go` 為 15 個 blocking、結束碼 1；go1.27.4 時 `make vuln-check` 為 `go: 0 called, 0 accepted, 1 not called`、`npm: 0 production high/critical`，沒有「不再回報」的警告。上面那則 `golang.org/x/crypto` 的模組層級公告仍照列不擋。
 
 ## 反向驗證（2026-10-04 本機）
 

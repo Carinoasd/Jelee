@@ -3,7 +3,7 @@
 // `make vuln-check`; see docs/quality-gates.md.
 module github.com/MoYuanCN/Jelee/tools/vulncheck
 
-go 1.27.1
+go 1.27.4
 
 tool golang.org/x/vuln/cmd/govulncheck
 

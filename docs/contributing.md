@@ -4,7 +4,7 @@
 
 ## 工具链
 
-- 所有工具（Go 1.27.1、Node 与前端工具、golangci-lint、测试用的媒体工具）都安装在仓库内被 Git 忽略的 `.tools/` 等目录，版本、来源与 SHA-256 固定在 `tools/manifest.json`。不使用系统全局安装的 Go 或 Node。
+- 所有工具（Go 1.27.4、Node 与前端工具、golangci-lint、测试用的媒体工具）都安装在仓库内被 Git 忽略的 `.tools/` 等目录，版本、来源与 SHA-256 固定在 `tools/manifest.json`。不使用系统全局安装的 Go 或 Node。
 - 首次准备：`make init`（Linux）或 `pwsh -File scripts/make.ps1 init`（Windows），然后 `make tools-verify` 校验完整性。媒体相关测试另需 `make bootstrap-media`、`make bootstrap-matroska` 等，见[工具链](toolchain.md)。
 - PostgreSQL 集成测试需要一个隔离的测试数据库（多数集成测试要求数据库名为 `jelee_test`），用 `JELEE_TEST_DATABASE_URL` 指定；不要指向任何真实实例。没有数据库时这些测试报告 SKIP，不能把 SKIP 记为通过；`JELEE_REQUIRE_INTEGRATION=true` 时缺少数据库直接失败。
 - 新增依赖：修改 `go.mod`、前端依赖或外部工具清单都属于需要记录的决定，必须同时更新许可证记录（[许可证与来源](LICENSE-COMPLIANCE.md)、[第三方工具](THIRD-PARTY-TOOLS.md)），见下文“架构决定”。
@@ -60,6 +60,10 @@ Windows 使用 `pwsh -File scripts/make.ps1 <目标>`，目标名称相同（部
 ### 测试的资源限制
 
 本机内存有限时，`go test` 加 `-p 1`；竞态测试只针对改动的包；PostgreSQL 测试加 `-parallel 2` 并用 `-run` 限定范围，避开 GB 级的配额测试。迁移相关测试不要假设某个迁移是最新版本，按名称用 `migrationVersion`／`downgradeAboveMigration` 定位（[ADR 0006](adr/0006-migration-version-policy.md)）。
+
+### 运行 git 的测试
+
+Git 钩子与 `git rebase --exec` 会导出 `GIT_DIR`（在 linked worktree 中是主仓库 `.git/worktrees/<名称>` 的绝对路径，钩子另有 `GIT_INDEX_FILE`）。从这里启动的测试会把它们带给自己启动的每个 git 命令：临时仓库的 `git init` 会把调用方仓库的共用设置改成 `core.bare = true`，夹具提交落到调用方的分支上。因此测试会运行 git 的 Go 包以 `func TestMain(m *testing.M) { gittest.Main(m) }`（`tools/internal/gittest`）在测试开始前清除全部 `GIT_*`，并加一个调用 `gittest.RunUnderHook` 的测试：带着钩子的变量重跑其余测试，要求全部通过且调用方仓库不变。Python 测试在 `setUp` 中以 `patch.dict` 去掉 `GIT_*`（见 `scripts/test_images_soak_snapshot.py`）。工具自己给临时仓库用的 git 环境同样去掉 `GIT_*`（`tools/gitignore-check` 的 `scratchGitEnv`）。
 
 ## 提交规则
 

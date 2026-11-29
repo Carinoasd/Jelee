@@ -4,7 +4,7 @@
 
 采用需求已指定的 Strangler Fig 路线：在根目录新增独立 Go module。上游 .NET 服务源码已于 2026-10-04 移出工作树，以标签 `upstream-csharp-final` 保留，供行为比对时取回（见 [Git 与回滚流程](git-workflow.md)）。Go 服务不会透传请求给旧服务，因此旧服务的转码、下载与直播不会通过新入口重新出现。仅明确实现并测试的路由可用；未接管的能力返回 404。
 
-首个增量采用 chi 路由、fx 生命周期、pgx/v5 连接池、golang-migrate 嵌入式迁移。配置启动校验、数据库连通及 schema 版本检查先于监听。数据库不使用 SQLite 回退（[ADR 0005](adr/0005-postgresql-only-state.md)），schema 版本政策见 [ADR 0006](adr/0006-migration-version-policy.md)。Go 版本统一为官方发布的 1.27.1。
+首个增量采用 chi 路由、fx 生命周期、pgx/v5 连接池、golang-migrate 嵌入式迁移。配置启动校验、数据库连通及 schema 版本检查先于监听。数据库不使用 SQLite 回退（[ADR 0005](adr/0005-postgresql-only-state.md)），schema 版本政策见 [ADR 0006](adr/0006-migration-version-policy.md)。Go 版本统一为官方发布的 1.27.4。
 
 目录责任：`internal/domain` 存放无 I/O 的模型；`internal/app` 定义目录用例与仓储端口；`internal/adapter` 实现 HTTP、数据库、媒体读取及 NFO 解析；`internal/platform` 管理配置、日志和服务生命周期；`cmd` 提供程序入口。
 

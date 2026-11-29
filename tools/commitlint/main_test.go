@@ -8,7 +8,16 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/MoYuanCN/Jelee/tools/internal/gittest"
 )
+
+func TestMain(m *testing.M) { gittest.Main(m) }
+
+// TestUnderGitHook runs the other tests again with the GIT_DIR and
+// GIT_INDEX_FILE that git exports to a hook in a linked worktree: they must
+// pass and leave that repository alone (see gittest).
+func TestUnderGitHook(t *testing.T) { gittest.RunUnderHook(t) }
 
 func TestCheckMessageAccepts(t *testing.T) {
 	for _, m := range []string{

@@ -2,7 +2,7 @@
 
 ## 当前边界
 
-本阶段实现 Go 1.27.1 的 Windows/Linux amd64、arm64 引导、校验、离线缓存与清理。版本与 SHA256 来自 [Go 官方下载元数据](https://go.dev/dl/?mode=json)，2026-09-30 核对；清单位于 `tools/manifest.json`。
+本阶段实现 Go 1.27.4 的 Windows/Linux amd64、arm64 引导、校验、离线缓存与清理。版本与 SHA256 来自 [Go 官方下载元数据](https://go.dev/dl/?mode=json)，2026-11-29 核对（第 15 阶段 E22 由 1.27.1 升级，步骤见下文“升级 Go”）；清单位于 `tools/manifest.json`。
 
 3B1 另提供显式选择的 Windows/Linux amd64 媒体开发工具。普通 `bootstrap-tools` 仍只引导 Go；媒体压缩包约为 Windows 115 MB、Linux 151 MB，必须另行运行下面的 `bootstrap-media-tools`。3C1 另有显式选择的 Linux amd64 实验运行库入口，见下文；默认 `probe=false`，工具安装本身不启用探测。
 
@@ -118,6 +118,18 @@ Windows：`scripts/bootstrap-tools.ps1` 目前仍只安装 Go；清单已记录 
 - `tools-verify` 一并校验 golangci-lint；`toolchain-test` 覆盖坏缓存清除、清单布局篡改与环境隔离。
 
 配置、基线与覆盖率／基准门禁的规则见 [质量门禁](quality-gates.md)。
+
+## 升级 Go
+
+Go 版本固定在多个文件中，必须在同一个提交里一起修改：
+
+1. `tools/manifest.json`：`go` 条目的 `version`，以及四个平台（windows-amd64、windows-arm64、linux-amd64、linux-arm64）的 `url`、`sha256`、`installPath`，哈希取自 [Go 官方下载元数据](https://go.dev/dl/?mode=json&include=all)，并把顶层 `verifiedOn` 改为核对日；`containerBuildDependencies` 的 `golang-build-image`（`version`、`sourceRevision`、`image`、`sha256` 与两个 `platformDigests`），取自 Docker Hub 上 `golang:<版本>-alpine` 的 OCI index 摘要。
+2. `go.mod`、`tools/vulncheck/go.mod`、`scripts/ignore-engine-eval/go.mod` 的 `go` 行（不加 `toolchain` 行：所有入口都设 `GOTOOLCHAIN=local`），以及 `Makefile` 的 `GO_VERSION`。
+3. `Dockerfile` 与 `deploy/ocr/Dockerfile` 的 `FROM golang:<版本>-alpine@sha256:<index 摘要>`。
+4. 五个 workflow 中 `.tools` 缓存键的 `go<版本>` 字样（键本身已含清单哈希，改字样是为了可读）。
+5. `tools/vulncheck/accepted.json`：删除新版本已修复的接受条目；`make vuln-check-go` 会对不再报告的条目给出警告。
+
+`make toolchain-test` 的 `PinnedGoVersionTest` 检查第 1 至 4 项的版本字样与清单一致（清单的下载网址与安装路径、构建镜像名、三个 `go.mod`、`Makefile`、两个 Dockerfile 与全部缓存键），漏改其中任何一处都会失败并指出文件；它不核对哈希与镜像摘要本身是否正确（引导与 `make tools-verify` 会按清单哈希校验下载），也不检查第 5 项（由 `make vuln-check` 负责）。补丁版本也可能改变覆盖率的语句计数，升级后需运行 `make coverage-check`。合并后开发者需重新运行 `make bootstrap`（Windows：`pwsh -NoProfile -File scripts/bootstrap-tools.ps1`），否则 `.bin/go` 会提示先引导，`tools-verify` 会报告安装记录与清单不符；旧版本的 `.tools/go/<旧版本>/` 与 `.tools/downloads/go<旧版本>.*` 可以手动删除。
 
 ## 命令
 

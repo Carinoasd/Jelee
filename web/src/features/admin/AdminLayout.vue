@@ -68,9 +68,14 @@ const links = computed(() => (devMode.value ? [...sections, { name: "admin-dev-c
   border-bottom: 1px solid var(--jl-color-border);
 }
 
+/* The touch target is 44 px in both directions and in both densities
+   (G33.6); the minimum width matters for short labels with the tighter
+   padding below. */
 .jl-admin__nav a {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  min-width: var(--jl-touch-target);
   min-height: var(--jl-touch-target);
   padding: 0 var(--jl-space-3);
   color: var(--jl-color-text);
@@ -85,5 +90,22 @@ const links = computed(() => (devMode.value ? [...sections, { name: "admin-dev-c
 
 .jl-admin__content {
   min-width: 0;
+}
+
+/* From tablet width up the section links are spaced tighter, so that in the
+   1200 px content column all ten stay on one row whichever section is active
+   (G34.5). With the phone spacing they needed 1165-1179 px of the 1168 px
+   row and the bold label of the active section pushed the last link onto a
+   second row on most pages. Phones keep the roomier spacing and wrap as
+   before. In the compact density --jl-space-2 is 4 px, which would leave a
+   short label such as "Jobs" 41 px wide without the minimum width above. */
+@media (min-width: 40.0625rem) {
+  .jl-admin__nav {
+    gap: 0;
+  }
+
+  .jl-admin__nav a {
+    padding: 0 var(--jl-space-2);
+  }
 }
 </style>
