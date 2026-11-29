@@ -144,7 +144,57 @@ func lockNFOExportRow(ctx context.Context, tx pgx.Tx, job string) (nfoExportRow,
 // columns, under the lease fence: files are items exported, fixed or already
 // equal, skipped are items left out, unfixable or failed.
 func nfoExportProgress(ctx context.Context, tx pgx.Tx, lease domain.JobLease) error {
-	return guardedJobUpdate(ctx, tx, lease, `UPDATE jobs SET files=(SELECT written+fixed+unchanged FROM nfo_export_job_state WHERE job_id=$1::uuid),skipped=(SELECT skipped_existing+skipped_missing+skipped_invalid+skipped_other+unfixable+failed FROM nfo_export_job_state WHERE job_id=$1::uuid) WHERE id=$1::uuid`, lease.Job.ID)
+	return guardedJobUpdate(ctx, tx, lease, nfoExportProgressSQL, lease.Job.ID)
+}
+
+const nfoExportProgressSQL = `UPDATE jobs SET files=(SELECT written+fixed+unchanged FROM nfo_export_job_state WHERE job_id=$1::uuid),skipped=(SELECT skipped_existing+skipped_missing+skipped_invalid+skipped_other+unfixable+failed FROM nfo_export_job_state WHERE job_id=$1::uuid) WHERE id=$1::uuid`
+
+// mirrorNFOExportProgress is nfoExportProgress without the lease fence, for
+// a caller that holds the locked job row without a live lease (an
+// expired-lease sweep) or that fences the lease in its final update (a finish
+// or a release).
+func mirrorNFOExportProgress(ctx context.Context, tx pgx.Tx, job string) error {
+	_, err := tx.Exec(ctx, nfoExportProgressSQL, job)
+	return storageError(err)
+}
+
+// endNFOExport is the child handling of an export job that ends: a finish, a
+// generic release, or an expired-lease sweep. It asks an outstanding child to
+// stop and folds a terminal child into the counters, then removes the
+// preparations of chunks that never reached a child. A cancelled export whose
+// child is still queued or running is not ended: it reports queued, and the
+// caller returns the job to the queue (cancellation stays requested) so a
+// worker finishes it once the child is terminal. Succeeding with an unsettled
+// child is a conflict. It returns the state the caller stores.
+func endNFOExport(ctx context.Context, tx pgx.Tx, job, state string) (string, error) {
+	row, err := lockNFOExportRow(ctx, tx, job)
+	if err != nil {
+		return "", err
+	}
+	if row.child != nil {
+		if state == domain.JobSucceeded {
+			return "", domain.ErrConflict
+		}
+		if err = requestNFOExportChildCancel(ctx, tx, *row.child); err != nil {
+			return "", err
+		}
+		settled, err := settleNFOExportChild(ctx, tx, job, row, 0)
+		if err != nil {
+			return "", err
+		}
+		if settled {
+			if err = mirrorNFOExportProgress(ctx, tx, job); err != nil {
+				return "", err
+			}
+		} else if state == domain.JobCancelled {
+			return domain.JobQueued, nil
+		}
+	}
+	// Preparations of a chunk that never reached a child are of no use.
+	if _, err = tx.Exec(ctx, `DELETE FROM nfo_write_preparations WHERE actor_id=(SELECT actor_id FROM jobs WHERE id=$1::uuid) AND starts_with(idempotency_key,$2)`, job, "nfo-export:"+job+":"); err != nil {
+		return "", storageError(err)
+	}
+	return state, nil
 }
 
 // requestNFOExportChildCancel asks the export job's outstanding child to stop,
@@ -523,35 +573,17 @@ func (s *Store) FinishNFOExport(ctx context.Context, l domain.JobLease, state, c
 	if state == domain.JobSucceeded && current.Job.CancelRequested {
 		return domain.ErrConflict
 	}
-	row, err := lockNFOExportRow(ctx, tx, l.Job.ID)
+	// The updates below fence the lease again, so a lease that expires during
+	// the child handling rolls the whole finish back.
+	ended, err := endNFOExport(ctx, tx, l.Job.ID, state)
 	if err != nil {
 		return err
 	}
-	if row.child != nil {
-		if state == domain.JobSucceeded {
-			return domain.ErrConflict
-		}
-		if err = requestNFOExportChildCancel(ctx, tx, *row.child); err != nil {
+	if ended == domain.JobQueued {
+		if err = requeueNFOExport(ctx, tx, l); err != nil {
 			return err
 		}
-		settled, err := settleNFOExportChild(ctx, tx, l.Job.ID, row, 0)
-		if err != nil {
-			return err
-		}
-		if settled {
-			if err = nfoExportProgress(ctx, tx, l); err != nil {
-				return err
-			}
-		} else if state == domain.JobCancelled {
-			if err = requeueNFOExport(ctx, tx, l); err != nil {
-				return err
-			}
-			return storageError(tx.Commit(ctx))
-		}
-	}
-	// Preparations of a chunk that never reached a child are of no use.
-	if _, err = tx.Exec(ctx, `DELETE FROM nfo_write_preparations WHERE actor_id=(SELECT actor_id FROM jobs WHERE id=$1::uuid) AND starts_with(idempotency_key,$2)`, l.Job.ID, "nfo-export:"+l.Job.ID+":"); err != nil {
-		return storageError(err)
+		return storageError(tx.Commit(ctx))
 	}
 	if err = guardedJobUpdate(ctx, tx, current, `UPDATE jobs SET state=$2,error_code=$3,finished_at=clock_timestamp(),owner=NULL,lease_until=NULL WHERE id=$1::uuid`, l.Job.ID, state, code); err != nil {
 		return err

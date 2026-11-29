@@ -87,7 +87,7 @@ jelee-cli nfo export-status --job ID --token-stdin [--url ORIGIN] [--json]
 
 ### 取消
 
-- 取消用既有 `POST /api/v1/jobs/JOB_ID/cancel`。沒有子任務的 queued 匯出任務立即 `cancelled`。有子任務時，同一交易要求子任務取消（queued 的立即取消、running 的在下一個心跳停止並由既有的恢復迴圈回復），匯出任務留在佇列中，等子任務終止後被領取，結算子任務的結果（已取代的條目記入 `written`，其餘記入 `failed`）再以 `cancelled` 結束。running 的匯出任務取消時，結束交易同樣先要求子任務取消，子任務仍在跑就把自己放回佇列做同樣的收尾。
+- 取消用既有 `POST /api/v1/jobs/JOB_ID/cancel`。沒有子任務的 queued 匯出任務立即 `cancelled`。有子任務時，同一交易要求子任務取消（queued 的立即取消、running 的在下一個心跳停止並由既有的恢復迴圈回復），匯出任務留在佇列中，等子任務終止後被領取，結算子任務的結果（已取代的條目記入 `written`，其餘記入 `failed`）再以 `cancelled` 結束。running 的匯出任務取消時，結束交易同樣先要求子任務取消，子任務仍在跑就把自己放回佇列做同樣的收尾；租約到期、關窗暫停或服務關閉時才看到取消也一樣（見「租約到期與恢復」）。
 - 取消之後不再準備新的 chunk；游標之後的條目與檔案不被碰。已經完成的 chunk 不會被還原。
 
 ### 租約到期與恢復
@@ -95,7 +95,8 @@ jelee-cli nfo export-status --job ID --token-stdin [--url ORIGIN] [--json]
 - 每個步驟的持久狀態只有 `nfo_export_job_state` 一列，所有變更在受租約保護的交易內，所以租約遺失的 worker 無法留下半個子任務。子任務 ID、chunk 編號、游標與計數同交易提交，不存在「子任務已建立但沒記錄」的窗口。
 - 在提交之前租約到期：這一 chunk 的準備留在準備表。重新領取後以同一組冪等鍵（`nfo-export:<任務>:<chunk>:<條目>`）重播，取回第一次保存的準備與固定 UUID，再提交一次；子任務鍵為 `nfo-export:<任務>:<chunk>`，並受 `UNIQUE(actor_id, idempotency_key)` 保護，不會產生兩個子任務。
 - 在提交之後、讓出之前租約到期：領取時的過期租約清理把任務放回佇列（消耗一次 attempt），下一步看到子任務仍在跑就讓出，終止了就結算。
-- 任務結束（任何終止狀態）會刪除它名下殘留的準備；成功提交的 chunk 在提交交易內就刪除準備，所以大批匯出不會碰到每 actor 32 份的上限。這個刪除是新增的：此前準備只靠 24 小時過期清理。
+- 租約到期時若已要求取消或 attempt 已用完，過期回收照結束交易的同一套規則處理：要求子任務停止、結算已終止的子任務、刪除殘留準備；已取消但子任務仍在 queued／running 的任務放回佇列（保留取消請求），等子任務終止後被領取並以 `cancelled` 結束。關窗暫停（`PauseJob`）遇到已要求取消、或服務關閉（`ReleaseJob`）遇到已要求取消或 attempt 用完而結束的匯出任務也一樣。這些結束都記一筆 `job.finished`（`reason` 為 `lease_expired`、`paused` 或 `released`）。
+- 任務結束（任何終止狀態，包括上述過期回收與通用釋放）會刪除它名下殘留的準備；成功提交的 chunk 在提交交易內就刪除準備，所以大批匯出不會碰到每 actor 32 份的上限。這個刪除是新增的：此前準備只靠 24 小時過期清理。
 - 子任務被歷史修剪移除時，它的條目計為 `failed`。
 
 ## 執行身分

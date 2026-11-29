@@ -70,25 +70,11 @@ func (s *Store) ClaimJobWithCapabilities(ctx context.Context, owner string, pref
 	if _, err = releaseExpiredProbeLeases(ctx, tx, domain.ProbeSweepMax); err != nil {
 		return domain.JobLease{}, err
 	}
-	_, err = tx.Exec(ctx, `UPDATE jobs SET state=CASE WHEN cancel_requested THEN 'cancelled' WHEN attempts>=max_attempts THEN 'failed' ELSE 'queued' END,error_code=CASE WHEN NOT cancel_requested AND attempts>=max_attempts THEN 'job_attempts_exhausted' ELSE '' END,finished_at=CASE WHEN cancel_requested OR attempts>=max_attempts THEN clock_timestamp() ELSE NULL END,owner=NULL,lease_until=NULL WHERE state='running' AND lease_until<=clock_timestamp() AND kind IN ('inventory_scan','catalog_import','catalog_sync','consistency_check','nfo_apply','nfo_export','image_refresh','metadata_refresh','subtitle_cache_cleanup','backup_reminder','external_metadata_removal')`)
-	if err != nil {
-		return domain.JobLease{}, storageError(err)
-	}
 	// An expired NFO write that holds a commit journal cannot be requeued or
-	// reassigned (schema49). Stop it so a recovery lease can settle its tokens.
-	// Historical schemas without the journal table have nothing to stop.
-	var journaled bool
-	if err = tx.QueryRow(ctx, `SELECT to_regclass('nfo_write_commit_journal') IS NOT NULL`).Scan(&journaled); err != nil {
-		return domain.JobLease{}, storageError(err)
-	}
-	if journaled {
-		if _, err = tx.Exec(ctx, `UPDATE jobs SET state=CASE WHEN cancel_requested THEN 'cancelled' ELSE 'failed' END,error_code=CASE WHEN cancel_requested THEN '' ELSE 'job_timeout' END,finished_at=clock_timestamp(),owner=NULL,lease_until=NULL WHERE state='running' AND lease_until<=clock_timestamp() AND kind='nfo_write' AND EXISTS(SELECT 1 FROM nfo_write_commit_journal w WHERE w.job_id=jobs.id)`); err != nil {
-			return domain.JobLease{}, storageError(err)
-		}
-		// Without a journal nothing touched the filesystem: retry as other kinds do.
-		if _, err = tx.Exec(ctx, `UPDATE jobs SET state=CASE WHEN cancel_requested THEN 'cancelled' WHEN attempts>=max_attempts THEN 'failed' ELSE 'queued' END,error_code=CASE WHEN NOT cancel_requested AND attempts>=max_attempts THEN 'job_attempts_exhausted' ELSE '' END,finished_at=CASE WHEN cancel_requested OR attempts>=max_attempts THEN clock_timestamp() ELSE NULL END,owner=NULL,lease_until=NULL WHERE state='running' AND lease_until<=clock_timestamp() AND kind='nfo_write' AND NOT EXISTS(SELECT 1 FROM nfo_write_commit_journal w WHERE w.job_id=jobs.id)`); err != nil {
-			return domain.JobLease{}, storageError(err)
-		}
+	// reassigned (schema49); the sweep stops it so a recovery lease can settle
+	// its tokens. Ended jobs are recorded and an ended export settles its child.
+	if _, err = sweepExpiredJobs(ctx, tx, s.webhooksOn(), "", jobExpirySweepMax); err != nil {
+		return domain.JobLease{}, err
 	}
 	var retention int
 	if err = tx.QueryRow(ctx, `SELECT COALESCE(min(history_limit),1) FROM jobs`).Scan(&retention); err != nil {
@@ -188,9 +174,26 @@ func (s *Store) releaseJob(ctx context.Context, l domain.JobLease, planned bool)
 	if err = releaseParentProbeLeases(ctx, tx, l.Job.ID); err != nil {
 		return err
 	}
-	err = guardedJobUpdate(ctx, tx, l, `UPDATE jobs SET state=CASE WHEN cancel_requested THEN 'cancelled' WHEN NOT $2 AND attempts>=max_attempts THEN 'failed' ELSE 'queued' END,error_code=CASE WHEN NOT cancel_requested AND NOT $2 AND attempts>=max_attempts THEN 'job_attempts_exhausted' ELSE '' END,finished_at=CASE WHEN cancel_requested OR (NOT $2 AND attempts>=max_attempts) THEN clock_timestamp() ELSE NULL END,attempts=CASE WHEN $2 AND NOT cancel_requested THEN GREATEST(attempts-1,0) ELSE attempts END,owner=NULL,lease_until=NULL WHERE id=$1::uuid`, l.Job.ID, planned)
+	// A release that ends the job bypasses the kind's own finish: an export
+	// still settles its child (or waits in the queue for it), and the end is
+	// recorded. fencedJob locked the row, so these are the flags the update sees.
+	state, code := endedJobOutcome(current, planned)
+	if current.Job.Kind == domain.JobNFOExport && state != domain.JobQueued {
+		if state, err = endNFOExport(ctx, tx, l.Job.ID, state); err != nil {
+			return err
+		}
+		if state == domain.JobQueued {
+			code = ""
+		}
+	}
+	err = guardedJobUpdate(ctx, tx, l, `UPDATE jobs SET state=$2,error_code=$3,finished_at=CASE WHEN $2='queued' THEN NULL ELSE clock_timestamp() END,attempts=CASE WHEN $4 AND NOT cancel_requested THEN GREATEST(attempts-1,0) ELSE attempts END,owner=NULL,lease_until=NULL WHERE id=$1::uuid`, l.Job.ID, state, code, planned)
 	if err != nil {
 		return err
+	}
+	if state != domain.JobQueued {
+		if err = recordJobEnded(ctx, tx, s.webhooksOn(), current.Job, state, code, endedJobReason(planned)); err != nil {
+			return err
+		}
 	}
 	if err = trimJobs(ctx, tx, current.Policy.HistoryLimit); err != nil {
 		return err

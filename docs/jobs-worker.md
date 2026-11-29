@@ -101,7 +101,12 @@ The repository resumes completed directory checkpoints. An interrupted directory
 is restarted with its partial rows cleared, so a file that disappeared before
 recovery is not retained merely because an earlier partial batch saw it.
 Recovery is bounded by the attempt policy. Persistence errors during completion
-or release are logged safely and left to lease recovery.
+or release are logged safely and left to lease recovery. A job that lease
+recovery or a generic release ends instead of its kind's own finish
+(cancellation requested, or an unplanned end of the last attempt) is recorded
+with a `job.finished` audit row whose `reason` is `lease_expired`, `paused` or
+`released`; a failed inventory scan also raises `scan.failed`, and an export
+job settles its child write job as its own finish does.
 
 Cancellation is checked at filesystem and callback boundaries. The scanner closes
 its active directory handle when cancelled. A network filesystem's blocked open
