@@ -192,6 +192,88 @@ func TestReplaceNFODocumentNeverWidensTheOwningGroupOfAnACLOriginal(t *testing.T
 	checkNoNFOStages(t, path)
 }
 
+// readOnlyOwningGroupACLForTest is an access ACL under which the owning group
+// may only read while the mask, and so the group bits of st_mode (0664), allow
+// writing: user::rw- user:65534:rw- group::r-- mask::rw- other::r--.
+func readOnlyOwningGroupACLForTest() []byte {
+	return encodeACLForTest(
+		aclEntryForTest{aclUserObjForTest, 6, aclNoIDForTest},
+		aclEntryForTest{aclUserForTest, 6, 65534},
+		aclEntryForTest{aclGroupObjForTest, 4, aclNoIDForTest},
+		aclEntryForTest{aclMaskForTest, 6, aclNoIDForTest},
+		aclEntryForTest{aclOtherForTest, 4, aclNoIDForTest},
+	)
+}
+
+// failingChmodForTest models fchmod refused right after a successful fchown:
+// root with CAP_CHOWN but not CAP_FOWNER no longer owns the copy it gave away.
+func failingChmodForTest(*os.File, os.FileMode) error {
+	return &os.PathError{Op: "fchmod", Err: unix.EPERM}
+}
+
+// P2-6: a copy whose fchmod fails keeps its create mode, so that mode gives
+// the owning group its effective permission too, never the ACL mask. Under a
+// umask that keeps group write (0002, common on shared libraries) the mask
+// would let a group its ACL limits to reading write the replaced target or
+// the restored one.
+func TestNFOCommitFilesCreateModeNeverWidensTheOwningGroupOfAnACLOriginal(t *testing.T) {
+	withUmask(t, 0o002)
+	path, directory, original, replacement := commitFilesFixture(t)
+	target := filepath.Join(path, "movie.nfo")
+	setACLForTest(t, target, "system.posix_acl_access", readOnlyOwningGroupACLForTest())
+	if got, _, _ := fileOwner(t, target); got != 0o664 {
+		t.Fatalf("fixture st_mode %v, want %v", got, os.FileMode(0o664))
+	}
+	ops := nativeNFOWriteOperations()
+	ops.chmod = failingChmodForTest
+	files, err := prepareNFOCommitFiles(context.Background(), directory, "movie.nfo", original, replacement, commitFileToken(), nfoCommitFilePersistence{
+		plan:  func(context.Context, nfoCommitFilePlan) error { return nil },
+		ready: func(context.Context, nfoCommitFiles) error { return nil },
+	}, ops)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// names[0] pins the original itself; the other four are the two copies.
+	names := files.plan.names()
+	for _, name := range names[1:] {
+		if got, _, _ := fileOwner(t, filepath.Join(path, name)); got != 0o644 {
+			t.Fatalf("%s mode %v, want %v", name, got, os.FileMode(0o644))
+		}
+	}
+	if _, err := settleNFOCommitFiles(context.Background(), directory, *files, original.original, replacement.original, 1, nil, nativeNFOWriteOperations()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := fileOwner(t, target); got != 0o644 {
+		t.Fatalf("replaced target mode %v, want %v", got, os.FileMode(0o644))
+	}
+	if _, err := abortNFOCommitFiles(context.Background(), directory, *files, original.original, replacement.original, nativeNFOWriteOperations()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _, _ := fileOwner(t, target); got != 0o644 {
+		t.Fatalf("restored target mode %v, want %v", got, os.FileMode(0o644))
+	}
+}
+
+// P2-6: the older in-directory replacement primitive creates its copies with
+// the same mode: when fchmod fails, neither the replaced target nor the backup
+// it writes gives the owning group the ACL mask.
+func TestReplaceNFODocumentCreateModeNeverWidensTheOwningGroupOfAnACLOriginal(t *testing.T) {
+	withUmask(t, 0o002)
+	path, directory, original, replacement := writeDocumentFixture(t)
+	setACLForTest(t, filepath.Join(path, "movie.nfo"), "system.posix_acl_access", readOnlyOwningGroupACLForTest())
+	ops := nativeNFOWriteOperations()
+	ops.chmod = failingChmodForTest
+	if err := replaceNFODocumentWithOperations(context.Background(), directory, "movie.nfo", original, replacement, 1, ops); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"movie.nfo", nfoBackupName("movie.nfo", 0)} {
+		if got, _, _ := fileOwner(t, filepath.Join(path, name)); got != 0o644 {
+			t.Fatalf("%s mode %v, want %v", name, got, os.FileMode(0o644))
+		}
+	}
+	checkNoNFOStages(t, path)
+}
+
 func TestNFOACLOwningGroupReadsTheKernelLayout(t *testing.T) {
 	full := encodeACLForTest(
 		aclEntryForTest{aclUserObjForTest, 6, aclNoIDForTest},
