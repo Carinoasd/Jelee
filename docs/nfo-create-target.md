@@ -56,7 +56,7 @@
   - **其他物件**：phase 3、拒絕條目，物件不動。
 - link 後若目錄同步或核對失敗，`rollbackNFOCreate` 只在身分與位元組都相符時拿走目標名稱（Linux 先移到 `-rollback` 再核對、unlink，見不變式 3；`ErrRolledBack`）；被改過或被換掉的物件原樣保留（`ErrChanged`，與改寫的人工處置同一條路）。
 - **abort**（取消）：沒有 ready 不寫、沒有 phase 1 直接寫 phase 3 不碰檔案；有 phase 1 時持鎖觀察——不存在就寫 phase 3、身分與位元組皆相符就拿走目標名稱（同上）、同步目錄後寫 phase 3、其他（原地改過或被換掉）回 `ErrChanged` 並保留。
-- **回滾中斷**：回滾把目標移到 `-rollback` 之後、unlink 之前當機，`-rollback` 就是輸出：有 phase 1 的 settle 與 abort 先在 native 鎖下移除它（身分與位元組都相符才移除；輸出仍由 `-output`／`-output-pin` 連結），再照目標不存在處理（settle 重新 link 並寫 phase 2，abort 寫 phase 3）。`-rollback` 上是其他物件（被移開、還沒移回的外來物件）或被原地改寫的輸出時一律保留，回 indeterminate＋`ErrChanged` 交人工，操作者到 `-rollback` 找回；cleanup 對 create 計畫本來就不刪 `-rollback`。沒有 phase 1 就不可能有回滾，`-rollback` 存在時照舊拒絕。
+- **回滾中斷**：回滾把目標移到 `-rollback` 之後、unlink 之前當機，`-rollback` 就是輸出：有 phase 1 的 settle 與 abort 先在 native 鎖下移除它（身分與位元組都相符才移除；輸出仍由 `-output`／`-output-pin` 連結），再照目標不存在處理（settle 重新 link 並寫 phase 2，abort 寫 phase 3）。`-rollback` 上是其他物件（被移開、還沒移回的外來物件）或被原地改寫的輸出時一律保留，回 indeterminate＋`ErrChanged` 交人工，操作者到 `-rollback` 找回；cleanup 對 create 計畫本來就不刪 `-rollback`。沒有 phase 1 就不可能有回滾，`-rollback` 存在時照舊拒絕。S15-4 之前的版本不認得這個狀態，降版見「降級」。
 - **恢復**（租約過期或當機）：`CommitNFOWriteEntry` 依持久狀態續作——階段從未完成就重做階段（有 checkpoint 就續用同一 attempt，名稱存在但沒有 checkpoint 就配置下一個 attempt 命名空間，既有名稱不收養）；結算依觀察到的目標決定如上。所以最後只有兩種狀態：目標以準備好的位元組只建立一次，或根本沒有目標，從未碰過外來物件。
 
 清理：`CleanNFOWriteCommitFiles` 結果不變。create 的計畫版本為 2、目標身分為零，所以 `-original-pin` 與回滾名稱從不被視為 token 擁有（若有物件則保留並計數）；`-output` 與 `-output-pin` 身分相符才刪除。**目標與 `-output` 是同一個 inode，cleanup 只 unlink token 的名稱，目標名稱讓該物件繼續存活。**
@@ -72,6 +72,8 @@
 ## 降級
 
 000090 down 在仍有 create 準備或條目、版本 2 計畫、無 rollback 的 ready 或 attempt ready、`original_bytes=0` 的預留或 `nfo_absent` claim 時拒絕（停在 89 dirty，資料保留）；空資料時依序還原九個函式的原文（`nfo_write_native_receipt_valid`、`guard_nfo_commit_plan_native`、`guard_nfo_commit_files`、`guard_nfo_ready_checkpoint`、`guard_nfo_commit_attempt`、`verify_nfo_commit_attempt`、`record_nfo_native_claims`、`guard_nfo_native_claim`、`verify_nfo_native_claims`）、刪除新增函式與觸發器、`check_nfo_commit_catalog_v87` 改名回 `check_nfo_commit_catalog`，並還原所有約束與 NOT NULL，往返後的 schema dump 與 89 逐行相同。
+
+程式降回 S15-4 之前的版本（不涉及遷移）時，上面「回滾中斷」的狀態（目標不存在、phase 1 已提交、`-rollback` 上是輸出）舊版無法續作：舊版 settle 要求 `-rollback` 不存在，回 `ErrChanged` 而不 link，條目被拒、接著 abort，不會像 S15-4 那樣重新建立；舊版 abort 看到目標不存在就寫 phase 3，`-rollback` 原樣留下，cleanup 對 create 計畫不刪回滾名稱，只保留並計數（結果為保留）。`-rollback` 上是被移開、還沒移回的外來物件時，舊版同樣寫 phase 3 收尾，不會像 S15-4 那樣停下來交人工，操作者只能從 cleanup 的保留計數找到它。所以不要在 NFO 寫回任務進行中（包括已停止、還在等恢復收尾的任務）降版；改寫的對應狀態見[結算](nfo-commit-settlement.md#目標替換的原子交換s15-4)。
 
 ## 驗證
 
