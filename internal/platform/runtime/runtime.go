@@ -187,7 +187,7 @@ func newWithLifetime(cfg config.Config, logger *slog.Logger, lifetime *lifetime)
 			}
 			return catalog.WithWatchStats(stats)
 		},
-		func(c config.Config, store *postgres.Store, budget *resources.Budget) (*imageadapter.Processor, error) {
+		func(c config.Config, store *postgres.Store, budget *resources.Budget, l *slog.Logger) (*imageadapter.Processor, error) {
 			if !c.EnableImages {
 				return nil, nil
 			}
@@ -205,7 +205,7 @@ func newWithLifetime(cfg config.Config, logger *slog.Logger, lifetime *lifetime)
 				CacheTTL: time.Duration(p.CacheTTLSeconds) * time.Second, DefaultQuality: p.DefaultQuality,
 				OutputFormats: p.OutputFormats, Crop: p.Crop,
 			}
-			pictures, err := openImageStore(lifetime.ctx, p, store)
+			pictures, err := openImageStore(lifetime.ctx, p, store, l)
 			if err != nil {
 				return nil, err
 			}
@@ -1018,10 +1018,18 @@ func (l *lifetime) NotifyJobCancellation(id string) {
 	}
 }
 
+// imageStoreRoots lists the library roots known at startup, for the image
+// store's overlap check; *postgres.Store implements it.
+type imageStoreRoots interface {
+	ListLibraryRootPaths(ctx context.Context, limit int) ([]string, error)
+}
+
 // openImageStore opens the persistent original/variant store only when a
 // root is configured. Library roots known at startup are checked for overlap
 // here; roots added later are checked on every request that reads them.
-func openImageStore(lifetime context.Context, c config.ImagesConfig, catalog *postgres.Store) (*imageadapter.Store, error) {
+// Originals above the soft limit and damaged originals are only reported:
+// the store never deletes an original.
+func openImageStore(lifetime context.Context, c config.ImagesConfig, catalog imageStoreRoots, logger *slog.Logger) (*imageadapter.Store, error) {
 	if c.StoreRoot == "" {
 		return nil, nil
 	}
@@ -1036,7 +1044,26 @@ func openImageStore(lifetime context.Context, c config.ImagesConfig, catalog *po
 	if err != nil {
 		return nil, errors.New("cannot open image store")
 	}
+	warnImageStoreOriginals(store, logger)
 	return store, nil
+}
+
+// warnImageStoreOriginals reports, with numbers only and never a path or a
+// digest, originals above the configured soft limit and damaged originals
+// that startup found and kept.
+func warnImageStoreOriginals(store *imageadapter.Store, logger *slog.Logger) {
+	if logger == nil {
+		return
+	}
+	usage, _, limit, damaged := store.OriginalUsage()
+	if usage > limit {
+		logger.Warn("image store originals exceed the configured soft limit; nothing was removed",
+			"component", "images", "code", "image_store_originals_over_limit", "bytes", usage, "total", limit)
+	}
+	if damaged > 0 {
+		logger.Warn("image store holds damaged originals; they were kept",
+			"component", "images", "code", "image_store_originals_damaged", "count", damaged)
+	}
 }
 
 // logCounterSource adapts the log router to the telemetry interfaces,
