@@ -7,11 +7,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/MoYuanCN/Jelee/internal/domain"
+	"github.com/MoYuanCN/Jelee/internal/platform/logging"
 )
 
 // profileClients are device profiles shaped like the ones the common
@@ -177,6 +180,62 @@ func TestPlaybackInfoCodecConditions(t *testing.T) {
 	// reasons.
 	if body := h.post(target, nativeToken, `{"EnableDirectPlay":false,"DeviceProfile":{"DirectPlayProfiles":[]}}`).Body.String(); body != `{"MediaSources":[],"ErrorCode":"NoCompatibleStream"}` {
 		t.Fatalf("direct play off: %s", body)
+	}
+}
+
+// PlaybackInfo reads a direct play list longer than the server's own API
+// bound up to domain.DeviceProfileListMax distinct tokens instead of
+// refusing every source (P2-9): a codec inside the bound is played, one past
+// it is not, and the truncation is logged once per request with whitelisted
+// members only. The production logger checks that they survive redaction.
+func TestPlaybackInfoReadsLongProfileLists(t *testing.T) {
+	fixedPlaySession(t)
+	var logs bytes.Buffer
+	h := &playbackHarness{libraryHarness: newLibraryHarnessConfig(t, http.StatusNotFound, func(o *LibraryOptions) { o.DirectPlay, o.Logger = true, logging.New(&logs) })}
+	target := "/compat/Items/" + wire(testMovieID) + "/PlaybackInfo"
+	// body declares n audio codecs: n-1 the source does not use, then eac3.
+	body := func(n int) string {
+		codecs := make([]string, 0, n)
+		for i := range n - 1 {
+			codecs = append(codecs, "codec"+strconv.Itoa(i))
+		}
+		return playbackBody(`{"DirectPlayProfiles":[{"Container":"mkv","Type":"Video","VideoCodec":"hevc","AudioCodec":"`+strings.Join(append(codecs, "eac3"), ",")+`"}]}`, "")
+	}
+	for _, n := range []int{domain.ClientCapabilityListMax + 1, 40, domain.DeviceProfileListMax} {
+		logs.Reset()
+		w := h.post(target, nativeToken, body(n))
+		if s := w.Body.String(); w.Code != http.StatusOK || !strings.Contains(s, `"SupportsDirectPlay":true`) || strings.Contains(s, "ErrorCode") {
+			t.Fatalf("%d audio codecs: %d %s", n, w.Code, s)
+		}
+		if strings.Contains(logs.String(), "truncated") {
+			t.Fatalf("%d audio codecs logged a truncation: %s", n, logs.String())
+		}
+	}
+	logs.Reset()
+	w := h.post(target, nativeToken, body(domain.DeviceProfileListMax+6))
+	if s := w.Body.String(); s != `{"MediaSources":[],"ErrorCode":"NoCompatibleStream","JeleeUnsupportedReasons":["AudioCodecNotSupported"]}` {
+		t.Fatalf("codec past the bound: %s", s)
+	}
+	var truncated []map[string]any
+	for _, line := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
+		var entry map[string]any
+		if err := json.Unmarshal(line, &entry); err != nil {
+			t.Fatalf("log %q: %v", line, err)
+		}
+		if entry["msg"] == "device profile list truncated" {
+			delete(entry, "time")
+			truncated = append(truncated, entry)
+		}
+	}
+	want := map[string]any{"level": "INFO", "msg": "device profile list truncated", "component": "compat", "itemId": testMovieID,
+		"code": "device_profile_list_truncated", "count": float64(6)}
+	if len(truncated) != 1 || !reflect.DeepEqual(truncated[0], want) {
+		t.Fatalf("truncation log %v, want one %v; all: %s", truncated, want, logs.String())
+	}
+	for _, token := range []string{"codec", "eac3", "hevc", "mkv"} {
+		if strings.Contains(logs.String(), token) {
+			t.Fatalf("log names a declared token %q: %s", token, logs.String())
+		}
 	}
 }
 

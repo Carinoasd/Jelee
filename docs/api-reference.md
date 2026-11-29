@@ -91,7 +91,7 @@ OpenAPI 中的 Jelee 扩展字段：
 
 ### 兼容层
 
-兼容层只接受**原生会话**令牌，按以下顺序取第一个非空值：`Authorization: MediaBrowser Token="…"`（也接受旧的 `Emby` 方案，`Authorization` 为空时读 `X-Emby-Authorization`）、`X-Emby-Token` 或 `X-MediaBrowser-Token`、查询参数 `ApiKey`、`api_key`。网页会话、Bearer、Cookie 与分享访客令牌一律 401。带 `Origin` 的请求一律 403，不发送任何 CORS 标头。
+兼容层只接受**原生会话**令牌，按以下顺序取第一个非空值：`Authorization: MediaBrowser Token="…"`（也接受旧的 `Emby` 方案，`Authorization` 为空时读 `X-Emby-Authorization`）、`X-Emby-Token` 或 `X-MediaBrowser-Token`、查询参数 `ApiKey`、`api_key`。网页会话、Bearer、Cookie 与分享访客令牌一律 401。带 `Origin` 的请求一律 403，不发送任何 CORS 标头。直投（视频流、字幕、音轨、附件）与条目图片路由在请求不带任何凭据时，另接受同一原生会话签发的短效票据（查询参数 `tag`；带凭据时一律以凭据为准），其他路由不接受，见[兼容矩阵](compat-matrix.md#驗證)与 [ADR 0015](adr/0015-compat-delivery-tickets.md)。
 
 ## 请求约定
 
@@ -185,9 +185,9 @@ OpenAPI 中的 Jelee 扩展字段：
 | 方面 | 原生 API（`/api/v1`） | 兼容层（`/compat`） |
 | --- | --- | --- |
 | 用途 | Jelee 前端、原生客户端、脚本 | 只为让现有第三方客户端能浏览与直投播放 |
-| 默认 | 开启 | **关闭**；`JELEE_COMPAT_ENABLED=true` 或配置 `enableCompat` 开启，可用 `JELEE_COMPAT_SERVER_ID` 固定服务器 ID |
+| 默认 | 开启 | **关闭**；`JELEE_COMPAT_ENABLED=true` 或配置 `enableCompat` 开启，可用 `JELEE_COMPAT_SERVER_ID` 固定服务器 ID；短效直投票据默认开启，`JELEE_COMPAT_DELIVERY_TICKETS=false`（配置 `compatDeliveryTickets`）关闭 |
 | 契约 | OpenAPI 完整描述，CI 校验 | 不在 OpenAPI 中；以[兼容矩阵](compat-matrix.md)与上游对照测试为准，尚未经真实客户端验收 |
-| 认证 | Bearer 或网页 Cookie＋CSRF | 只接受原生会话令牌，写法见上文 |
+| 认证 | Bearer 或网页 Cookie＋CSRF | 只接受原生会话令牌，写法见上文；直投与图片路由另接受该会话签发的短效票据 |
 | 字段风格 | camelCase，固定的 `data`/`error` 信封 | PascalCase，省略 null 成员 |
 | 错误 | 统一错误信封 | 比照上游生产行为：401/403/404/405/413/415/503 空响应体，400/500 为纯文本；只有 409 `transcode_disabled` 与 501 沿用原生信封 |
 | 路径匹配 | 大小写敏感 | 大小写不敏感 |

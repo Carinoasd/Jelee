@@ -133,6 +133,15 @@ func leakRouteTable() map[string]leakRoute {
 		"GET /compat/Users/{id}/Items":          {mode: leakList, params: selfParam},
 		"GET /compat/Items/{itemId}":            {mode: leakByID, params: map[string]string{"itemId": "item"}, control: true},
 		"GET /compat/Users/{id}/Items/{itemId}": {mode: leakByID, params: map[string]string{"id": "self", "itemId": "item"}},
+		// Third-party client compatibility layer (shows module, G24.2). The
+		// series routes answer a visible item that is not a series with an
+		// empty listing, and hidden or missing identifiers with the hidden
+		// status. The latest additions list the fixture's unplayed movies.
+		"GET /compat/Shows/{seriesId}/Seasons":  {mode: leakByID, params: map[string]string{"seriesId": "item"}, control: true},
+		"GET /compat/Shows/{seriesId}/Episodes": {mode: leakByID, params: map[string]string{"seriesId": "item"}, control: true},
+		"GET /compat/Shows/NextUp":              exempt("lists only episodes of series the reading user watched, which the shared fixture does not hold; TestCompatShowsPostgres checks that hidden series, seasons and episodes stay out (G48.3)"),
+		"GET /compat/Items/Latest":              {mode: leakList, params: noParams, control: true},
+		"GET /compat/Users/{id}/Items/Latest":   {mode: leakList, params: selfParam},
 		// Third-party client compatibility layer (playback module). Streams
 		// and subtitles resolve the item with the caller's session before
 		// the shared delivery handler runs.
@@ -657,8 +666,9 @@ func leakHandlerWithRenderer(t *testing.T, store *postgres.Store, cfg config.Con
 }
 
 // leakHandlerWithAccounts is leakHandlerWithRenderer with the caller's
-// account options, such as a second factor key and clock.
-func leakHandlerWithAccounts(t *testing.T, store *postgres.Store, cfg config.Config, passwords *httpAccountPasswords, progress *app.Progress, renderer leakImageRenderer, accountOptions app.AccountOptions) http.Handler {
+// account options, such as a second factor key and clock. Extra options are
+// applied last, so they can replace the fixed access clock.
+func leakHandlerWithAccounts(t *testing.T, store *postgres.Store, cfg config.Config, passwords *httpAccountPasswords, progress *app.Progress, renderer leakImageRenderer, accountOptions app.AccountOptions, extra ...Option) http.Handler {
 	t.Helper()
 	accounts, err := app.NewAccounts(store, passwords, accountOptions)
 	if err != nil {
@@ -744,6 +754,7 @@ func leakHandlerWithAccounts(t *testing.T, store *postgres.Store, cfg config.Con
 		// as production does by default.
 		options = append(options, WithClientControl(httpClientControl(t, store)))
 	}
+	options = append(options, extra...)
 	handler, err := NewWithImages(cfg, store, catalog, store, slog.New(slog.NewTextHandler(io.Discard, nil)), accounts, jobs, metadata, metrics, images, options...)
 	if err != nil {
 		t.Fatal(err)

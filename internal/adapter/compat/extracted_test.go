@@ -42,6 +42,13 @@ func (c *compatExtracted) ResolveExtracted(_ context.Context, p access.Principal
 
 func extractedHarness(t *testing.T, available bool) (*libraryHarness, *compatExtracted) {
 	t.Helper()
+	return extractedHarnessOptions(t, available, nil)
+}
+
+// extractedHarnessOptions is extractedHarness that also lets the caller
+// change the router options, such as delivery tickets.
+func extractedHarnessOptions(t *testing.T, available bool, change func(*Options)) (*libraryHarness, *compatExtracted) {
+	t.Helper()
 	root := t.TempDir()
 	if os.WriteFile(filepath.Join(root, "t3.srt"), []byte("1\n00:00:00,000 --> 00:00:01,000\nembedded\n"), 0o600) != nil || os.WriteFile(filepath.Join(root, "a1.ttf"), []byte("font"), 0o600) != nil {
 		t.Fatal("write cache fixture")
@@ -57,7 +64,7 @@ func extractedHarness(t *testing.T, available bool) (*libraryHarness, *compatExt
 	if err != nil {
 		t.Fatal(err)
 	}
-	h := newLibraryHarnessConfig(t, http.StatusNotFound, func(o *LibraryOptions) { o.DirectPlay, o.Delivery, o.Extracted = true, delivery, extracted })
+	h := newLibraryHarnessOptions(t, http.StatusNotFound, func(o *LibraryOptions) { o.DirectPlay, o.Delivery, o.Extracted = true, delivery, extracted }, change)
 	stream := 4
 	h.catalog.sources = []domain.PlaybackSource{{
 		ID: testSourceID, Container: "mkv", ContentType: "video/x-matroska", Probed: true,

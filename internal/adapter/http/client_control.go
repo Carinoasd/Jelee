@@ -353,8 +353,15 @@ func clientKey(l clientLabels, userAgent string) string {
 // APIKeyFingerprint is the value the api_key_fingerprint dimension matches:
 // "sha256:" and the first 16 bytes of the credential's SHA-256 in hex.
 func APIKeyFingerprint(token string) string {
-	sum := sha256.Sum256([]byte(token))
-	return "sha256:" + hex.EncodeToString(sum[:16])
+	return tokenDigestFingerprint(sha256.Sum256([]byte(token)))
+}
+
+// tokenDigestFingerprint is APIKeyFingerprint of the token whose SHA-256 is
+// digest, the stored session digest: a delivery ticket request (ADR 0015)
+// matches the api_key_fingerprint rules of its session's token, like the
+// requests that send the token itself.
+func tokenDigestFingerprint(digest [32]byte) string {
+	return "sha256:" + hex.EncodeToString(digest[:16])
 }
 
 // clientRetryError carries the wait of a rate limit refusal.
@@ -366,10 +373,13 @@ func (e clientRetryError) RetryAfter() time.Duration { return e.retry }
 
 // gateInput is one gate decision's input beyond the request.
 type gateInput struct {
-	principal     access.Principal
-	session       access.SessionClient
-	version       int64
-	token         string
+	principal access.Principal
+	session   access.SessionClient
+	version   int64
+	token     string
+	// fingerprint is the api_key fingerprint of a request authenticated
+	// without its token (a delivery ticket): that of the session's token.
+	fingerprint   string
 	authenticated bool
 	// login carries the labels a login body reports; logins skip the
 	// unknown-client policy so a new client can appear for approval.
@@ -417,8 +427,13 @@ func (c *ClientControl) decide(ctx context.Context, req *clientRequest, in gateI
 	}
 	areq := access.Request{UserAgent: userAgent, AppName: labels.app, AppVersion: labels.version, DeviceID: labels.deviceID, DeviceName: labels.deviceName,
 		IP: req.ip, Headers: req.header, Principal: in.principal, Groups: in.session.Groups, Proxied: req.proxied, Time: now, Known: true}
-	if st.snap.Uses(access.DimAPIKey) && in.token != "" {
-		areq.APIKeyFingerprint = APIKeyFingerprint(in.token)
+	if st.snap.Uses(access.DimAPIKey) {
+		switch {
+		case in.token != "":
+			areq.APIKeyFingerprint = APIKeyFingerprint(in.token)
+		case in.fingerprint != "":
+			areq.APIKeyFingerprint = in.fingerprint
+		}
 	}
 	if in.login == nil && st.unknown != access.UnknownAllow {
 		if key == "" {

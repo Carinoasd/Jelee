@@ -86,7 +86,7 @@ GET /images/Logo/{itemID}?fillWidth=400&fillHeight=150&format=webp
 
 ## 相容層圖片路由（G24.2／G40.8）
 
-第三方客戶端相容層的 `GET`／`HEAD /compat/Items/{itemId}/Images/{imageType}[/{imageIndex}]` 與本頁 `/images` 共用同一條管線，沒有第二套解碼或縮放：相容層只把上游參數（`Width`／`MaxWidth`／`FillWidth` 等取最小值當上限、超過 2048 降為 2048，`Quality`，輸出固定 JPEG）轉成 `domain.ImageRequest`，再由伺服器以同一個准入槽、同一個逾時、`app.Images.Get`（處理前後重驗權限與來源綁定）、同一套輸出檢查與 `ETag`／304／`Cache-Control` 規則回應。差別只有：驗證方式是相容層的 native 工作階段（含 `api_key`），錯誤用相容層格式（空主體、隱藏狀態），`Vary` 列出相容層的憑證標頭而不是 Cookie。上游類型名稱對應、參數細節與驗證取捨見[相容性矩陣](compat-matrix.md#圖片模組g242g408g483)。
+第三方客戶端相容層的 `GET`／`HEAD /compat/Items/{itemId}/Images/{imageType}[/{imageIndex}]` 與本頁 `/images` 共用同一條管線，沒有第二套解碼或縮放：相容層只把上游參數（`Width`／`MaxWidth`／`FillWidth` 等取最小值當上限、超過 2048 降為 2048，`Quality`，輸出固定 JPEG）轉成 `domain.ImageRequest`，再由伺服器以同一個准入槽、同一個逾時、`app.Images.Get`（處理前後重驗權限與來源綁定）、同一套輸出檢查與 `ETag`／304／`Cache-Control` 規則回應。差別只有：驗證方式是相容層的 native 工作階段（含 `api_key`；完全不帶憑證的請求另可出示同一工作階段簽發的短效圖片票據，即列表圖片 tag `<hex>.<票據>` 點號之後的部分，hex 部分照舊決定長快取，見 [ADR 0015](adr/0015-compat-delivery-tickets.md)），錯誤用相容層格式（空主體、隱藏狀態），`Vary` 列出相容層的憑證標頭而不是 Cookie。上游類型名稱對應、參數細節與驗證取捨見[相容性矩陣](compat-matrix.md#圖片模組g242g408g483)。
 
 相容層的影音轉碼守衛不因此放寬：只有圖片路由的 GET／HEAD 改用 `GuardImage`，它只把上游圖片 API 的尺寸／品質／格式成員當圖片參數，其他轉換參數照樣 409；串流路由上的 `Width`／`MaxWidth` 仍是轉換請求。
 

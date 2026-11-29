@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,7 +16,6 @@ import (
 )
 
 const (
-	testEpisodeID      = "c1000000-0000-4000-8000-000000000001"
 	testSagasID        = "c2000000-0000-4000-8000-000000000001"
 	testShowsOnlyID    = "c2000000-0000-4000-8000-000000000002"
 	testEmptyID        = "c2000000-0000-4000-8000-000000000003"
@@ -30,9 +30,10 @@ const (
 )
 
 var (
-	fakeMovie   = domain.Item{ID: testMovieID, LibraryID: testLibMovies, Title: "Arrival", Kind: "Movie"}
-	fakeSeries  = domain.Item{ID: testSeriesID, LibraryID: testLibShows, Title: "Dark", Kind: "Series"}
-	fakeEpisode = domain.Item{ID: testEpisodeID, LibraryID: testLibShows, Title: "Secrets", Kind: "Episode", ParentID: testSeriesID}
+	fakeMovie  = domain.Item{ID: testMovieID, LibraryID: testLibMovies, Title: "Arrival", Kind: "Movie"}
+	fakeSeries = domain.Item{ID: testSeriesID, LibraryID: testLibShows, Title: "Dark", Kind: "Series"}
+	// fakeEpisode is the catalog's first episode of Dark (testEpisode1).
+	fakeEpisode = domain.Item{ID: testEpisode1ID, LibraryID: testLibShows, Title: "Secrets", Kind: "Episode", ParentID: testSeason1ID}
 )
 
 type fakeCollection struct {
@@ -452,6 +453,86 @@ func TestPlaylistItems(t *testing.T) {
 	assertEmpty(t, "secret 403", h403.get("/compat/Playlists/"+wire(testOthersSecretID)+"/Items", nativeToken), http.StatusForbidden)
 }
 
+// memberShow renders the numbering, series and season members of one
+// listed member.
+func memberShow(t *testing.T, w *httptest.ResponseRecorder) []string {
+	t.Helper()
+	var page struct {
+		Items []struct {
+			Name, Type, SeriesID, SeriesName, SeasonID, SeasonName string
+			IndexNumber, ParentIndexNumber                         *int
+			PlaylistItemID                                         string `json:"PlaylistItemId"`
+		}
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &page) != nil {
+		t.Fatalf("members: %d %s", w.Code, w.Body)
+	}
+	number := func(v *int) string {
+		if v == nil {
+			return "-"
+		}
+		return strconv.Itoa(*v)
+	}
+	out := []string{}
+	for _, m := range page.Items {
+		out = append(out, m.Name+" "+m.Type+" index="+number(m.IndexNumber)+" parent="+number(m.ParentIndexNumber)+" season="+m.SeasonID+"/"+m.SeasonName+
+			" series="+m.SeriesID+"/"+m.SeriesName+" entry="+m.PlaylistItemID)
+	}
+	return out
+}
+
+// Seasons and episodes among collection members and playlist entries carry
+// their numbers, series and season as on every other listing (P1-1), from
+// one batched browse read of the page as the reader. Other members keep the
+// list data of the collection service, a page without seasons and episodes
+// reads nothing more, and a member the read no longer returns (hidden since
+// the container was read) keeps its list data.
+func TestContainerMembersCarryShowMembers(t *testing.T) {
+	h := newCollectionsHarness(t, http.StatusNotFound)
+	series, seasonWire := wire(testSeriesID), wire(testSeason1ID)
+	episode := "Secrets Episode index=1 parent=1 season=" + seasonWire + "/Season 1 series=" + series + "/Dark entry="
+	playlist := h.get("/compat/Playlists/"+wire(testOthersPublicID)+"/Items", testOtherToken)
+	if got := memberShow(t, playlist); !slices.Equal(got, []string{episode + wire(testEntry4)}) {
+		t.Fatalf("playlist entries: %q", got)
+	}
+	checkGolden(t, "playlists_items_episodes.json", playlist)
+	if want := []domain.BrowseQuery{{IDs: []string{testEpisode1ID}, Kinds: []string{"Season", "Episode"}, Limit: 1}}; !reflect.DeepEqual(h.catalog.queries, want) {
+		t.Fatalf("browse reads %+v, want %+v", h.catalog.queries, want)
+	}
+
+	const momentsID = "c2000000-0000-4000-8000-000000000004"
+	season := domain.Item{ID: testSeason1ID, LibraryID: testLibShows, Title: "Season 1", Kind: "Season", ParentID: testSeriesID}
+	gone := domain.Item{ID: "d2000000-0000-4000-8000-0000000000ff", LibraryID: testLibShows, Title: "Gone", Kind: "Episode", ParentID: testSeason1ID}
+	h.collections.collections = append(h.collections.collections, fakeCollection{id: momentsID, name: "Dark Moments",
+		members: []domain.Item{season, fakeEpisode, gone, fakeSeries, fakeEpisode}})
+	h.catalog.queries = nil
+	if got := memberShow(t, h.get("/compat/Items?ParentId="+wire(momentsID), testOtherToken)); !slices.Equal(got, []string{
+		"Season 1 Season index=1 parent=- season=/ series=" + series + "/Dark entry=", episode,
+		"Gone Episode index=- parent=- season=/ series=/ entry=", "Dark Series index=- parent=- season=/ series=/ entry=", episode}) {
+		t.Fatalf("collection members: %q", got)
+	}
+	// The first read is the catalog listing that finds no such parent.
+	if n := len(h.catalog.queries); n != 2 || !reflect.DeepEqual(h.catalog.queries[1], domain.BrowseQuery{IDs: []string{testSeason1ID, testEpisode1ID, gone.ID},
+		Kinds: []string{"Season", "Episode"}, Limit: 3}) {
+		t.Fatalf("browse reads %+v", h.catalog.queries)
+	}
+	// Only the page's members are read.
+	h.catalog.queries = nil
+	if got := memberShow(t, h.get("/compat/Items?ParentId="+wire(momentsID)+"&StartIndex=1&Limit=1", testOtherToken)); !slices.Equal(got, []string{episode}) ||
+		len(h.catalog.queries) != 2 || !slices.Equal(h.catalog.queries[1].IDs, []string{testEpisode1ID}) {
+		t.Fatalf("page of members: %q, reads %+v", got, h.catalog.queries)
+	}
+
+	// A page of movies reads nothing more; a failed read fails the page
+	// like every catalog read.
+	h.catalog.queries, h.catalog.err = nil, domain.ErrDatabase
+	assertNames(t, "movies", h.get("/compat/Playlists/"+wire(testMineID)+"/Items", nativeToken), 2, "Arrival", "Arrival")
+	if len(h.catalog.queries) != 0 {
+		t.Fatalf("browse reads for movies %+v", h.catalog.queries)
+	}
+	assertEmpty(t, "database", h.get("/compat/Playlists/"+wire(testOthersPublicID)+"/Items", testOtherToken), http.StatusServiceUnavailable)
+}
+
 func TestCreatePlaylist(t *testing.T) {
 	h := newCollectionsHarness(t, http.StatusNotFound)
 	w := h.send(http.MethodPost, "/compat/Playlists", nativeToken, "application/json",
@@ -489,7 +570,7 @@ func TestCreatePlaylist(t *testing.T) {
 	assertGeneric(t, "no name", h.send(http.MethodPost, "/compat/Playlists", nativeToken, "application/json", `{"Name":"  "}`), http.StatusBadRequest)
 	// An item the caller cannot see fails the request like a missing one,
 	// and the new playlist is removed again.
-	assertEmpty(t, "hidden item", h.send(http.MethodPost, "/compat/Playlists?name=Hidden&ids="+wire(testEpisodeID), nativeToken, "", ""), http.StatusNotFound)
+	assertEmpty(t, "hidden item", h.send(http.MethodPost, "/compat/Playlists?name=Hidden&ids="+wire(testEpisode1ID), nativeToken, "", ""), http.StatusNotFound)
 	if len(h.collections.deleted) != 1 {
 		t.Fatalf("failed creation left the playlist: %v", h.collections.deleted)
 	}
@@ -508,7 +589,7 @@ func TestPlaylistChanges(t *testing.T) {
 	assertEmpty(t, "add secret of other", h.send(http.MethodPost, "/compat/Playlists/"+wire(testOthersSecretID)+"/Items?Ids="+wire(testMovieID), nativeToken, "", ""), http.StatusNotFound)
 	// The administrator cannot see, let alone change, a private playlist.
 	assertEmpty(t, "add as admin", h.send(http.MethodPost, add+"?Ids="+wire(testMovieID), adminToken, "", ""), http.StatusNotFound)
-	assertEmpty(t, "add hidden item", h.send(http.MethodPost, add+"?Ids="+wire(testEpisodeID), nativeToken, "", ""), http.StatusNotFound)
+	assertEmpty(t, "add hidden item", h.send(http.MethodPost, add+"?Ids="+wire(testEpisode1ID), nativeToken, "", ""), http.StatusNotFound)
 	assertEmpty(t, "add for other user", h.send(http.MethodPost, add+"?Ids="+wire(testMovieID)+"&userId="+wire(testOtherID), nativeToken, "", ""), http.StatusForbidden)
 	assertGeneric(t, "add without ids", h.send(http.MethodPost, add, nativeToken, "", ""), http.StatusBadRequest)
 	assertGeneric(t, "add malformed", h.send(http.MethodPost, "/compat/Playlists/x/Items?Ids="+wire(testMovieID), nativeToken, "", ""), http.StatusBadRequest)

@@ -64,7 +64,7 @@ POST /api/v1/jobs/REVIEWED_SCAN_ID/accept-missing
 遷移 100（暫定編號）新增 `item_identity_corrections` 與 `catalog_scan_pending.rejected_at`／`rejected_by`。
 
 - **修正即鎖定**：管理員以 `PUT /api/v1/items/{id}/identity` 修正條目的類型、所屬（季／劇集）、季號、集號（含多集範圍），每個修正值都鎖定；`locked:false` 解鎖，把該欄交還掃描。介面細節見[人工元資料](item-metadata.md#識別修正與鎖定g215schema-100)。
-- **掃描值照常更新、鎖定值優先讀出**：同步重新解析已追蹤檔案（大小、mtime 或解析器版本改變）時，照常把檔名得到的季號、集號寫回 `catalog_scan_items`（以前只更新標題）；鎖定的季號／集號存在 `item_identity_corrections`，讀取優先序為「鎖定 > NFO 事實（`seasonNumber`／`episodeNumber`）> 檔名」（G21.2）。所以鎖定期間重掃不會改變有效值，報告的 `protected` 計入被擋下的變化；解鎖後立即回到（最新的）掃描值，不必等下一次掃描。季資料夾圖片配對也改用鎖定的季號。
+- **掃描值照常更新、鎖定值優先讀出**：同步重新解析已追蹤檔案（大小、mtime 或解析器版本改變）時，照常把檔名得到的季號、集號寫回 `catalog_scan_items`（以前只更新標題）；鎖定的季號／集號存在 `item_identity_corrections`，讀取優先序為「鎖定 > NFO 事實（`seasonNumber`／`episodeNumber`）> 檔名」（G21.2）。所以鎖定期間重掃不會改變有效值，報告的 `protected` 計入被擋下的變化；解鎖後立即回到（最新的）掃描值，不必等下一次掃描。季資料夾圖片配對也改用鎖定的季號。瀏覽模型的季集編號（相容層的 `IndexNumber`／`ParentIndexNumber`／`IndexNumberEnd`）、編號排序、單集列表與「接著看」使用同一優先序（`postgres/catalog_shows.go` 重用 `effectiveNumbersSQL`／`factNumberSQL`）；單集本身沒有季號時取所連季的有效季號，多集檔以 `episode_end` 為最後一集。
 - **類型與所屬**：同步本來就不搬動已登記的來源，也不重新推導類型；改過類型的條目，其掃描列跟著換類型，之後檔名推得的舊類型與它不符，重新解析不再改它的標題與集號。分組時新檔案（例如同集的另一個版本）經原本的群組鍵併入已鎖定的條目，不會把它拆開或改掛到檔案所在的季。
 - **剪除**：接受缺失後，帶任何識別鎖的同步建立條目和帶欄位鎖的一樣保留，不因沒有媒體而被刪。
 - **待確認接受**：`POST /api/v1/libraries/{id}/catalog-sync/pending/{entry}/accept`，正文可補齊或更正解析值（`kind`：`movie`／`episode`、`title`、`seriesTitle`、`year`、`season`、`episode`、`episodeEnd`；省略者沿用解析值，集數或季號缺失回 400）。在與同步批次相同的媒體庫列鎖下執行：檔案必須仍是已接受基準觀測到的那一個（大小、mtime 相同）且尚未登記，否則 409；容器無法登記也回 409。之後走與自動同步相同的建立路徑（分組、劇集／季資料夾、父子合法性，結構衝突回 409）。新建的條目把類型與（劇集的）季號、集號記為鎖定，給了 `title` 時標題記為人工值；併入既有條目時不改那個條目的識別。回 `{entryId,itemId,sourceId,kind,created}`，待確認列刪除。稽核 `catalog_sync.pending_accepted`（不記路徑）。

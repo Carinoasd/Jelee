@@ -30,8 +30,16 @@ const (
 // and MediaBrowser.Model/System/PublicSystemInfo.cs and SystemInfo.cs. The
 // serializer defaults (PascalCase, null members omitted) come from
 // src/Jellyfin.Extensions/Json/JsonDefaults.cs and the error behaviour from
-// Jellyfin.Api/Middleware/ExceptionMiddleware.cs. None of the system DTO field
-// names carries an upstream brand, so no wire constant is needed for them.
+// Jellyfin.Api/Middleware/ExceptionMiddleware.cs. The system DTO field names
+// carry no upstream brand; the product name value does.
+const (
+	// productName is the upstream product name in system information and
+	// the ping answer. It is a protocol constant, not branding: SDK server
+	// discovery (RecommendedServerDiscovery) scores any other value as
+	// InvalidProductName and SDK clients refuse to add the server (ADR 0014).
+	// The brand is serverName.
+	productName = "Jellyfin Server"
+)
 
 // User module behavioural reference: upstream
 // Jellyfin.Api/Controllers/UserController.cs (AuthenticateUserByName,
@@ -57,7 +65,14 @@ const (
 // MediaBrowser.Model/Dto/UserItemDataDto.cs,
 // MediaBrowser.Model/Dto/MediaSourceInfo.cs,
 // MediaBrowser.Model/Entities/MediaStream.cs and
-// MediaBrowser.Model/Querying/QueryResult.cs. The values below are upstream
+// MediaBrowser.Model/Querying/QueryResult.cs; for the TV shows and latest
+// additions module (shows.go) Jellyfin.Api/Controllers/TvShowsController.cs
+// (GetSeasons, GetEpisodes, GetNextUp), UserLibraryController.cs
+// (GetLatestMedia and its legacy route),
+// Emby.Server.Implementations/TV/TVSeriesManager.cs (GetNextUp),
+// Emby.Server.Implementations/Library/UserViewManager.cs (GetLatestItems)
+// and the SortName of MediaBrowser.Controller/Entities/TV/Season.cs and
+// Episode.cs. The values below are upstream
 // enum names (BaseItemKind, CollectionType, ItemFields, ItemSortBy,
 // SortOrder, LocationType, MediaType, MediaProtocol, MediaSourceType,
 // MediaStreamType); none carries an upstream brand.
@@ -83,11 +98,16 @@ const (
 	fieldMediaSources = "mediasources"
 	// fieldPrimaryImageAspectRatio asks for PrimaryImageAspectRatio.
 	fieldPrimaryImageAspectRatio = "primaryimageaspectratio"
+	// fieldDateCreated asks for DateCreated, the date added.
+	fieldDateCreated = "datecreated"
 
-	sortBySortName       = "sortname"
-	sortByName           = "name"
-	sortByPremiereDate   = "premieredate"
-	sortByProductionYear = "productionyear"
+	sortBySortName          = "sortname"
+	sortByName              = "name"
+	sortByPremiereDate      = "premieredate"
+	sortByProductionYear    = "productionyear"
+	sortByDateCreated       = "datecreated"
+	sortByIndexNumber       = "indexnumber"
+	sortByParentIndexNumber = "parentindexnumber"
 
 	sortOrderAscending  = "ascending"
 	sortOrderDescending = "descending"
@@ -137,6 +157,9 @@ const (
 	playbackErrorNoCompatibleStream = "NoCompatibleStream"
 	subtitleDeliveryEmbed           = "Embed"
 	subtitleDeliveryExternal        = "External"
+	// mediaStreamProtocolHTTP is the upstream MediaStreamProtocol default of
+	// MediaSourceInfo.TranscodingSubProtocol.
+	mediaStreamProtocolHTTP = "http"
 
 	dlnaProfileTypeVideo profileType = "Video"
 )

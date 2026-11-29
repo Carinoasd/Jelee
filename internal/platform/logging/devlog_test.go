@@ -201,3 +201,37 @@ func TestDeveloperClientIP(t *testing.T) {
 		}
 	}
 }
+
+// The compatibility layer's delivery tickets (ADR 0015) are credentials in
+// URLs: a developer body log masks them under ETag, in a DeliveryUrl, after
+// the content part of an image tag and in free text, and keeps the rest of
+// each value readable.
+func TestMaskSecretsRedactsDeliveryTickets(t *testing.T) {
+	source := "jt1.AWrG3QCqqqqqu7tMzI3d7u7u7u7u4AAAAAAAQACAAAAAAAAADobAG7rcnhupDgkLCwMHkU8"
+	image := "jt1.AmrG3QCqqqqqu7tMzI3d7u7u7u7uxAoDkB-_lSUqEuoHJ6s9w2"
+	content := strings.Repeat("ab", 32)
+	body := `{"MediaSources":[{"Id":"e000000000004000800000000000000e","ETag":"` + source + `","MediaStreams":[{"DeliveryUrl":"/Videos/c0/e0/Subtitles/3/0/Stream.ass?tag=` + source + `"}]}],` +
+		`"Items":[{"ImageTags":{"Primary":"` + content + `.` + image + `"},"BackdropImageTags":["` + content + `.` + image + `"]}]}`
+	got := maskBody(body)
+	for _, want := range []string{`"ETag":"[redacted]"`, `"DeliveryUrl":"/Videos/c0/e0/Subtitles/3/0/Stream.ass?tag=[redacted]"`, `"Primary":"` + content + `.[redacted]"`,
+		`"BackdropImageTags":["` + content + `.[redacted]"]`, `"Id":"e000000000004000800000000000000e"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("masked body lacks %s: %s", want, got)
+		}
+	}
+	for _, text := range []string{"GET /compat/Videos/c0/stream?static=true&tag=" + source + "&mediaSourceId=e0", "tag " + content + "." + image, image} {
+		masked := MaskSecretText(text)
+		if strings.Contains(masked, source[4:24]) || strings.Contains(masked, image[4:24]) || !strings.Contains(masked, redacted) {
+			t.Errorf("%q masked as %q", text, masked)
+		}
+	}
+	if got := MaskSecretText("tag=" + content + "&mediaSourceId=e0"); got != "tag="+content+"&mediaSourceId=e0" {
+		t.Errorf("a content tag alone was masked: %q", got)
+	}
+	if got := MaskSecretText("jt1.short"); got != "jt1.short" {
+		t.Errorf("a word that is no ticket was masked: %q", got)
+	}
+	if !strings.Contains(maskBody(`{"note":"`+source+`"}`), `"note":"[redacted]"`) {
+		t.Error("a ticket under any key is a secret")
+	}
+}

@@ -28,7 +28,7 @@ func TestMediaSourceCarriesChaptersAndVideoRange(t *testing.T) {
 	raw, _ := json.Marshal(info)
 	body := string(raw)
 	for _, want := range []string{
-		`"Chapters":[{"StartPositionTicks":0,"Name":"Opening"},{"StartPositionTicks":905000000,"Name":"Chapter 2"}]`,
+		`"Chapters":[{"StartPositionTicks":0,"Name":"Opening","ImageDateModified":"0001-01-01T00:00:00.0000000Z"},{"StartPositionTicks":905000000,"Name":"Chapter 2","ImageDateModified":"0001-01-01T00:00:00.0000000Z"}]`,
 		`"VideoRange":"HDR"`, `"VideoRangeType":"DOVI"`, `"DvProfile":8`, `"DvLevel":6`, `"AudioSpatialFormat":"DolbyAtmos"`,
 	} {
 		if !strings.Contains(body, want) {

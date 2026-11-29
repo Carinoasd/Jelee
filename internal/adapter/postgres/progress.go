@@ -400,16 +400,23 @@ func (s *Store) ListResume(ctx context.Context, userID string, q domain.ResumeQu
 		}
 	}
 	args := pgx.NamedArgs{"user": userID, "kinds": kinds, "limit": q.Limit, "offset": q.Offset, "rq": requestScopeArg(ctx)}
+	// One read-only transaction without JIT, like the browse listings.
+	return readWithoutJIT(ctx, s.Pool, func(tx pgx.Tx) (domain.ResumePage, error) { return listResume(ctx, tx, args, q) })
+}
+
+func listResume(ctx context.Context, tx pgx.Tx, args pgx.NamedArgs, q domain.ResumeQuery) (domain.ResumePage, error) {
 	matched := browsePrincipalSQL + `, matched AS (
  SELECT i.id,i.library_id,i.kind,i.title,d.resume_ticks,d.play_count,d.last_played_at,` + favoriteSQL("i.id") + ` AS favorite FROM principal u
  JOIN user_item_data d ON d.user_id=u.id AND d.resume_ticks>0 AND NOT d.played
  JOIN items i ON i.id=d.item_id
  WHERE ` + itemVisibleSQL("@rq", "i.library_id", "i.id") + ` AND i.kind=ANY(@kinds::text[])
 )`
-	rows, err := s.Pool.Query(ctx, matched+`
+	// An episode names its visible series and season and carries its
+	// numbers (catalog_shows.go), as in the browse listings.
+	rows, err := tx.Query(ctx, matched+`
 SELECT i.id::text,i.library_id::text,COALESCE(p.parent_id,i.library_id)::text,i.kind,i.title,COALESCE(fs.value,''),COALESCE(fo.value,''),COALESCE(NULLIF(fd.value,''),''),COALESCE(`+browseYearSQL+`,0),
- i.resume_ticks,i.play_count,i.last_played_at,i.favorite,COALESCE(r.runtime_ticks,0),count(*) OVER()
- FROM matched i`+browseMetadataSQL+`
+ i.resume_ticks,i.play_count,i.last_played_at,i.favorite,COALESCE(r.runtime_ticks,0),count(*) OVER(),`+browseShowColumns+`
+ FROM matched i CROSS JOIN principal u`+browseMetadataSQL+browseShowJoinsSQL("i.id", "i.kind", "p.parent_id", "p.parent_kind", "")+`
  LEFT JOIN LATERAL (SELECT x.runtime_ticks FROM playback_sessions x WHERE x.user_id=@user::uuid AND x.item_id=i.id AND x.runtime_ticks IS NOT NULL
   ORDER BY x.last_report_at DESC LIMIT 1) r ON true
  ORDER BY i.last_played_at DESC NULLS LAST,i.id LIMIT @limit OFFSET @offset`, args)
@@ -420,11 +427,13 @@ SELECT i.id::text,i.library_id::text,COALESCE(p.parent_id,i.library_id)::text,i.
 	page := domain.ResumePage{Items: make([]domain.ResumeEntry, 0, min(q.Limit, 64))}
 	for rows.Next() {
 		var e domain.ResumeEntry
+		var show browseShow
 		item := &e.Item
-		if err = rows.Scan(&item.ID, &item.LibraryID, &item.ParentID, &item.Kind, &item.Title, &item.SortTitle, &item.Overview, &item.PremiereDate, &item.Year,
-			&e.Data.ResumeTicks, &e.Data.PlayCount, &e.Data.LastPlayedAt, &e.Data.IsFavorite, &e.RuntimeTicks, &page.Total); err != nil {
+		if err = rows.Scan(append([]any{&item.ID, &item.LibraryID, &item.ParentID, &item.Kind, &item.Title, &item.SortTitle, &item.Overview, &item.PremiereDate, &item.Year,
+			&e.Data.ResumeTicks, &e.Data.PlayCount, &e.Data.LastPlayedAt, &e.Data.IsFavorite, &e.RuntimeTicks, &page.Total}, show.targets()...)...); err != nil {
 			return domain.ResumePage{}, storageError(err)
 		}
+		show.apply(item)
 		e.Data.ItemID = item.ID
 		page.Items = append(page.Items, e)
 	}
@@ -433,7 +442,7 @@ SELECT i.id::text,i.library_id::text,COALESCE(p.parent_id,i.library_id)::text,i.
 	}
 	rows.Close()
 	if len(page.Items) == 0 && q.Offset > 0 {
-		if err = s.Pool.QueryRow(ctx, matched+` SELECT count(*) FROM matched`, args).Scan(&page.Total); err != nil {
+		if err = tx.QueryRow(ctx, matched+` SELECT count(*) FROM matched`, args).Scan(&page.Total); err != nil {
 			return domain.ResumePage{}, storageError(err)
 		}
 	}

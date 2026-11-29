@@ -46,8 +46,9 @@ func TestDisplayTitleRules(t *testing.T) {
 	}
 }
 
-// The stream members the probe records are sent; those it does not
-// record (interlacing, pixel format, aspect ratio) never are.
+// The stream members the probe records are sent; of those it does not
+// record, pixel format and aspect ratio never are, and interlacing is the
+// upstream default false because the SDK requires the member.
 func TestMediaSourceStreamDetails(t *testing.T) {
 	i := func(n int64) *int64 { return &n }
 	source := domain.PlaybackSource{
@@ -64,12 +65,12 @@ func TestMediaSourceStreamDetails(t *testing.T) {
 	raw, _ := json.Marshal(info.MediaStreams)
 	body := string(raw)
 	for _, want := range []string{`"Level":41`, `"AverageFrameRate":23.976`, `"RealFrameRate":24`, `"BitDepth":8`, `"DisplayTitle":"1080p H264"`,
-		`"ChannelLayout":"stereo"`, `"BitDepth":24`, `"DisplayTitle":"Original - Japanese - FLAC - Stereo - Commentary"`} {
+		`"ChannelLayout":"stereo"`, `"BitDepth":24`, `"DisplayTitle":"Original - Japanese - FLAC - Stereo - Commentary"`, `"IsInterlaced":false`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("missing %s in %s", want, body)
 		}
 	}
-	for _, absent := range []string{"IsInterlaced", "PixelFormat", "AspectRatio", "commentary", "DeliveryUrl"} {
+	for _, absent := range []string{`"IsInterlaced":true`, "PixelFormat", "AspectRatio", "commentary", "DeliveryUrl"} {
 		if strings.Contains(body, absent) {
 			t.Errorf("%s sent: %s", absent, body)
 		}
@@ -101,7 +102,7 @@ func TestPlaybackInfoDisplayTitlesAndExternalAudio(t *testing.T) {
 	}
 	body := h.get(target, nativeToken).Body.String()
 	audioURL := "/Videos/" + wire(testMovieID) + "/" + wire(testSourceID) + "/Audio/5/Stream.ac3"
-	if !strings.Contains(body, `{"Codec":"ac3","DisplayTitle":"日语 - Dolby Digital - 外挂","Language":"jpn","IsDefault":false,"IsForced":false,"Type":"Audio","Index":5,"IsExternal":true,"SupportsExternalStream":true,"DeliveryUrl":"`+audioURL+`"}`) {
+	if !strings.Contains(body, `{"Codec":"ac3","DisplayTitle":"日语 - Dolby Digital - 外挂","Language":"jpn","IsDefault":false,"IsForced":false,"IsInterlaced":false,"Type":"Audio","Index":5,"IsExternal":true,"IsHearingImpaired":false,"IsTextSubtitleStream":false,"SupportsExternalStream":true,"DeliveryUrl":"`+audioURL+`"}`) {
 		t.Fatalf("external audio listing: %s", body)
 	}
 	// The item detail lists it the same way.

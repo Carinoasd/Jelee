@@ -63,6 +63,9 @@ const (
 	// syncPlayNone is the upstream enum value for "no SyncPlay access": the
 	// feature does not exist here.
 	syncPlayNone = "None"
+	// policyLockoutUnset is the upstream wire value of an unset per-user
+	// lockout threshold (LoginAttemptsBeforeLockout).
+	policyLockoutUnset = -1
 	// subtitleModeDefault is the upstream default subtitle playback mode.
 	subtitleModeDefault = "Default"
 	// wireTime is the upstream date format: UTC with seven fractional digits.
@@ -116,9 +119,12 @@ type userConfiguration struct {
 // userPolicy reports the account flags Jelee has (administrator, hidden,
 // disabled) and declares every feature switch truthfully: no transcoding,
 // remux, downloads, deletion, live TV, remote control, SyncPlay or public
-// sharing. Folder and device lists, parental settings, schedules, counters
-// and limits are omitted: they are null-able upstream, and the counters and
-// limits live in server configuration this layer must not publish.
+// sharing. Folder and device lists, parental settings and schedules are
+// omitted (null-able upstream). The counter and limit members are required
+// by the SDK, so they carry the upstream values for "unset" (0, -1, 0, 0):
+// the server's real failure counts, lockout threshold, session and bit rate
+// limits live in server configuration this layer must not publish, and are
+// enforced server-side regardless.
 type userPolicy struct {
 	IsAdministrator                 bool   `json:"IsAdministrator"`
 	IsHidden                        bool   `json:"IsHidden"`
@@ -144,7 +150,11 @@ type userPolicy struct {
 	EnableAllDevices                bool   `json:"EnableAllDevices"`
 	EnableAllChannels               bool   `json:"EnableAllChannels"`
 	EnableAllFolders                bool   `json:"EnableAllFolders"`
+	InvalidLoginAttemptCount        int    `json:"InvalidLoginAttemptCount"`
+	LoginAttemptsBeforeLockout      int    `json:"LoginAttemptsBeforeLockout"`
+	MaxActiveSessions               int    `json:"MaxActiveSessions"`
 	EnablePublicSharing             bool   `json:"EnablePublicSharing"`
+	RemoteClientBitrateLimit        int    `json:"RemoteClientBitrateLimit"`
 	AuthenticationProviderID        string `json:"AuthenticationProviderId"`
 	PasswordResetProviderID         string `json:"PasswordResetProviderId"`
 	SyncPlayAccess                  string `json:"SyncPlayAccess"`
@@ -403,10 +413,13 @@ func (rt *router) userDto(u domain.User) (userDto, error) {
 			EnableRemoteAccess:  true,
 			EnableAllDevices:    true,
 			// Library grants apply to everyone but administrators.
-			EnableAllFolders:         u.Admin,
-			AuthenticationProviderID: authenticationProviderID,
-			PasswordResetProviderID:  passwordResetProviderID,
-			SyncPlayAccess:           syncPlayNone,
+			EnableAllFolders: u.Admin,
+			// Fixed upstream values for unset counters and limits; the
+			// server's own are not published.
+			LoginAttemptsBeforeLockout: policyLockoutUnset,
+			AuthenticationProviderID:   authenticationProviderID,
+			PasswordResetProviderID:    passwordResetProviderID,
+			SyncPlayAccess:             syncPlayNone,
 		},
 	}, nil
 }

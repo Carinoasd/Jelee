@@ -9,7 +9,7 @@
 | 旧管理 CLI | `cmd/jelee-cli` | 已提交 doctor、provision、import-video 和只读 nfo validate |
 | `JELLYFIN_` 配置前缀 | `JELEE_` | 新服务只读新前缀；旧配置转换未实现 |
 | 旧领域/Controller 命名 | `internal/domain`、`internal/app`、`internal/adapter` | 仅已迁移功能；旧 C# 核心已移出工作树 |
-| Jellyfin/Emby 协议对象 | 未来隔离于 `internal/adapter/compat` | 兼容协议尚未实现 |
+| Jellyfin/Emby 协议对象 | 隔离于 `internal/adapter/compat`（brand-scan 目录白名单）；`ProductName` 与 `/System/Ping` 是上游协议常量 `Jellyfin Server`（SDK 服务器探索要求），品牌名只在 `ServerName`=`Jelee`，见 [ADR 0014](adr/0014-compat-wire-identity-and-sdk-contract.md) | 已实现（第 15 阶段确认 ProductName 使用上游值） |
 | 原 README | Jelee README；原文保存在 `docs/upstream-README.md` | 已完成主页来源分离 |
 | 原法定作者、LICENSE、NOTICE | 保留原文 | 必须保留 |
 | NFO 标签 | `internal/adapter/nfo` 提取字段并保留原文字节 | 只读 adapter 与校验 CLI 已提交并通过 Windows/Linux 测试；编辑序列化、批量/修复/任务与真实客户端往返未完成 |

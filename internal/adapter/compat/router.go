@@ -32,8 +32,8 @@ const genericError = "Error processing request."
 // never a second implementation.
 type Authenticator func(context.Context, string) (access.Principal, error)
 
-// Options configures NewRouter. Every field is required except Users and
-// Library.
+// Options configures NewRouter. Every field is required except Users,
+// Library and Tickets.
 type Options struct {
 	Authenticate Authenticator
 	// WriteRejection writes the server's own error envelope for a request to
@@ -49,6 +49,9 @@ type Options struct {
 	// Library enables the library module. Nil leaves its routes
 	// unregistered, for a server without the catalog.
 	Library *LibraryOptions
+	// Tickets enables short-lived delivery tickets (ADR 0015, ticket.go).
+	// Nil issues and accepts none: every request needs credentials.
+	Tickets *TicketOptions
 }
 
 type router struct {
@@ -80,6 +83,9 @@ func NewRouter(opts Options) (*chi.Mux, error) {
 	if opts.Library != nil && !opts.Library.valid() {
 		return nil, errors.New("compat: library module needs a catalog, client address and a 403 or 404 hidden status")
 	}
+	if opts.Tickets != nil && opts.Tickets.Session == nil {
+		return nil, errors.New("compat: delivery tickets need a session lookup")
+	}
 	rt := &router{opts: opts, mux: chi.NewRouter(), views: newVirtualViews(opts.ServerID)}
 	rt.mux.Use(rt.boundary)
 	rt.mux.NotFound(func(w http.ResponseWriter, _ *http.Request) { writeError(w, http.StatusNotFound) })
@@ -90,6 +96,7 @@ func NewRouter(opts Options) (*chi.Mux, error) {
 	}
 	if opts.Library != nil {
 		rt.libraryRoutes()
+		rt.showsRoutes()
 		rt.playbackRoutes()
 		if opts.Library.Playstate != nil {
 			rt.playstateRoutes()
@@ -296,7 +303,9 @@ func isPlaybackInfoPath(rest string) bool {
 // with 401 exactly like an unknown token: upstream answers every credential it
 // cannot use with an authentication challenge, and an identical answer keeps
 // the layer from confirming that a token is a live web session. Cookies are
-// never consulted, so a browser session cannot ride along either.
+// never consulted, so a browser session cannot ride along either. With
+// delivery tickets, the answer may carry tickets of the request's session
+// (withTicketIssuer); they are issued only here, for real credentials.
 func (rt *router) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		client, err := ParseClientAuth(r.Header, r.URL.Query())
@@ -307,25 +316,34 @@ func (rt *router) authenticate(next http.Handler) http.Handler {
 		ctx, cancel := context.WithTimeout(r.Context(), rt.opts.Timeout)
 		principal, err := rt.opts.Authenticate(ctx, client.Token)
 		cancel()
-		switch {
-		case errors.Is(err, domain.ErrUnauthenticated):
-			writeError(w, http.StatusUnauthorized)
-			return
-		case errors.Is(err, domain.ErrDatabase):
-			writeError(w, http.StatusServiceUnavailable)
-			return
-		case clientControlError(err), errors.Is(err, domain.ErrRateLimited):
-			writeClientControlError(w, err)
-			return
-		case err != nil:
-			writeError(w, http.StatusInternalServerError)
-			return
-		case principal.Kind != access.ClientNative || principal.UserID == "" || principal.SessionID == "":
-			writeError(w, http.StatusUnauthorized)
+		if !acceptPrincipal(w, principal, err) {
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(access.WithPrincipal(r.Context(), principal)))
+		ctx = rt.withTicketIssuer(access.WithPrincipal(r.Context(), principal), principal, client.Token)
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+// acceptPrincipal answers a failed session lookup and reports whether
+// principal may use the layer: a native session of a user that is no share
+// guest. Credentials and delivery tickets share it, so both are refused
+// identically.
+func acceptPrincipal(w http.ResponseWriter, principal access.Principal, err error) bool {
+	switch {
+	case errors.Is(err, domain.ErrUnauthenticated):
+		writeError(w, http.StatusUnauthorized)
+	case errors.Is(err, domain.ErrDatabase):
+		writeError(w, http.StatusServiceUnavailable)
+	case clientControlError(err), errors.Is(err, domain.ErrRateLimited):
+		writeClientControlError(w, err)
+	case err != nil:
+		writeError(w, http.StatusInternalServerError)
+	case principal.Kind != access.ClientNative || principal.UserID == "" || principal.SessionID == "" || principal.ShareID != "":
+		writeError(w, http.StatusUnauthorized)
+	default:
+		return true
+	}
+	return false
 }
 
 // clientControlError reports a refusal by the server's client control (G47).

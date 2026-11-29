@@ -12,6 +12,21 @@ import (
 type browseRepositoryStub struct {
 	calls   int
 	queries []domain.BrowseQuery
+	// episodes and nextUp record the show listings that reached storage.
+	episodes []domain.EpisodeQuery
+	nextUp   []domain.NextUpQuery
+}
+
+func (s *browseRepositoryStub) ListEpisodes(_ context.Context, _ string, q domain.EpisodeQuery) (domain.BrowsePage, error) {
+	s.calls++
+	s.episodes = append(s.episodes, q)
+	return domain.BrowsePage{Items: []domain.BrowseItem{}, Total: 9}, nil
+}
+
+func (s *browseRepositoryStub) ListNextUp(_ context.Context, _ string, q domain.NextUpQuery) (domain.BrowsePage, error) {
+	s.calls++
+	s.nextUp = append(s.nextUp, q)
+	return domain.BrowsePage{Items: []domain.BrowseItem{}, Total: 2}, nil
 }
 
 func (s *browseRepositoryStub) ListLibraryViews(context.Context, string) ([]domain.LibraryView, error) {
@@ -157,5 +172,64 @@ func TestCatalogDetailsWiringAndValidation(t *testing.T) {
 	cancel()
 	if _, err := catalog.ItemDetails(cancelled, catalogUserID, catalogItemID); !errors.Is(err, context.Canceled) {
 		t.Fatal("cancellation ignored", err)
+	}
+}
+
+// The show listings are checked before storage like every browse read: an
+// invalid request never reaches the repository, an unwired catalog refuses,
+// and a valid request is passed on as it is (P1-1).
+func TestCatalogShowsReadsValidate(t *testing.T) {
+	ctx := context.Background()
+	unwired := NewCatalog(catalogRepositoryStub{})
+	if _, err := unwired.Episodes(ctx, catalogUserID, domain.EpisodeQuery{SeriesID: catalogItemID, Limit: 1}); !errors.Is(err, domain.ErrDatabase) {
+		t.Fatalf("unwired episodes: %v", err)
+	}
+	if _, err := unwired.NextUp(ctx, catalogUserID, domain.NextUpQuery{Limit: 1}); !errors.Is(err, domain.ErrDatabase) {
+		t.Fatalf("unwired next up: %v", err)
+	}
+	repo := &browseRepositoryStub{}
+	catalog, err := NewCatalog(catalogRepositoryStub{}).WithBrowse(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, read := range map[string]func() error{
+		"episodes of nothing": func() error {
+			_, err := catalog.Episodes(ctx, catalogUserID, domain.EpisodeQuery{Limit: 1})
+			return err
+		},
+		"episodes as nobody": func() error {
+			_, err := catalog.Episodes(ctx, "../other", domain.EpisodeQuery{SeriesID: catalogItemID, Limit: 1})
+			return err
+		},
+		"episodes oversized": func() error {
+			_, err := catalog.Episodes(ctx, catalogUserID, domain.EpisodeQuery{SeriesID: catalogItemID, Limit: domain.BrowseLimitMax + 1})
+			return err
+		},
+		"next up of a malformed series": func() error {
+			_, err := catalog.NextUp(ctx, catalogUserID, domain.NextUpQuery{SeriesID: "x", Limit: 1})
+			return err
+		},
+		"next up as nobody": func() error { _, err := catalog.NextUp(ctx, "", domain.NextUpQuery{Limit: 1}); return err },
+	} {
+		if err := read(); !errors.Is(err, domain.ErrInvalid) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := catalog.NextUp(canceled, catalogUserID, domain.NextUpQuery{Limit: 1}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled next up: %v", err)
+	}
+	if repo.calls != 0 {
+		t.Fatalf("%d invalid requests reached storage", repo.calls)
+	}
+	season := 2
+	episodes := domain.EpisodeQuery{SeriesID: catalogItemID, Season: &season, StartItemID: catalogItemID, Offset: 3, Limit: 20, WithOverview: true}
+	if page, err := catalog.Episodes(ctx, catalogUserID, episodes); err != nil || page.Total != 9 || !reflect.DeepEqual(repo.episodes, []domain.EpisodeQuery{episodes}) {
+		t.Fatalf("episodes: %+v %v %+v", page, err, repo.episodes)
+	}
+	nextUp := domain.NextUpQuery{LibraryID: catalogItemID, Resumable: true, Limit: 5}
+	if page, err := catalog.NextUp(ctx, catalogUserID, nextUp); err != nil || page.Total != 2 || !reflect.DeepEqual(repo.nextUp, []domain.NextUpQuery{nextUp}) {
+		t.Fatalf("next up: %+v %v %+v", page, err, repo.nextUp)
 	}
 }

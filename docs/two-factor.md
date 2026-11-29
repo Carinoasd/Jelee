@@ -7,7 +7,7 @@
 - **選配、按帳號**：每位使用者自行在網頁「設定 → 雙因素驗證」啟用；未啟用的帳號所有登入路徑完全不變。
 - **演算法**：RFC 6238 TOTP（HMAC-SHA1、6 位數、30 秒），以 RFC 4226 截斷；相容所有常見驗證器 App。密鑰 160 位元（`crypto/rand`），以標準庫自行實作，不新增相依（RFC 4226 附錄 D 與 RFC 6238 附錄 B 的 SHA1／SHA256／SHA512 測試向量全數通過，見 `internal/domain/twofactor_test.go`）。
 - **時間容差與重放**：接受目前時間步前後各 1 步（±30 秒）；伺服器記錄最後一次接受的時間步（`user_totp.last_step`），之後只接受**更晚**的時間步，所以同一個碼、以及比它更早的碼都不能再用（同時登入兩個分頁時只有一個成功）。檢查與記錄在同一交易、同一列鎖下完成。
-- **密鑰封存**：以伺服器主金鑰（與 Webhook 相同的 `JELEE_WEBHOOK_MASTER_KEY`／`JELEE_WEBHOOK_MASTER_KEY_FILE`，AES-256-GCM，`internal/platform/secretbox`）封存，封存情境綁定使用者 ID 與用途（`jelee-totp-secret:v1:<userId>`），複製到其他使用者或其他欄位都無法開啟。主金鑰與是否啟用 Webhook 無關：只要設定了有效主金鑰即可使用雙因素。**未設定主金鑰時無法啟用**：狀態 `available:false`、啟用回 `409 two_factor_unavailable`；主金鑰無效時伺服器照常啟動並記錄警告 `two_factor_key_invalid`。已啟用的帳號若之後主金鑰遺失或更換，驗證碼無法核對（同樣回 `409 two_factor_unavailable`，不計入失敗），仍可用復原碼完成登入，或由管理員重設。
+- **密鑰封存**：以伺服器主金鑰（與 Webhook 相同的 `JELEE_WEBHOOK_MASTER_KEY`／`JELEE_WEBHOOK_MASTER_KEY_FILE`，AES-256-GCM，`internal/platform/secretbox`）封存，封存情境綁定使用者 ID 與用途（`jelee-totp-secret:v1:<userId>`），複製到其他使用者或其他欄位都無法開啟。主金鑰與是否啟用 Webhook 無關：只要設定了有效主金鑰即可使用雙因素。**未設定主金鑰時無法啟用**：狀態 `available:false`、啟用回 `409 two_factor_unavailable`；主金鑰無效時伺服器照常啟動並記錄警告 `two_factor_key_invalid`。已啟用的帳號若之後主金鑰遺失或更換，驗證碼無法核對（同樣回 `409 two_factor_unavailable`，不計入失敗），仍可用復原碼完成登入，或由管理員重設。同一把主金鑰也派生相容層短效直投票據的 pepper（[ADR 0015](adr/0015-compat-delivery-tickets.md)）；主金鑰無效時票據改用固定標籤，與未設定相同。
 - **復原碼**：啟用時產生 10 組（每組 80 位元，顯示為 `xxxx-xxxx-xxxx-xxxx`，不分大小寫、可省略連字號），**只顯示一次**；資料庫只存綁定使用者 ID 的 SHA-256 摘要。每組只能用一次。可用目前驗證碼重產（舊的全部作廢）。
 
 ## 啟用、停用與重設

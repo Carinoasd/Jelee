@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -52,7 +53,15 @@ type fakeCatalog struct {
 	sourceErr error
 	// sources replaces the movie's sources when set.
 	sources []domain.PlaybackSource
+	// episodeQueries and nextUpQueries record the show listings; episodes
+	// and nextUp answer them.
+	episodeQueries   []domain.EpisodeQuery
+	nextUpQueries    []domain.NextUpQuery
+	episodes, nextUp domain.BrowsePage
 }
+
+// fakeItems are the catalog items BrowseItem finds, in their libraries.
+var fakeItems = []domain.BrowseItem{testMovie, testSeries, testSpecials, testSeason1, testEpisode1, testEpisode2}
 
 func (f *fakeCatalog) libraries(userID string) []domain.LibraryView {
 	movies := domain.LibraryView{ID: testLibMovies, Name: "Movies", ContentKinds: []string{"Movie"}}
@@ -77,13 +86,25 @@ func (f *fakeCatalog) LibraryViews(_ context.Context, userID string) ([]domain.L
 	return f.libraries(userID), nil
 }
 
+// Browse answers page, or for a listing of known items (IDs) the visible
+// fakeItems among them of the asked kinds, once each in catalog order.
 func (f *fakeCatalog) Browse(_ context.Context, userID string, q domain.BrowseQuery) (domain.BrowsePage, error) {
 	f.users = append(f.users, userID)
 	f.queries = append(f.queries, q)
 	if f.err != nil {
 		return domain.BrowsePage{}, f.err
 	}
-	return f.page, nil
+	if len(q.IDs) == 0 {
+		return f.page, nil
+	}
+	page := domain.BrowsePage{Items: []domain.BrowseItem{}}
+	for _, item := range fakeItems {
+		if _, ok := f.find(userID, item.ID); ok && slices.Contains(q.IDs, item.ID) && (len(q.Kinds) == 0 || slices.Contains(q.Kinds, item.Kind)) {
+			page.Items = append(page.Items, item)
+		}
+	}
+	page.Total = len(page.Items)
+	return page, nil
 }
 
 func (f *fakeCatalog) BrowseItem(_ context.Context, userID, id string) (domain.BrowseItem, error) {
@@ -92,17 +113,43 @@ func (f *fakeCatalog) BrowseItem(_ context.Context, userID, id string) (domain.B
 	if f.err != nil {
 		return domain.BrowseItem{}, f.err
 	}
+	if item, ok := f.find(userID, id); ok {
+		return item, nil
+	}
+	return domain.BrowseItem{}, domain.ErrNotFound
+}
+
+// find is the library or catalog item id as userID sees it.
+func (f *fakeCatalog) find(userID, id string) (domain.BrowseItem, bool) {
 	for _, lib := range f.libraries(userID) {
 		if lib.ID == id {
-			return domain.BrowseItem{ID: lib.ID, LibraryID: lib.ID, Kind: domain.BrowseKindLibrary, Title: lib.Name, ContentKinds: lib.ContentKinds}, nil
+			return domain.BrowseItem{ID: lib.ID, LibraryID: lib.ID, Kind: domain.BrowseKindLibrary, Title: lib.Name, ContentKinds: lib.ContentKinds}, true
 		}
-		for _, item := range []domain.BrowseItem{testMovie, testSeries} {
+		for _, item := range fakeItems {
 			if item.ID == id && item.LibraryID == lib.ID {
-				return item, nil
+				return item, true
 			}
 		}
 	}
-	return domain.BrowseItem{}, domain.ErrNotFound
+	return domain.BrowseItem{}, false
+}
+
+func (f *fakeCatalog) Episodes(_ context.Context, userID string, q domain.EpisodeQuery) (domain.BrowsePage, error) {
+	f.users = append(f.users, userID)
+	f.episodeQueries = append(f.episodeQueries, q)
+	if f.err != nil {
+		return domain.BrowsePage{}, f.err
+	}
+	return f.episodes, nil
+}
+
+func (f *fakeCatalog) NextUp(_ context.Context, userID string, q domain.NextUpQuery) (domain.BrowsePage, error) {
+	f.users = append(f.users, userID)
+	f.nextUpQueries = append(f.nextUpQueries, q)
+	if f.err != nil {
+		return domain.BrowsePage{}, f.err
+	}
+	return f.nextUp, nil
 }
 
 func (f *fakeCatalog) PlaybackSources(_ context.Context, actor domain.Actor, itemID string) ([]domain.PlaybackSource, error) {
@@ -122,6 +169,9 @@ func (f *fakeCatalog) PlaybackSources(_ context.Context, actor domain.Actor, ite
 		Video:     []domain.PlaybackVideoTrack{{Index: 0, Codec: "hevc", Profile: "Main 10", Width: int64p(3840), Height: int64p(1608), Default: true, Primary: true}},
 		Audio:     []domain.PlaybackAudioTrack{{Index: 1, Codec: "eac3", Language: "eng", Channels: int64p(6), SampleRate: int64p(48000), Default: true}},
 		Subtitles: []domain.PlaybackSubtitleTrack{{Index: 2, Codec: "subrip", Format: "srt", Language: "chi", Forced: true}},
+		// Chapters put ChapterInfo into the golden files, where the SDK
+		// contract walk checks it.
+		Chapters: []domain.PlaybackChapter{{Index: 0, StartMicros: 0, Title: "Opening"}, {Index: 1, StartMicros: 600_000_000}},
 		External: []domain.PlaybackExternalTrack{
 			{ID: testAssTrackID, Kind: "subtitle", Format: "ass", Codec: "ass", Language: "zho", Title: "Signs", Default: true, SizeBytes: 10},
 			{ID: testSrtTrackID, Kind: "subtitle", Format: "srt", Codec: "srt", Language: "eng", SDH: true, SizeBytes: 10},
@@ -148,11 +198,18 @@ func newLibraryHarnessWith(t *testing.T, hidden int, direct bool, delivery Deliv
 // complete the library options.
 func newLibraryHarnessConfig(t *testing.T, hidden int, configure func(*LibraryOptions)) *libraryHarness {
 	t.Helper()
+	return newLibraryHarnessOptions(t, hidden, configure, nil)
+}
+
+// newLibraryHarnessOptions is newLibraryHarnessConfig that also lets the
+// caller change the router options, such as delivery tickets.
+func newLibraryHarnessOptions(t *testing.T, hidden int, configure func(*LibraryOptions), change func(*Options)) *libraryHarness {
+	t.Helper()
 	library := &LibraryOptions{HiddenStatus: hidden, ClientIP: func(*http.Request) string { return testClientIP }}
 	configure(library)
 	h := &libraryHarness{catalog: &fakeCatalog{page: domain.BrowsePage{Items: []domain.BrowseItem{testMovie}, Total: 41}}}
 	library.Catalog = h.catalog
-	handler, err := NewRouter(Options{
+	opts := Options{
 		Authenticate: func(_ context.Context, token string) (access.Principal, error) {
 			h.authCalls++
 			switch token {
@@ -174,7 +231,11 @@ func newLibraryHarnessConfig(t *testing.T, hidden int, configure func(*LibraryOp
 		ServerID: testServerID,
 		Timeout:  time.Second,
 		Library:  library,
-	})
+	}
+	if change != nil {
+		change(&opts)
+	}
+	handler, err := NewRouter(opts)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +275,9 @@ func TestNewRouterRequiresCompleteLibraryOptions(t *testing.T) {
 func TestLibraryRoutesAbsentWithoutCatalog(t *testing.T) {
 	h := newHarness(t)
 	for _, target := range []string{"/compat/UserViews", "/compat/Users/" + testUserWire + "/Views", "/compat/Items", "/compat/Users/" + testUserWire + "/Items",
-		"/compat/Items/" + wire(testMovieID), "/compat/Users/" + testUserWire + "/Items/" + wire(testMovieID)} {
+		"/compat/Items/" + wire(testMovieID), "/compat/Users/" + testUserWire + "/Items/" + wire(testMovieID),
+		"/compat/Shows/" + wire(testSeriesID) + "/Seasons", "/compat/Shows/" + wire(testSeriesID) + "/Episodes", "/compat/Shows/NextUp",
+		"/compat/Items/Latest", "/compat/Users/" + testUserWire + "/Items/Latest"} {
 		assertEmpty(t, target, h.do(http.MethodGet, target, authHeader(nativeToken)), http.StatusNotFound)
 	}
 }
@@ -229,13 +292,14 @@ func TestLibraryRoutesAreWalkable(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, route := range []string{"GET /UserViews", "GET /Users/{id}/Views", "GET /Items", "GET /Users/{id}/Items", "GET /Items/{itemId}", "GET /Users/{id}/Items/{itemId}",
-		"GET /Items/{itemId}/PlaybackInfo", "POST /Items/{itemId}/PlaybackInfo", "GET /Videos/{itemId}/AdditionalParts"} {
+		"GET /Items/{itemId}/PlaybackInfo", "POST /Items/{itemId}/PlaybackInfo", "GET /Videos/{itemId}/AdditionalParts",
+		"GET /Shows/{seriesId}/Seasons", "GET /Shows/{seriesId}/Episodes", "GET /Shows/NextUp", "GET /Items/Latest", "GET /Users/{id}/Items/Latest"} {
 		if !seen[route] {
 			t.Fatalf("route %s not walkable: %v", route, seen)
 		}
 	}
 	// Without a delivery handler no stream route is registered.
-	if len(seen) != 13 {
+	if len(seen) != 18 {
 		t.Fatalf("unexpected routes %v", seen)
 	}
 }
@@ -282,8 +346,11 @@ func TestItemsQueryMapping(t *testing.T) {
 	w := h.get("/compat/Items?ParentId="+wire(testLibMovies)+"&IncludeItemTypes=Movie,Audio,Video&ExcludeItemTypes=Video&Recursive=true&StartIndex=5&Limit=10"+
 		"&SortBy=SortName,DateCreated,ProductionYear&SortOrder=Descending&SearchTerm=arr&Fields=Overview,ParentId,Genres&EnableImages=true", nativeToken)
 	checkGolden(t, "library_items.json", w)
+	// SortName is the number order of seasons and episodes (the upstream
+	// SortName of both), DateCreated the date added.
 	want := domain.BrowseQuery{Scope: domain.BrowseParentRecursive, ParentID: testLibMovies, Kinds: []string{"Movie"}, SearchTerm: "arr",
-		Sort: []domain.BrowseSort{{Key: domain.BrowseSortName, Descending: true}, {Key: domain.BrowseSortProductionYear, Descending: true}}, Offset: 5, Limit: 10, WithOverview: true}
+		Sort:   []domain.BrowseSort{{Key: domain.BrowseSortNumbered, Descending: true}, {Key: domain.BrowseSortDateAdded, Descending: true}, {Key: domain.BrowseSortProductionYear, Descending: true}},
+		Offset: 5, Limit: 10, WithOverview: true}
 	if len(h.catalog.queries) != 1 || !reflect.DeepEqual(h.catalog.queries[0], want) {
 		t.Fatalf("query %+v\nwant  %+v", h.catalog.queries, want)
 	}
@@ -294,7 +361,9 @@ func TestItemsQueryMapping(t *testing.T) {
 	}{
 		// Lower-case members, upstream per-key orders, no type filter.
 		{"defaults", "?recursive=TRUE&sortby=PremiereDate,SortName&sortorder=Ascending,Descending",
-			domain.BrowseQuery{Scope: domain.BrowseAll, Sort: []domain.BrowseSort{{Key: domain.BrowseSortPremiereDate}, {Key: domain.BrowseSortName, Descending: true}}, Limit: itemsPageMax}},
+			domain.BrowseQuery{Scope: domain.BrowseAll, Sort: []domain.BrowseSort{{Key: domain.BrowseSortPremiereDate}, {Key: domain.BrowseSortNumbered, Descending: true}}, Limit: itemsPageMax}},
+		{"number and name keys", "?recursive=true&SortBy=IndexNumber,ParentIndexNumber,Name,Random",
+			domain.BrowseQuery{Scope: domain.BrowseAll, Sort: []domain.BrowseSort{{Key: domain.BrowseSortNumbered}, {Key: domain.BrowseSortName}}, Limit: itemsPageMax}},
 		{"clamped", "?Recursive=true&Limit=100000", domain.BrowseQuery{Scope: domain.BrowseAll, Limit: itemsPageMax}},
 		{"count only", "?Recursive=true&Limit=0", domain.BrowseQuery{Scope: domain.BrowseAll, Limit: 1}},
 		{"children", "?ParentId=" + testSeriesID + "&Recursive=false", domain.BrowseQuery{Scope: domain.BrowseParent, ParentID: testSeriesID, Limit: itemsPageMax}},
@@ -418,10 +487,15 @@ func TestLibraryNeverOffersTranscoding(t *testing.T) {
 	for _, direct := range []bool{true, false} {
 		h := newLibraryHarness(t, http.StatusNotFound, direct)
 		body := h.get("/compat/Items/"+wire(testMovieID), nativeToken).Body.String()
-		for _, banned := range []string{`"SupportsTranscoding":true`, `"SupportsDirectStream":true`, "TranscodingUrl", "TranscodingSubProtocol", "TranscodingContainer", `"Path"`, "f1000000"} {
+		for _, banned := range []string{`"SupportsTranscoding":true`, `"SupportsDirectStream":true`, "TranscodingUrl", `"TranscodingSubProtocol":"hls"`, "TranscodingContainer", `"Path"`, "f1000000"} {
 			if strings.Contains(body, banned) {
 				t.Fatalf("direct=%v publishes %q: %s", direct, banned, body)
 			}
+		}
+		// The SDK requires TranscodingSubProtocol; it is always the fixed
+		// upstream default, which announces no conversion.
+		if n := strings.Count(body, `"TranscodingSubProtocol":`); n == 0 || n != strings.Count(body, `"TranscodingSubProtocol":"http"`) {
+			t.Fatalf("direct=%v: TranscodingSubProtocol is not the fixed http default: %s", direct, body)
 		}
 		if strings.Contains(body, `"SupportsDirectPlay":true`) != direct || !strings.Contains(body, `"SupportsTranscoding":false`) {
 			t.Fatalf("direct=%v: %s", direct, body)

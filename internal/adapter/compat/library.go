@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
 	"path"
 	"slices"
@@ -26,6 +27,9 @@ type Catalog interface {
 	LibraryViews(ctx context.Context, userID string) ([]domain.LibraryView, error)
 	Browse(ctx context.Context, userID string, query domain.BrowseQuery) (domain.BrowsePage, error)
 	BrowseItem(ctx context.Context, userID, id string) (domain.BrowseItem, error)
+	// Episodes and NextUp are the TV shows listings (shows.go).
+	Episodes(ctx context.Context, userID string, query domain.EpisodeQuery) (domain.BrowsePage, error)
+	NextUp(ctx context.Context, userID string, query domain.NextUpQuery) (domain.BrowsePage, error)
 	PlaybackSources(ctx context.Context, actor domain.Actor, itemID string) ([]domain.PlaybackSource, error)
 }
 
@@ -101,8 +105,8 @@ type queryResult struct {
 
 // baseItemDto carries the members Jelee has a source for. Null-able members
 // without one (image tags beyond the empty maps, people, genres, provider
-// identifiers, series links, child counts, dates the catalog does not keep)
-// are omitted, which is the same as null on the wire. ImageTags and
+// identifiers, series images, child counts of seasons, dates the catalog
+// does not keep) are omitted, which is the same as null on the wire. ImageTags and
 // BackdropImageTags list the item's image slots (see attachImages); they are
 // null (omitted) when the request turns images off, as upstream.
 type baseItemDto struct {
@@ -117,13 +121,26 @@ type baseItemDto struct {
 	// PartCount is the number of files of a multi-part default version
 	// (G21.1); absent for a single file, as upstream. The later parts are
 	// listed by /Videos/{itemId}/AdditionalParts.
-	PartCount      int          `json:"PartCount,omitempty"`
-	ProductionYear int          `json:"ProductionYear,omitempty"`
-	IsFolder       bool         `json:"IsFolder"`
-	ParentID       string       `json:"ParentId,omitempty"`
-	Type           string       `json:"Type"`
-	UserData       userItemData `json:"UserData"`
-	CollectionType string       `json:"CollectionType,omitempty"`
+	PartCount      int    `json:"PartCount,omitempty"`
+	ProductionYear int    `json:"ProductionYear,omitempty"`
+	IsFolder       bool   `json:"IsFolder"`
+	ParentID       string `json:"ParentId,omitempty"`
+	// Season and episode members, sent whatever Fields asks for, as
+	// upstream: the season number of a season and the episode number of an
+	// episode (IndexNumber, 0 for specials), the last episode of a
+	// multi-episode file (IndexNumberEnd), the season number of an episode
+	// (ParentIndexNumber), and the series and season, named only when the
+	// reading user can see them.
+	IndexNumber       *int         `json:"IndexNumber,omitempty"`
+	IndexNumberEnd    *int         `json:"IndexNumberEnd,omitempty"`
+	ParentIndexNumber *int         `json:"ParentIndexNumber,omitempty"`
+	SeriesName        string       `json:"SeriesName,omitempty"`
+	SeriesID          string       `json:"SeriesId,omitempty"`
+	SeasonID          string       `json:"SeasonId,omitempty"`
+	SeasonName        string       `json:"SeasonName,omitempty"`
+	Type              string       `json:"Type"`
+	UserData          userItemData `json:"UserData"`
+	CollectionType    string       `json:"CollectionType,omitempty"`
 	// PrimaryImageAspectRatio is width over height of the primary image,
 	// sent when asked for in Fields and the size is known.
 	PrimaryImageAspectRatio *float64          `json:"PrimaryImageAspectRatio,omitempty"`
@@ -131,12 +148,15 @@ type baseItemDto struct {
 	BackdropImageTags       []string          `json:"BackdropImageTags,omitzero"`
 	LocationType            string            `json:"LocationType"`
 	MediaType               string            `json:"MediaType"`
-	// ChildCount is the number of members of a collection or entries of a
-	// playlist the reading user can see; absent on every other item.
+	// ChildCount is the number of members of a collection, entries of a
+	// playlist or grouped episodes of a latest additions series the reading
+	// user can see; absent on every other item.
 	ChildCount *int `json:"ChildCount,omitempty"`
 	// Chapters are those of the first (best) media source; item detail only.
 	Chapters []chapterInfo `json:"Chapters,omitempty"`
-	// DateCreated is sent for collections and playlists only.
+	// DateCreated is sent for collections and playlists, and for catalog
+	// items asked for in Fields (DateCreated, always on the item detail)
+	// when their date added is known.
 	DateCreated string `json:"DateCreated,omitempty"`
 	// PlaylistItemID names the playlist entry of an item listed as a
 	// playlist's content; clients send it back to remove or move the entry.
@@ -147,16 +167,21 @@ type baseItemDto struct {
 // (G10.4). SupportsTranscoding is always false. SupportsDirectStream is
 // false too: upstream clients use direct streaming to ask for a remuxed
 // container, which this server never produces. Path, file names and every
-// transcoding member (TranscodingUrl, TranscodingContainer, ...) are omitted;
-// the struct deliberately has no field for them.
+// transcoding member but the SDK-required TranscodingSubProtocol
+// (TranscodingUrl, TranscodingContainer, ...) are omitted; the struct
+// deliberately has no field for them.
 type mediaSourceInfo struct {
-	Protocol              string        `json:"Protocol"`
-	ID                    string        `json:"Id"`
-	Type                  string        `json:"Type"`
-	Container             string        `json:"Container,omitempty"`
-	Size                  *int64        `json:"Size,omitempty"`
-	Name                  string        `json:"Name"`
-	IsRemote              bool          `json:"IsRemote"`
+	Protocol  string `json:"Protocol"`
+	ID        string `json:"Id"`
+	Type      string `json:"Type"`
+	Container string `json:"Container,omitempty"`
+	Size      *int64 `json:"Size,omitempty"`
+	Name      string `json:"Name"`
+	IsRemote  bool   `json:"IsRemote"`
+	// ETag is the calling session's delivery ticket for this source
+	// (ticket.go, ADR 0015); clients echo it as the tag member of the
+	// stream URL. Absent without tickets.
+	ETag                  string        `json:"ETag,omitempty"`
 	RunTimeTicks          *int64        `json:"RunTimeTicks,omitempty"`
 	ReadAtNativeFramerate bool          `json:"ReadAtNativeFramerate"`
 	IgnoreDts             bool          `json:"IgnoreDts"`
@@ -172,6 +197,9 @@ type mediaSourceInfo struct {
 	SupportsProbing       bool          `json:"SupportsProbing"`
 	MediaStreams          []mediaStream `json:"MediaStreams"`
 	Bitrate               *int64        `json:"Bitrate,omitempty"`
+	// TranscodingSubProtocol is required by the SDK; upstream defaults it to
+	// http on every source. No TranscodingUrl ever accompanies it.
+	TranscodingSubProtocol fixedSubProtocol `json:"TranscodingSubProtocol"`
 	// DefaultAudioStreamIndex is the audio stream the user's track
 	// preferences pick (G16.5), embedded or, with direct delivery, external;
 	// else the default embedded one, else the first one.
@@ -188,10 +216,28 @@ type mediaSourceInfo struct {
 	Chapters []chapterInfo `json:"Chapters,omitempty"`
 }
 
-// chapterInfo mirrors the upstream ChapterInfo without image members.
+// chapterInfo mirrors the upstream ChapterInfo without image paths or tags.
 type chapterInfo struct {
-	StartPositionTicks int64  `json:"StartPositionTicks"`
-	Name               string `json:"Name"`
+	StartPositionTicks int64       `json:"StartPositionTicks"`
+	Name               string      `json:"Name"`
+	ImageDateModified  minimumDate `json:"ImageDateModified"`
+}
+
+// fixedSubProtocol always marshals as the upstream default sub protocol.
+// Its zero value is the only value, so no construction path can send an
+// empty string, which is no MediaStreamProtocol.
+type fixedSubProtocol struct{}
+
+func (fixedSubProtocol) MarshalJSON() ([]byte, error) {
+	return []byte(strconv.Quote(mediaStreamProtocolHTTP)), nil
+}
+
+// minimumDate is a required upstream date member without a Jelee source: it
+// always marshals as DateTime.MinValue in the wire format.
+type minimumDate struct{}
+
+func (minimumDate) MarshalJSON() ([]byte, error) {
+	return []byte(strconv.Quote(time.Time{}.Format(wireTime))), nil
 }
 
 // chapterInfos converts playback chapters; a chapter without a title gets
@@ -241,16 +287,20 @@ type mediaStream struct {
 	SampleRate *int64 `json:"SampleRate,omitempty"`
 	IsDefault  bool   `json:"IsDefault"`
 	IsForced   bool   `json:"IsForced"`
-	Height     *int64 `json:"Height,omitempty"`
-	Width      *int64 `json:"Width,omitempty"`
-	Profile    string `json:"Profile,omitempty"`
-	Type       string `json:"Type"`
-	Index      int    `json:"Index"`
-	IsExternal bool   `json:"IsExternal"`
+	// IsInterlaced is required by the SDK; the probe does not record field
+	// order, so it is the upstream default.
+	IsInterlaced bool   `json:"IsInterlaced"`
+	Height       *int64 `json:"Height,omitempty"`
+	Width        *int64 `json:"Width,omitempty"`
+	Profile      string `json:"Profile,omitempty"`
+	Type         string `json:"Type"`
+	Index        int    `json:"Index"`
+	IsExternal   bool   `json:"IsExternal"`
 	// Video members the probe records: the codec level as the probe reports
 	// it and the frame rates (avg_frame_rate, r_frame_rate). The probe does
-	// not record interlacing, pixel format or display aspect ratio, so
-	// IsInterlaced, PixelFormat and AspectRatio are never sent.
+	// not record interlacing, pixel format or display aspect ratio:
+	// IsInterlaced is always false (the SDK requires the member), PixelFormat
+	// and AspectRatio are never sent.
 	Level            *int64   `json:"Level,omitempty"`
 	AverageFrameRate *float64 `json:"AverageFrameRate,omitempty"`
 	RealFrameRate    *float64 `json:"RealFrameRate,omitempty"`
@@ -261,15 +311,20 @@ type mediaStream struct {
 	DvProfile          *int64 `json:"DvProfile,omitempty"`
 	DvLevel            *int64 `json:"DvLevel,omitempty"`
 	AudioSpatialFormat string `json:"AudioSpatialFormat,omitempty"`
-	// Subtitle members, set only with direct delivery. DeliveryMethod is
-	// Embed for a track inside the original file and External for a
-	// sidecar file, whose DeliveryUrl serves it as it is. An external audio
-	// file has IsExternal, SupportsExternalStream and DeliveryUrl but no
-	// DeliveryMethod, which upstream only defines for subtitles.
+	// Subtitle members. IsHearingImpaired (the SDH flag) and
+	// IsTextSubtitleStream (from the format) do not depend on delivery. The
+	// SDK requires both and SupportsExternalStream on every stream, so the
+	// three are always sent, false where they do not apply. DeliveryMethod,
+	// DeliveryUrl and SupportsExternalStream need direct delivery:
+	// DeliveryMethod is Embed for a track inside the original file and
+	// External for a sidecar file, whose DeliveryUrl serves it as it is. An
+	// external audio file has IsExternal, SupportsExternalStream and
+	// DeliveryUrl but no DeliveryMethod, which upstream only defines for
+	// subtitles.
 	Title                  string `json:"Title,omitempty"`
-	IsHearingImpaired      bool   `json:"IsHearingImpaired,omitempty"`
-	IsTextSubtitleStream   bool   `json:"IsTextSubtitleStream,omitempty"`
-	SupportsExternalStream bool   `json:"SupportsExternalStream,omitempty"`
+	IsHearingImpaired      bool   `json:"IsHearingImpaired"`
+	IsTextSubtitleStream   bool   `json:"IsTextSubtitleStream"`
+	SupportsExternalStream bool   `json:"SupportsExternalStream"`
 	DeliveryMethod         string `json:"DeliveryMethod,omitempty"`
 	DeliveryURL            string `json:"DeliveryUrl,omitempty"`
 	// commentary marks a commentary audio track for DisplayTitle only;
@@ -458,11 +513,8 @@ type itemsRequest struct {
 	sort   []domain.BrowseSort
 	// nameDescending orders library folders, which only sort by name.
 	nameDescending bool
-	offset         int
-	limit          int
-	fields         map[string]bool
-	ids            []string
-	images         imageOptions
+	listOptions
+	ids []string
 	// boxsets and playlists report whether the type filter admits
 	// collections and playlists: named in IncludeItemTypes, or no
 	// IncludeItemTypes, and not excluded.
@@ -480,8 +532,56 @@ func (req itemsRequest) containersOnly() bool {
 	return req.typed && len(req.kinds) == 0 && !req.views && (req.boxsets || req.playlists)
 }
 
+// listOptions are the paging, field and image members every listing reads.
+type listOptions struct {
+	offset int
+	limit  int
+	fields map[string]bool
+	images imageOptions
+}
+
+// parseListOptions reads StartIndex (at most domain.BrowseOffsetMax), Limit
+// (itemsPageMax when absent, larger values clamped), Fields and the image
+// members.
+func parseListOptions(q browseQuery) (listOptions, error) {
+	opts := listOptions{fields: map[string]bool{}, limit: itemsPageMax}
+	var err error
+	if opts.offset, _, err = q.integer("startindex"); err != nil || opts.offset > domain.BrowseOffsetMax {
+		return opts, errBadQuery
+	}
+	limit, set, err := q.integer("limit")
+	if err != nil {
+		return opts, err
+	}
+	if set {
+		opts.limit = min(limit, itemsPageMax)
+	}
+	for _, field := range q.list("fields") {
+		opts.fields[strings.ToLower(field)] = true
+	}
+	if opts.images, err = parseImageOptions(q); err != nil {
+		return opts, err
+	}
+	return opts, nil
+}
+
+// optionalID reads an optional identifier member: empty when absent,
+// errBadQuery when malformed (the all-zero identifier included, as for
+// ParentId).
+func optionalID(q browseQuery, name string) (string, error) {
+	raw := q.get(name)
+	if raw == "" {
+		return "", nil
+	}
+	id, err := ParseID(raw)
+	if err != nil {
+		return "", errBadQuery
+	}
+	return id, nil
+}
+
 func parseItemsRequest(q browseQuery) (itemsRequest, error) {
-	req := itemsRequest{fields: map[string]bool{}, limit: itemsPageMax}
+	req := itemsRequest{listOptions: listOptions{fields: map[string]bool{}, limit: itemsPageMax}}
 	if raw := q.get("parentid"); raw != "" {
 		id, err := ParseID(raw)
 		if err != nil {
@@ -549,38 +649,30 @@ func parseItemsRequest(q browseQuery) (itemsRequest, error) {
 		}
 		var key domain.BrowseSortKey
 		switch strings.ToLower(name) {
-		case sortBySortName, sortByName:
+		case sortBySortName, sortByIndexNumber, sortByParentIndexNumber:
+			// Upstream's SortName of seasons and episodes is their number.
+			key = domain.BrowseSortNumbered
+		case sortByName:
 			key = domain.BrowseSortName
 		case sortByPremiereDate:
 			key = domain.BrowseSortPremiereDate
 		case sortByProductionYear:
 			key = domain.BrowseSortProductionYear
+		case sortByDateCreated:
+			key = domain.BrowseSortDateAdded
 		default:
-			// Supported upstream but not here (DateCreated, Random, ...):
-			// ignored, the remaining keys still apply.
+			// Supported upstream but not here (Random, ...): ignored, the
+			// remaining keys still apply.
 			continue
 		}
 		if !slices.ContainsFunc(req.sort, func(s domain.BrowseSort) bool { return s.Key == key }) && len(req.sort) < domain.BrowseSortMax {
 			req.sort = append(req.sort, domain.BrowseSort{Key: key, Descending: descending})
 		}
 	}
-	if len(req.sort) > 0 && req.sort[0].Key == domain.BrowseSortName {
+	if len(req.sort) > 0 && (req.sort[0].Key == domain.BrowseSortName || req.sort[0].Key == domain.BrowseSortNumbered) {
 		req.nameDescending = req.sort[0].Descending
 	}
-	if req.offset, _, err = q.integer("startindex"); err != nil || req.offset > domain.BrowseOffsetMax {
-		return req, errBadQuery
-	}
-	limit, set, err := q.integer("limit")
-	if err != nil {
-		return req, err
-	}
-	if set {
-		req.limit = min(limit, itemsPageMax)
-	}
-	for _, field := range q.list("fields") {
-		req.fields[strings.ToLower(field)] = true
-	}
-	if req.images, err = parseImageOptions(q); err != nil {
+	if req.listOptions, err = parseListOptions(q); err != nil {
 		return req, err
 	}
 	if len(q.list("ids")) > itemIDsMax {
@@ -919,7 +1011,7 @@ func (rt *router) itemByID(w http.ResponseWriter, r *http.Request) {
 		rt.writeLibraryError(w, err)
 		return
 	}
-	all := map[string]bool{fieldOverview: true, fieldSortName: true, fieldParentID: true, fieldMediaSources: true, fieldPrimaryImageAspectRatio: true}
+	all := map[string]bool{fieldOverview: true, fieldSortName: true, fieldParentID: true, fieldMediaSources: true, fieldPrimaryImageAspectRatio: true, fieldDateCreated: true}
 	dto, err := rt.browseDto(item, all)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError)
@@ -938,6 +1030,7 @@ func (rt *router) itemByID(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusInternalServerError)
 				return
 			}
+			rt.ticketMediaSource(r.Context(), dto.ID, &info)
 			dto.MediaSources = append(dto.MediaSources, info)
 		}
 		if len(sources) > 0 {
@@ -998,9 +1091,9 @@ func (rt *router) viewDto(libraryID, name string, contentKinds []string) (baseIt
 	return dto, nil
 }
 
-// itemDto maps one catalog item. Like upstream, Overview, SortName and
-// ParentId are only sent when asked for in Fields; release date and year
-// always are.
+// itemDto maps one catalog item. Like upstream, Overview, SortName,
+// ParentId and DateCreated are only sent when asked for in Fields; release
+// date, year and the season and episode members always are.
 func (rt *router) itemDto(item domain.BrowseItem, fields map[string]bool) (baseItemDto, error) {
 	id, err := FormatID(item.ID)
 	if err != nil {
@@ -1035,6 +1128,31 @@ func (rt *router) itemDto(item domain.BrowseItem, fields map[string]bool) (baseI
 			return baseItemDto{}, err
 		}
 	}
+	if fields[fieldDateCreated] && !item.AddedAt.IsZero() {
+		dto.DateCreated = item.AddedAt.UTC().Format(wireTime)
+	}
+	if item.Kind != "Season" && item.Kind != "Episode" {
+		return dto, nil
+	}
+	dto.IndexNumber = item.Index
+	if item.SeriesID != "" {
+		if dto.SeriesID, err = FormatID(item.SeriesID); err != nil {
+			return baseItemDto{}, err
+		}
+		dto.SeriesName = item.SeriesTitle
+	}
+	if item.Kind == "Episode" {
+		dto.ParentIndexNumber = item.ParentIndex
+		if item.Index != nil && item.IndexEnd != nil && *item.IndexEnd > *item.Index {
+			dto.IndexNumberEnd = item.IndexEnd
+		}
+		if item.SeasonID != "" {
+			if dto.SeasonID, err = FormatID(item.SeasonID); err != nil {
+				return baseItemDto{}, err
+			}
+			dto.SeasonName = item.SeasonTitle
+		}
+	}
 	return dto, nil
 }
 
@@ -1067,27 +1185,27 @@ func (rt *router) mediaSource(itemID string, source domain.PlaybackSource, name,
 		RunTimeTicks:       ticks(source.DurationMicros),
 		SupportsDirectPlay: rt.opts.Library.DirectPlay,
 		MediaStreams:       []mediaStream{},
-		Bitrate:            source.BitRate,
+		Bitrate:            kotlinInt(source.BitRate),
 	}
 	for _, v := range source.Video {
-		stream := mediaStream{Codec: v.Codec, BitRate: v.BitRate, IsDefault: v.Default, Height: v.Height, Width: v.Width, Profile: v.Profile, Type: mediaStreamVideo, Index: v.Index,
+		stream := mediaStream{Codec: v.Codec, BitRate: kotlinInt(v.BitRate), IsDefault: v.Default, Height: v.Height, Width: v.Width, Profile: v.Profile, Type: mediaStreamVideo, Index: v.Index,
 			DvProfile: v.DolbyVisionProfile, DvLevel: v.DolbyVisionLevel, Level: v.Level, BitDepth: domain.VideoBitDepth(v),
 			AverageFrameRate: frameRate(v.AverageFrameRate), RealFrameRate: frameRate(v.RealFrameRate)}
 		stream.VideoRange, stream.VideoRangeType = videoRange(v.HDR)
 		info.MediaStreams = append(info.MediaStreams, stream)
 	}
 	for _, a := range source.Audio {
-		info.MediaStreams = append(info.MediaStreams, mediaStream{Codec: a.Codec, Language: a.Language, BitRate: a.BitRate, Channels: a.Channels, ChannelLayout: a.ChannelLayout,
+		info.MediaStreams = append(info.MediaStreams, mediaStream{Codec: a.Codec, Language: a.Language, BitRate: kotlinInt(a.BitRate), Channels: a.Channels, ChannelLayout: a.ChannelLayout,
 			BitDepth: a.BitDepth, SampleRate: a.SampleRate, Title: a.Title, IsDefault: a.Default, IsForced: a.Forced, Profile: a.Profile, Type: mediaStreamAudio, Index: a.Index,
 			AudioSpatialFormat: spatialFormat(a.Features), commentary: a.Commentary})
 	}
 	info.DefaultAudioStreamIndex = defaultAudioIndex(source, delivery)
 	extracted := delivery && rt.extractionAvailable()
 	for _, s := range source.Subtitles {
-		stream := mediaStream{Codec: s.Format, Language: s.Language, Title: s.Title, IsDefault: s.Default, IsForced: s.Forced, IsHearingImpaired: s.SDH, Type: mediaStreamSubtitle, Index: s.Index}
+		stream := mediaStream{Codec: s.Format, Language: s.Language, Title: s.Title, IsDefault: s.Default, IsForced: s.Forced, IsHearingImpaired: s.SDH, Type: mediaStreamSubtitle, Index: s.Index,
+			IsTextSubtitleStream: textSubtitleFormats[s.Format]}
 		if delivery {
 			stream.DeliveryMethod = subtitleDeliveryEmbed
-			stream.IsTextSubtitleStream = textSubtitleFormats[s.Format]
 			// An extractable embedded text track is delivered as the copy
 			// the server keeps in its cache, byte for byte (G15.5).
 			if extension, ok := domain.ExtractableSubtitleCodecs[s.Codec]; extracted && s.Extractable && ok {
@@ -1162,7 +1280,7 @@ func externalAudioStream(itemID, sourceID string, e domain.UpstreamExternal) med
 		}
 		return &v
 	}
-	stream.Channels, stream.SampleRate, stream.BitRate = positive(int64(t.Channels)), positive(int64(t.SampleRate)), positive(t.BitRate)
+	stream.Channels, stream.SampleRate, stream.BitRate = positive(int64(t.Channels)), positive(int64(t.SampleRate)), kotlinInt(positive(t.BitRate))
 	if t.Atmos {
 		stream.AudioSpatialFormat = "DolbyAtmos"
 	}
@@ -1243,6 +1361,16 @@ func spatialFormat(features []string) string {
 		return "DTSX"
 	}
 	return ""
+}
+
+// kotlinInt drops a number that does not fit the 32-bit integer upstream
+// and the SDK use for bit rates: one such member makes the whole response
+// undecodable, while an absent one is only unknown.
+func kotlinInt(v *int64) *int64 {
+	if v == nil || *v < math.MinInt32 || *v > math.MaxInt32 {
+		return nil
+	}
+	return v
 }
 
 func ticks(micros *int64) *int64 {

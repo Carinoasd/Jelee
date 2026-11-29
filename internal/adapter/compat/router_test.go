@@ -138,7 +138,7 @@ func TestRoutesAreCaseInsensitive(t *testing.T) {
 		}
 	}
 	for _, method := range []string{http.MethodGet, http.MethodPost} {
-		if w := h.do(method, "/compat/system/PING", nil); w.Code != http.StatusOK || w.Body.String() != `"Jelee Server"` {
+		if w := h.do(method, "/compat/system/PING", nil); w.Code != http.StatusOK || w.Body.String() != `"Jellyfin Server"` {
 			t.Fatalf("%s ping: %d %q", method, w.Code, w.Body)
 		}
 	}
@@ -343,6 +343,7 @@ func TestGoldenResponses(t *testing.T) {
 		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/json; charset=utf-8" {
 			t.Fatalf("%s: %d %s", tc.path, w.Code, w.Header().Get("Content-Type"))
 		}
+		assertSDKDecodable(t, tc.name, w.Body.Bytes())
 		path := filepath.Join("testdata", "golden", tc.name)
 		if *updateGolden {
 			if err := os.WriteFile(path, w.Body.Bytes(), 0o644); err != nil {

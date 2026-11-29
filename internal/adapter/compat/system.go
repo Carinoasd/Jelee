@@ -2,14 +2,12 @@ package compat
 
 import "net/http"
 
-// Values reported by the system module. Branding is Jelee throughout; only
-// the wire field names follow the upstream DTOs (see wire.go for sources).
+// Values reported by the system module. ServerName carries the Jelee brand;
+// ProductName (productName in wire.go) and Version are protocol constants
+// clients gate on (see wire.go for sources).
 const (
 	// serverName is the friendly name clients show for this server.
 	serverName = "Jelee"
-	// productName is the product reported in system information and returned
-	// by the ping route.
-	productName = "Jelee Server"
 	// protocolVersion is the upstream release line whose client protocol this
 	// layer emulates. Clients gate features on it, so it is not the Jelee
 	// build version.

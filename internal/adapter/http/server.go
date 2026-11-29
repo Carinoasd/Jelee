@@ -571,6 +571,9 @@ func (s *Server) newCompat(cfg config.Config, backend Backend) (http.Handler, er
 			opts.Library.Collections = s.catalog
 		}
 	}
+	// Delivery tickets (ADR 0015) let players that send no credential fetch
+	// the streams, tracks and images an answer to a native session listed.
+	opts.Tickets = s.compatTickets(cfg, backend, opts.Library)
 	return compat.NewRouter(opts)
 }
 

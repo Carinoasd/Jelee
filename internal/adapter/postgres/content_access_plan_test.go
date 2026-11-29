@@ -203,10 +203,18 @@ func TestContentAccessPlanPostgres(t *testing.T) {
 }
 
 // statementCounter counts the statements a pool sends.
+// statementCounter counts the statements that read or write data.
+// Transaction control and the JIT switch of the browse reads
+// (readWithoutJIT: BEGIN, SET LOCAL jit=off, COMMIT) frame one read; they
+// carry no rule and are not counted.
 type statementCounter struct{ n atomic.Int64 }
 
-func (c *statementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	c.n.Add(1)
+func (c *statementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	switch s := strings.ToLower(strings.TrimSpace(data.SQL)); {
+	case strings.HasPrefix(s, "begin"), s == "commit", s == "rollback", s == "set local jit=off":
+	default:
+		c.n.Add(1)
+	}
 	return ctx
 }
 func (c *statementCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}

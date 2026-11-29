@@ -45,6 +45,11 @@ var undocumentedRoutes = map[string]string{
 	"GET /compat/Users/{id}/Items":                   compatExemption,
 	"GET /compat/Items/{itemId}":                     compatExemption,
 	"GET /compat/Users/{id}/Items/{itemId}":          compatExemption,
+	"GET /compat/Shows/{seriesId}/Seasons":           compatExemption,
+	"GET /compat/Shows/{seriesId}/Episodes":          compatExemption,
+	"GET /compat/Shows/NextUp":                       compatExemption,
+	"GET /compat/Items/Latest":                       compatExemption,
+	"GET /compat/Users/{id}/Items/Latest":            compatExemption,
 	"GET /compat/Items/{itemId}/PlaybackInfo":        compatExemption,
 	"POST /compat/Items/{itemId}/PlaybackInfo":       compatExemption,
 	"GET /compat/Videos/{itemId}/AdditionalParts":    compatExemption,
@@ -106,6 +111,14 @@ func (httpBrowseRepository) BrowseItems(context.Context, string, domain.BrowseQu
 
 func (httpBrowseRepository) GetBrowseItem(context.Context, string, string) (domain.BrowseItem, error) {
 	return domain.BrowseItem{}, domain.ErrNotFound
+}
+
+func (httpBrowseRepository) ListEpisodes(context.Context, string, domain.EpisodeQuery) (domain.BrowsePage, error) {
+	return domain.BrowsePage{Items: []domain.BrowseItem{}}, nil
+}
+
+func (httpBrowseRepository) ListNextUp(context.Context, string, domain.NextUpQuery) (domain.BrowsePage, error) {
+	return domain.BrowsePage{Items: []domain.BrowseItem{}}, nil
 }
 
 // contractRouter builds the real router with every service present so that

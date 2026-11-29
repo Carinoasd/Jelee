@@ -306,18 +306,19 @@ Web 禁止播放的承诺基于**服务端签发时绑定的会话类型**。原
 | 编码选择 | `videoCodec`、`audioCodec`、`subtitleCodec` | 出现即拒绝（含 `copy`：那是 Remux，不提供，见 ADR 0013） |
 | 码率 | `maxVideoBitrate`、`maxAudioBitrate`、`maxStreamingBitrate`、`videoBitRate`、`audioBitRate` | 出现即拒绝 |
 | 画面与视频编码约束 | `width`、`height`、`maxWidth`、`maxHeight`、`framerate`、`maxFramerate`、`profile`、`level`、`videoProfile`、`videoLevel`、`videoRangeType`、`codecTag`、`rotation`、`maxRefFrames`、`maxVideoBitDepth`、`videoBitDepth`、`requireAvc`、`requireNonAnamorphic`、`deInterlace` | 出现即拒绝 |
-| 音频编码约束 | `audioSampleRate`、`maxAudioSampleRate`、`audioChannels`、`maxAudioChannels`、`maxAudioBitDepth`、`audioBitDepth`、`transcodingMaxAudioChannels`、`transcodingAudioChannels`、`enableAudioVbrEncoding` | 出现即拒绝 |
+| 音频编码约束 | `audioSampleRate`、`maxAudioSampleRate`、`audioChannels`、`maxAudioChannels`、`maxAudioBitDepth`、`audioBitDepth`、`transcodingMaxAudioChannels`、`transcodingAudioChannels` | 出现即拒绝 |
 | 封装与时间戳 | `copyTimestamps`、`breakOnNonKeyFrames`、`enableMpegtsM2TsMode`、`estimateContentLength`、`cpuCoreLimit`、`params`（以 `;` 分隔的旧式编码参数） | 出现即拒绝 |
 | 分片与自适应 | `minSegments`、`actualSegmentLengthTicks`、`enableAdaptiveBitrateStreaming`、`enableSubtitlesInManifest`、`alwaysBurnInSubtitleWhenTranscoding`，以及前缀 `segment*`、`hls*`、`dash*`、`transcode*`、`transcoding*`（如 `segmentLength`、`segmentContainer`、`transcodingProtocol`、`transcodingContainer`、`transcodeReasons`） | 出现即拒绝 |
 | 编码限定流选项 | `<编码>-profile`、`-level`、`-rangeType`、`-codecTag`、`-rotation`、`-maxRefFrames`、`-videoBitDepth`、`-audioBitDepth`、`-audioChannels`、`-deInterlace`（上游把小写开头的未知查询键转交编码器） | 出现即拒绝 |
 | 直投开关（上游默认开） | `enableDirectPlay`、`enableDirectStream`、`allowVideoStreamCopy`、`allowAudioStreamCopy`、`enableAutoStreamCopy` | `true`、空值或 JSON `null` 可通过；`false` 及其他值拒绝 |
+| 编码器默认值（上游默认开） | `enableAudioVbrEncoding` | `true`、空值或 JSON `null` 可通过：上游默认值 `true` 不要求任何转换，上游 SDK（Kotlin SDK 1.8.12 的 `getVideoStreamUrl`）在每个直投网址都带它；`false` 及其他值拒绝 |
 | `static`（上游默认关） | `static` | 仅明确 `true` 可通过；`false`、空值、`null` 拒绝 |
 | `enableTranscoding`（上游默认开） | `enableTranscoding` | 仅明确 `false` 可通过 |
 | 字幕方式 | `subtitleMethod` | `External`、`Embed`（及枚举值 1、2）可通过；`Encode`、`BurnIn`、`Hls`、`Drop` 及其他值拒绝 |
 | 协议/容器 | `protocol`、`streamingProtocol`、`container` | 值为 `hls`、`dash`、`m3u8`、`mpd` 时拒绝 |
 | 设备能力 | `TranscodingProfiles` | 非空数组拒绝；空数组可通过 |
 
-明确可通过、只表示直投或定位的参数：`static=true`、`enableDirectPlay=true`、`enableDirectStream=true`、`enableTranscoding=false`、流复制开关为 `true`、`subtitleMethod=External/Embed`、`mediaSourceId`、`startTimeTicks`、`audioStreamIndex`、`subtitleStreamIndex`、`videoStreamIndex`、`liveStreamId`、`playSessionId`、`deviceId`、`userId`、`tag`、`context`、`enableRedirection`、`enableRemoteMedia`、`autoOpenLiveStream`。
+明确可通过、只表示直投或定位的参数：`static=true`、`enableDirectPlay=true`、`enableDirectStream=true`、`enableTranscoding=false`、流复制开关为 `true`、`enableAudioVbrEncoding=true`、`subtitleMethod=External/Embed`、`mediaSourceId`、`startTimeTicks`、`audioStreamIndex`、`subtitleStreamIndex`、`videoStreamIndex`、`liveStreamId`、`playSessionId`、`deviceId`、`userId`、`tag`、`context`、`enableRedirection`、`enableRemoteMedia`、`autoOpenLiveStream`。
 
 已知影响：上游客户端在 PlaybackInfo 中常带 `MaxStreamingBitrate`、`MaxAudioChannels`，其设备能力 `DirectPlayProfiles` 中也含 `VideoCodec`/`AudioCodec` 字段；通用音频地址常带 `transcodingContainer`/`transcodingProtocol`。这些请求在本拦截器上一律按 G10.3 拒绝。兼容层的 PlaybackInfo 改用下一节的 `GuardPlaybackInfo` 把能力声明与转换请求分开解析，本拦截器没有任何放宽。
 
@@ -326,9 +327,9 @@ Web 禁止播放的承诺基于**服务端签发时绑定的会话类型**。原
 兼容层（[兼容矩阵](compat-matrix.md)“播放模組”）不另写串流：
 
 - `GuardPlaybackInfo` 只挂在 `/compat/Items/{itemId}/PlaybackInfo`。它与 `GuardProduction` 共用同一套检查（路径、查询串、64 KiB 表单/JSON、重复键、嵌套、深度），差别只有：上游 PlaybackInfo 文档化的声明成员（`UserId`、`MediaSourceId`、`LiveStreamId`、`AutoOpenLiveStream`、`StartTimeTicks`、`AudioStreamIndex`、`SubtitleStreamIndex`、`MaxStreamingBitrate`、`MaxAudioChannels`、`EnableDirectPlay`、`EnableDirectStream`、`EnableTranscoding`、`AllowVideoStreamCopy`、`AllowAudioStreamCopy`、`AlwaysBurnInSubtitleWhenTranscoding`、`DeviceProfile`）在请求顶层出现时不当转换参数；`DeviceProfile` 子树只做语法、深度与大小检查。其他任何参数，包括这些成员之下嵌套的非 DeviceProfile 值，仍按上表拒绝。声明清单由 `TestPlaybackInfoDeclarationsAreFixed` 锁定。这些成员只决定是否列出原始资源，响应从不含 `TranscodingUrl` 等字段；没有可直投资源时回 `ErrorCode=NoCompatibleStream`，不提供转码替代。
-- DeviceProfile 只在守卫之后、作为能力声明解析（`compat/profile.go` → `domain.DeviceProfileReasons`）：`DirectPlayProfiles`、`ContainerProfiles`、`CodecProfiles` 的条件只用来**排除**原始资源，永远不会让转换变成可接受，也不会触发任何转换；`SubtitleProfiles` 的 `Encode`／`Hls` 方法视为“不能原样投递”，不是转换请求；`TranscodingProfiles`、`MaxAudioChannels` 只读不用。全部来源被排除时回应附 `JeleeUnsupportedReasons`（上游 `TranscodeReason` 名称，只报告、不转码），并以 info 日志记录来源 ID 与原因码（`container_unsupported`、`video_codec_unsupported`、`audio_codec_unsupported`、`container_condition_unmet:<属性>`、`codec_condition_unmet:<属性>`、`bitrate_exceeds_client`、`direct_play_disabled`）；字幕无可用方式时记 `subtitle_format_unsupported`。完整规则见[兼容矩阵](compat-matrix.md)。
+- DeviceProfile 只在守卫之后、作为能力声明解析（`compat/profile.go` → `domain.DeviceProfileReasons`）：`DirectPlayProfiles`、`ContainerProfiles`、`CodecProfiles` 的条件只用来**排除**原始资源，永远不会让转换变成可接受，也不会触发任何转换；`SubtitleProfiles` 的 `Encode`／`Hls` 方法视为“不能原样投递”，不是转换请求；`TranscodingProfiles`、`MaxAudioChannels` 只读不用。`DirectPlayProfiles` 的每个清单去重后最多读取 64 个不同标记（`domain.DeviceProfileListMax`），超出部分截断并记 info 日志 `device_profile_list_truncated`（只有条目 ID 与略过数），自有 API 的 `ClientCapabilities` 仍是 32 项上限、超出回 400。全部来源被排除时回应附 `JeleeUnsupportedReasons`（上游 `TranscodeReason` 名称，只报告、不转码），并以 info 日志记录来源 ID 与原因码（`container_unsupported`、`video_codec_unsupported`、`audio_codec_unsupported`、`container_condition_unmet:<属性>`、`codec_condition_unmet:<属性>`、`bitrate_exceeds_client`、`direct_play_disabled`）；字幕无可用方式时记 `subtitle_format_unsupported`。完整规则见[兼容矩阵](compat-matrix.md)。
 - `/compat/Videos/{itemId}/stream[.{container}]` 与外挂字幕路由仍走未修改的 `GuardProduction`，先以调用者会话通过目录查出条目的资源（库授权在 SQL 内），再调用同一个 `media.Handler` 的 `ServeSource`/`ServeTrack`。因此本文的 Range、HEAD、CSP、零拷贝、并发与带宽上限、撤销即断流全部适用且共用额度；`serve` 进入前会再执行一次 `GuardProduction`。另外两条兼容层规则：未带 `static=true` 时只接受不改变字节的标识参数（`MediaSourceId`、`DeviceId`、`PlaySessionId`、`Tag`、`Container`、`api_key`/`ApiKey`），其他一律 409；路径扩展名或 `Container` 与原始容器不同即 remux 请求，409。字幕请求格式必须是原文件格式（或同格式别名），时间偏移、结束位置、VTT 时间映射与内嵌字幕都是 409。外挂音轨（第 10 阶段 B8）经 Jelee 扩充路由 `/compat/Videos/{itemId}/{mediaSourceId}/Audio/{index}/Stream.{format}` 以 `ServeTrack` 原样直投：上游只能经转码把外挂音轨合流，这里不合流、不 remux、不转码，客户端自行同步；`format` 必须等于原文件扩展名，起始偏移与内嵌音轨索引都是 409。
-- 凭据：兼容层只接受原生会话；`api_key`/`ApiKey` 查询参数可携带令牌，但仍是同一个原生会话查询，Web 会话 401。
+- 凭据：兼容层只接受原生会话；`api_key`/`ApiKey` 查询参数可携带令牌，但仍是同一个原生会话查询，Web 会话 401。请求不带任何凭据时，串流、字幕、外挂音轨与附件路由另接受同一原生会话签发的短效来源票据（查询参数 `tag`，PlaybackInfo 的 `MediaSource.ETag` 与 `DeliveryUrl` 末尾给出，[ADR 0015](adr/0015-compat-delivery-tickets.md)）：每次使用都以会话 ID 重查会话、授权与客户端管控，只能取票据的来源，撤销即断流同样适用。
 
 ## 生产路径不可达编码器（G10.11）
 

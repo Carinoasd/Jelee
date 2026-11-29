@@ -2,6 +2,7 @@ package domain
 
 import (
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -40,6 +41,14 @@ const (
 	// BrowseSortProductionYear orders by the release year (the year fact,
 	// else the year of the release date).
 	BrowseSortProductionYear BrowseSortKey = "productionYear"
+	// BrowseSortNumbered orders seasons by season number and episodes by
+	// season, then episode number (the upstream SortName of seasons and
+	// episodes, G24.2); items without numbers and every other kind follow,
+	// in BrowseSortName order. It is the order of a listing without Sort.
+	BrowseSortNumbered BrowseSortKey = "numbered"
+	// BrowseSortDateAdded orders by BrowseItem.AddedAt; items without one
+	// come first ascending and last descending.
+	BrowseSortDateAdded BrowseSortKey = "dateAdded"
 )
 
 type BrowseSort struct {
@@ -71,6 +80,7 @@ type BrowseQuery struct {
 	Kinds      []string
 	SearchTerm string
 	// Sort is applied in order; the item ID always breaks remaining ties.
+	// Empty means BrowseSortNumbered.
 	Sort   []BrowseSort
 	Offset int
 	Limit  int
@@ -80,6 +90,15 @@ type BrowseQuery struct {
 	// favourites (true) or only the others (false), G24.2. It narrows the
 	// listing; it never widens the grants.
 	Favorite *bool
+	// Played, when set, keeps only the items the browsing user played
+	// (true) or the others (false); series and seasons are never played.
+	// It narrows the listing; it never widens the grants.
+	Played *bool
+	// IDs, when set, keeps only these items (at most BrowseLimitMax, with
+	// Scope BrowseAll): the browse model of items already known, such as
+	// the entries of one playlist page. It narrows the listing; it never
+	// widens the grants.
+	IDs []string
 }
 
 // BrowseItem is one visible item or, from a detail lookup, one visible
@@ -100,6 +119,21 @@ type BrowseItem struct {
 	// ContentKinds lists, for a library only, which of Movie, Series,
 	// Episode and HomeVideo it contains.
 	ContentKinds []string
+	// Index numbers a season (its season number) or an episode (its
+	// episode number); IndexEnd is the last episode of a multi-episode file
+	// and ParentIndex the season number of an episode, its own, else its
+	// season's. Effective identification (G21.2): a locked correction,
+	// else the NFO facts, else the file name. Nil when unknown and on every
+	// other kind.
+	Index, IndexEnd, ParentIndex *int
+	// SeriesID and SeriesTitle name the series of a season or episode,
+	// SeasonID and SeasonTitle the season an episode is linked to; each is
+	// set only when the browsing user can see that series or season.
+	SeriesID, SeriesTitle, SeasonID, SeasonTitle string
+	// AddedAt is when the item entered the catalog: its dateAdded fact,
+	// else the earliest file stamp synchronisation recorded for its sources
+	// (for a series or season, its episodes' sources). Zero when unknown.
+	AddedAt time.Time
 }
 
 type BrowsePage struct {
@@ -136,11 +170,16 @@ func ValidBrowseQuery(q BrowseQuery) bool {
 	default:
 		return false
 	}
-	if q.LibraryID != "" && !ValidID(q.LibraryID) {
+	if !optionalID(q.LibraryID) || !validBrowsePage(q.Offset, q.Limit) {
 		return false
 	}
-	if q.Offset < 0 || q.Offset > BrowseOffsetMax || q.Limit < 1 || q.Limit > BrowseLimitMax {
+	if len(q.IDs) > BrowseLimitMax || len(q.IDs) > 0 && q.Scope != BrowseAll {
 		return false
+	}
+	for _, id := range q.IDs {
+		if !ValidID(id) {
+			return false
+		}
 	}
 	if len(q.Kinds) > len(browseKinds) || len(q.Sort) > BrowseSortMax {
 		return false
@@ -152,7 +191,7 @@ func ValidBrowseQuery(q BrowseQuery) bool {
 	}
 	for _, s := range q.Sort {
 		switch s.Key {
-		case BrowseSortName, BrowseSortPremiereDate, BrowseSortProductionYear:
+		case BrowseSortName, BrowseSortPremiereDate, BrowseSortProductionYear, BrowseSortNumbered, BrowseSortDateAdded:
 		default:
 			return false
 		}

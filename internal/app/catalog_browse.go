@@ -21,6 +21,13 @@ type CatalogBrowseRepository interface {
 	// GetBrowseItem returns one visible item or library; ErrNotFound
 	// otherwise.
 	GetBrowseItem(ctx context.Context, userID, id string) (domain.BrowseItem, error)
+	// ListEpisodes returns one page of the visible episodes of a visible
+	// series or season in episode order; an invisible or missing series or
+	// season yields an empty page.
+	ListEpisodes(ctx context.Context, userID string, query domain.EpisodeQuery) (domain.BrowsePage, error)
+	// ListNextUp returns one page of next up episodes, one per visible
+	// series, most recently watched series first.
+	ListNextUp(ctx context.Context, userID string, query domain.NextUpQuery) (domain.BrowsePage, error)
 }
 
 // WithBrowse enables catalog browsing on a catalog.
@@ -67,6 +74,29 @@ func (c *Catalog) BrowseItem(ctx context.Context, userID, id string) (domain.Bro
 		return domain.BrowseItem{}, domain.ErrNotFound
 	}
 	return c.browse.GetBrowseItem(ctx, userID, id)
+}
+
+// Episodes lists one page of the episodes of a series or season userID may
+// see, in episode order.
+func (c *Catalog) Episodes(ctx context.Context, userID string, query domain.EpisodeQuery) (domain.BrowsePage, error) {
+	if err := c.browseReady(ctx); err != nil {
+		return domain.BrowsePage{}, err
+	}
+	if !domain.ValidID(userID) || !domain.ValidEpisodeQuery(query) {
+		return domain.BrowsePage{}, domain.ErrInvalid
+	}
+	return c.browse.ListEpisodes(ctx, userID, query)
+}
+
+// NextUp lists the next episode to watch of each series userID may see.
+func (c *Catalog) NextUp(ctx context.Context, userID string, query domain.NextUpQuery) (domain.BrowsePage, error) {
+	if err := c.browseReady(ctx); err != nil {
+		return domain.BrowsePage{}, err
+	}
+	if !domain.ValidID(userID) || !domain.ValidNextUpQuery(query) {
+		return domain.BrowsePage{}, domain.ErrInvalid
+	}
+	return c.browse.ListNextUp(ctx, userID, query)
 }
 
 func (c *Catalog) browseReady(ctx context.Context) error {

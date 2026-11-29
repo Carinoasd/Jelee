@@ -198,6 +198,44 @@ func TestDeviceProfileConditionsNeverAdmit(t *testing.T) {
 	}
 }
 
+// A direct play list longer than the server's own API bound is read up to
+// DeviceProfileListMax distinct tokens instead of declaring nothing (P2-9):
+// a codec inside the bound is accepted, one past it is not, and
+// DeviceProfileUnread counts what the evaluation left unread.
+func TestDeviceProfileReadsLongLists(t *testing.T) {
+	// audio declares n audio codecs, the source's eac3 last.
+	audio := func(n int) []string { return append(distinctTokens(n-1, "codec"), "eac3") }
+	profile := func(codecs []string) *DeviceProfile {
+		return &DeviceProfile{DirectPlay: []DirectPlayProfile{{Video: true, Containers: []string{"mkv"}, VideoCodecs: []string{"hevc"}, AudioCodecs: codecs}}}
+	}
+	for _, n := range []int{ClientCapabilityListMax + 1, 40, DeviceProfileListMax} {
+		p := profile(audio(n))
+		if got := DeviceProfileReasons(p, 0, profileSource()); got != nil {
+			t.Fatalf("%d audio codecs: %v", n, got)
+		}
+		if got := DeviceProfileUnread(p); got != 0 {
+			t.Fatalf("%d audio codecs: %d unread", n, got)
+		}
+	}
+	long := profile(audio(DeviceProfileListMax + 6))
+	if got := DeviceProfileReasons(long, 0, profileSource()); !slices.Equal(got, []string{PlaybackReasonAudioCodec}) {
+		t.Fatalf("codec past the bound: %v", got)
+	}
+	if got := DeviceProfileUnread(long); got != 6 {
+		t.Fatalf("long list: %d unread", got)
+	}
+	// Only video direct play profiles are evaluated, and one with an
+	// unreadable token accepts nothing, which its reasons already say.
+	long.DirectPlay = append(long.DirectPlay, DirectPlayProfile{AudioCodecs: audio(DeviceProfileListMax + 10)},
+		DirectPlayProfile{Video: true, AudioCodecs: append([]string{"bad token"}, audio(DeviceProfileListMax+10)...)})
+	if got := DeviceProfileUnread(long); got != 6 {
+		t.Fatalf("other profiles: %d unread", got)
+	}
+	if got := DeviceProfileUnread(nil); got != 0 {
+		t.Fatalf("no declaration: %d unread", got)
+	}
+}
+
 func TestDeviceProfileUnprobedSource(t *testing.T) {
 	src := PlaybackSource{ID: "u", Container: "mkv", Video: []PlaybackVideoTrack{}, Audio: []PlaybackAudioTrack{}}
 	p := hevcProfile(cond("LessThanEqual", "VideoLevel", "1", true))

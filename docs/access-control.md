@@ -228,7 +228,7 @@ Webhook 端點只有管理員能建立（G12），接收端屬管理層級，載
 
 測試斷言：規則相關表（`items` 除整庫計數外、`user_item_access_rules`、`user_blocked_tags`、`item_metadata_fields`、`item_metadata_facts`、`item_parent_links`）不得出現 Seq Scan；`library_acl` 不得每列重掃；有界分頁造訪的條目列 ≤ 400。以上為單次樣本，不是 P95 或統計結論。
 
-單請求 SQL 次數：`TestContentAccessStatementCountPostgres` 以 pgx tracer 計數，以下請求在受限與不受限使用者都恰為 **2 條**語句（驗證工作階段 1 條＋業務查詢 1 條），規則不增加語句數：
+單請求 SQL 次數：`TestContentAccessStatementCountPostgres` 以 pgx tracer 計數，以下請求在受限與不受限使用者都恰為 **2 條**語句（驗證工作階段 1 條＋業務查詢 1 條；不計交易控制：瀏覽表單的業務查詢在關閉 JIT 的唯讀交易中執行，另有 `BEGIN`、`SET LOCAL jit=off`、`COMMIT` 三個本機往返，見下文「已知成本」），規則不增加語句數：
 
 - `GET /api/v1/items?limit=50`
 - `GET /api/v1/items?limit=50&q=movie&type=Movie`
@@ -280,7 +280,7 @@ Webhook 端點只有管理員能建立（G12），接收端屬管理層級，載
 
 單請求 SQL 次數：`TestNetworkAccessStatementCountPostgres` 在有網路規則的情況下，區網、外網與訪客（同一分鐘內第二次走同一路由）請求上列四個路徑都是 **2 條**語句；訪客每個工作階段、每個路由樣式每分鐘第一次存取多 1 條稽核寫入。
 
-已知成本：整庫總數這類「每個條目都要判定」的大語句，所測 PostgreSQL 開著 JIT（預設）時，時間主要花在 JIT 編譯而不是判定本身：同一 2 萬條目的整庫計數，`jit=off` 時舊述詞 3.8 ms、新述詞 4.3 ms，`jit=on` 時約 330 ms 對 510 ms（述詞變長讓編譯變久）。這是既有現象，本次未改資料庫設定；若大庫瀏覽總數偏慢，可考慮對 Jelee 的資料庫角色設 `jit=off`，列為後續評估。
+已知成本：整庫總數這類「每個條目都要判定」的大語句，所測 PostgreSQL 開著 JIT（預設）時，時間主要花在 JIT 編譯而不是判定本身：同一 2 萬條目的整庫計數，`jit=off` 時舊述詞 3.8 ms、新述詞 4.3 ms，`jit=on` 時約 330 ms 對 510 ms（述詞變長讓編譯變久）。這是既有現象，本次未改資料庫設定；若大庫瀏覽總數偏慢，可考慮對 Jelee 的資料庫角色設 `jit=off`，列為後續評估。第 15 階段起，瀏覽列表（`BrowseItems`：自有 API `/api/v1/items` 的瀏覽表單與相容層的條目列表）、繼續觀看（`ListResume`）、季集列表（`ListEpisodes`）與接著看（`ListNextUp`）的語句改在 `SET LOCAL jit=off` 的唯讀交易中執行（`readWithoutJIT`，沿用上文批量預覽的做法；每次多 3 個本機往返，不改資料庫設定）：2 萬條目的名稱排序約 293 ms → 101 ms，依加入時間排序（相容層的最新加入）約 9.3 秒 → 0.2 秒。這些語句中季、集與影集的編號、名稱與加入時間都在同一條語句內以統一述詞綁定讀取身分：影集與季只有在讀取身分看得到時才帶出（單集可能因自己的 `allow` 規則單獨可見）；影集與季沒有 `dateAdded` 事實時，加入時間只取讀取身分看得到的單集的檔案時間（`addedSQL` 以 `walkedItemVisibleSQL` 逐集判定，單集與所屬影集同庫，庫授權已由影集或季本身判定），看不到的單集不會改變影集與季的日期，也不會改變依加入時間的排序（`TestBrowseShowNumbersPostgres`）；接著看的候選影集本身也必須可見。這一次判定讓單一條目讀取（`GetBrowseItem`）與瀏覽列表的語句各多展開一次述詞，在測試資料規模下單一條目讀取約由 1.2 ms 增至 1.4 ms。`TestBrowseReadsRunWithoutJIT` 以 pgx tracer 確認這些讀取的每條語句都在關閉 JIT 的交易中，`TestReadWithoutJITTurnsJITOff` 確認設定只在該交易內有效。
 
 ## 後續（本次不在範圍）
 

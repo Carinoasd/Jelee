@@ -76,8 +76,15 @@ type imageHarness struct {
 
 func newImageHarness(t *testing.T, hidden int) *imageHarness {
 	t.Helper()
-	images := &fakeImages{available: map[string]bool{"Primary/0": true, "Backdrop/0": true, "Backdrop/2": true, "ClearLogo/0": true, "Thumb/0": true, "Profile/3": true}}
-	h := newLibraryHarnessConfig(t, hidden, func(o *LibraryOptions) { o.DirectPlay, o.Images = true, images })
+	return newImageHarnessOptions(t, hidden, nil)
+}
+
+// newImageHarnessOptions is newImageHarness that also lets the caller change
+// the router options, such as delivery tickets.
+func newImageHarnessOptions(t *testing.T, hidden int, change func(*Options)) *imageHarness {
+	t.Helper()
+	images := &fakeImages{available: map[string]bool{"Primary/0": true, "Backdrop/0": true, "Backdrop/1": true, "Backdrop/2": true, "ClearLogo/0": true, "Thumb/0": true, "Profile/3": true}}
+	h := newLibraryHarnessOptions(t, hidden, func(o *LibraryOptions) { o.DirectPlay, o.Images = true, images }, change)
 	return &imageHarness{libraryHarness: h, images: images}
 }
 
@@ -138,15 +145,35 @@ func TestParseImageQuery(t *testing.T) {
 		"tag=" + strings.Repeat("a", 129):            {},
 		"percentPlayed=42.5&unplayedCount=3&blur=10&backgroundColor=%23000&foregroundLayer=x&unknown=1": {},
 	} {
-		got, err := parseImageQuery(q(raw))
-		if err != nil || !reflect.DeepEqual(got, want) {
-			t.Fatalf("%q: %+v %v, want %+v", raw, got, err, want)
+		for _, composite := range []bool{true, false} {
+			got, err := parseImageQuery(q(raw), composite)
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("%q (tickets %v): %+v %v, want %+v", raw, composite, got, err, want)
+			}
+		}
+	}
+	// A listed tag with a delivery ticket: with tickets, the content tag is
+	// the part before the first dot; without them, the member is read as
+	// before tickets existed, so a composite tag is no content tag.
+	for raw, want := range map[string][2]ImageDelivery{
+		"tag=ABCdef0123.jt1.AQID":                       {{Tag: "ABCdef0123"}, {}},
+		"tag=" + strings.Repeat("ab", 32) + ".anything": {{Tag: strings.Repeat("ab", 32)}, {}},
+		"tag=.jt1.AQID":                                 {{}, {}},
+		"tag=jt1.AQID":                                  {{}, {}},
+	} {
+		for i, composite := range []bool{true, false} {
+			got, err := parseImageQuery(q(raw), composite)
+			if err != nil || !reflect.DeepEqual(got, want[i]) {
+				t.Fatalf("%q (tickets %v): %+v %v, want %+v", raw, composite, got, err, want[i])
+			}
 		}
 	}
 	for _, raw := range []string{"width=-1", "maxWidth=abc", "fillHeight=1.5", "height=99999999999", "quality=-3", "format=jpeg", "format=tiff",
 		"percentPlayed=NaN", "percentPlayed=x", "blur=soft", "unplayedCount=-1"} {
-		if _, err := parseImageQuery(q(raw)); err == nil {
-			t.Fatalf("%q accepted", raw)
+		for _, composite := range []bool{true, false} {
+			if _, err := parseImageQuery(q(raw), composite); err == nil {
+				t.Fatalf("%q (tickets %v) accepted", raw, composite)
+			}
 		}
 	}
 }

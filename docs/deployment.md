@@ -46,6 +46,7 @@ Jelee 不需要 Redis：快取都在各實例的記憶體內，以版本號、�
 - 登入限速、客戶端 `rate_limit` 規則、串流並發與頻寬上限，都是各實例自己計數，請依實例數換算設定值，並對串流請求啟用工作階段黏著。
 - TMDB 請求預算（間隔、並發、每日上限）同樣是各實例各自計算，見下方〈TMDB 請求預算〉。
 - 字型白名單（CSP）在其他實例最多延遲 30 秒生效，開發者模式最多延遲 10 秒。
+- 相容層的短效直投票據不需要工作階段黏著：連到同一資料庫的實例都能驗證彼此簽發的票據。設定主金鑰（`JELEE_WEBHOOK_MASTER_KEY`）時每個實例必須相同，否則跨實例 401；實例時鐘誤差容忍 5 分鐘。見下方〈相容層直投票據〉。
 
 完整盤點、各項保證與限制見 [快取邊界](cache-boundaries.md)；決策見 [ADR 0002](adr/0002-no-redis-cache-boundary.md)。
 
@@ -132,6 +133,14 @@ Jelee 不需要 Redis：快取都在各實例的記憶體內，以版本號、�
 | `enableImageFetch` | `JELEE_ENABLE_IMAGE_FETCH` | `false` | 允許 `image_refresh` 任務把未鎖定、非手動、尚無內容的遠端圖片抓進圖片存放區 |
 
 開啟時必須同時開啟 `JELEE_ENABLE_JOBS`、`JELEE_ENABLE_IMAGES` 並設定 `JELEE_IMAGE_STORE_ROOT`，否則設定驗證失敗。抓取只連公網 HTTPS 位址（SSRF 防護），規則與失敗處理見[圖片刷新任務](image-refresh-jobs.md)。關閉時 `image_refresh` 仍可送件與排程，只在原處讀取本地與 NFO 圖片檔、補填寬高、格式與顏色（G40.7），不發出網路請求。
+## 相容層直投票據（G24.2，ADR 0015）
+
+| 設定 | 環境變數 | 預設 | 說明 |
+| --- | --- | --- | --- |
+| `compatDeliveryTickets` | `JELEE_COMPAT_DELIVERY_TICKETS` | `true` | 相容層（`/compat`）為呼叫者的 native 工作階段簽發短效直投票據：PlaybackInfo、條目詳情與 AdditionalParts 的 `MediaSource.ETag`、`DeliveryUrl` 末尾的 `?tag=`、列表圖片 tag `<hex>.<票據>`；不帶任何驗證標頭的播放器（Jellyfin Android TV 的 ExoPlayer 與 Coil）因此能取串流、字幕、音軌、附件與海報 |
+
+環境變數優先於設定檔。環境變數不是布林值（`true`／`false`／`1`／`0`…，含空字串）時啟動失敗（`invalid JELEE_COMPAT_DELIVERY_TICKETS`，不帶設定值），設定檔裡不是布林值則是 `invalid configuration file`。關閉時不簽發也不接受任何票據，回應與行為和引入票據之前逐位元組相同（不帶憑證的播放器回 401）；某個客戶端無法處理新的 `ETag`、`DeliveryUrl` 的 `tag` 或 119 字元的複合圖片 tag 時，可先關閉再回報。票據的金鑰由資料庫裡的工作階段權杖摘要與主金鑰（若有設定）派生，不需要遷移；有效期：串流與附屬檔 12～24 小時、圖片 24～48 小時，皆不超過工作階段本身，撤銷工作階段即失效。未設定主金鑰時資料庫備份外洩的風險與對策見[備份與還原](backup-restore.md#密鑰)，規則全文見[相容性矩陣](compat-matrix.md#驗證)與 [ADR 0015](adr/0015-compat-delivery-tickets.md)。
+
 ## Windows 上的媒體探測（G09.6）
 
 Windows amd64 以「受限 token＋Job Object」直接執行已驗證的 `ffprobe.exe`，決定與理由見 [ADR 0011](adr/0011-windows-media-tool-confinement.md)，技術細節見[媒體 helper 隔離](media-sandbox.md#windows-amd64-confinement-g096)。
@@ -241,6 +250,8 @@ Jelee 对 `/api/` 与 `/compat` 的请求套用每客户端令牌桶限流、整
 | 请求体 | 上限 4 MiB，略高于 Jelee 最大 JSON 请求体 2 MiB | 精确上限由 Jelee 各路由执行，超限返回 `body_too_large` |
 | TLS／HSTS | TLS 1.2/1.3、HTTP/2，代理端加 `Strict-Transport-Security` | Jelee 只在直接 TLS 时发 HSTS |
 | 隐私 | 隐藏代理版本与 `Server`／`Via`／`X-Powered-By`；`/metrics` 只允许本机访问；访问日志含客户端地址，需缩短保留期并限制读取权限 | Jelee 使用相对 URL，不依据转发头生成公开地址 |
+
+兼容层（`/compat`）的直投与图片网址在查询串里带 12–48 小时有效的会话票据（`tag`，[ADR 0015](adr/0015-compat-delivery-tickets.md)），播放器把令牌放进 `api_key` 时也一样在查询串里：参考配置的访问日志（nginx `combined`、Caddy 默认格式）会记录完整的请求网址，建议改成不记查询串的格式（例如 nginx 的 `log_format` 用 `$request_method $uri` 而不是 `$request`），或缩短保留期并限制读取权限，与上游对 `ApiKey` 的建议相同。
 
 `JELEE_TRUSTED_PROXIES` 必须与代理**连到 Jelee 时的源地址**一致：代理与 Jelee 同机且 Jelee 监听 `127.0.0.1:8097` 时为 `127.0.0.1/32,::1/128`；使用随附 Compose 时，Jelee 看到的通常是 Docker 网桥网关地址而不是 `127.0.0.1`，应填能匹配它的最小 CIDR。不要把客户端可以直连的网段列为可信。代理前面还有 CDN／负载均衡时，nginx 改用 `$proxy_add_x_forwarded_for` 并配置 `set_real_ip_from`，Caddy 配置全局 `trusted_proxies`。
 

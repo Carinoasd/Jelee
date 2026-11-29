@@ -191,7 +191,6 @@ var (
 		// Audio encoder constraints.
 		"audioSampleRate", "maxAudioSampleRate", "audioChannels", "maxAudioChannels",
 		"maxAudioBitDepth", "audioBitDepth", "transcodingMaxAudioChannels", "transcodingAudioChannels",
-		"enableAudioVbrEncoding",
 		// Muxer and timestamp handling.
 		"copyTimestamps", "breakOnNonKeyFrames", "enableMpegtsM2TsMode", "estimateContentLength", "cpuCoreLimit",
 		// Positional legacy encoder settings ("params" is split on ';').
@@ -205,6 +204,12 @@ var (
 	// directDefaultTrue are switches whose true value (or the upstream default
 	// when omitted/null) means original delivery; any other value disables it.
 	directDefaultTrue = []string{"enableDirectPlay", "enableDirectStream", "allowVideoStreamCopy", "allowAudioStreamCopy", "enableAutoStreamCopy"}
+	// encoderDefaultTrue are encoder switches whose upstream default (true)
+	// changes nothing a direct delivery sends. Clients built on the upstream
+	// SDK send that default with every stream URL (enableAudioVbrEncoding=true);
+	// it, an empty value or JSON null passes, any other value asks the encoder
+	// for something.
+	encoderDefaultTrue = []string{"enableAudioVbrEncoding"}
 	// staticParam is false by default upstream, so only an explicit true is direct.
 	staticParam = "static"
 	// streamOptionNames are codec-qualified options ("h264-profile=high") the
@@ -215,9 +220,10 @@ var (
 	// transcodingContainer.
 	forbiddenPrefixes = []string{"segment", "hls", "dash", "transcode", "transcoding"}
 
-	transformSet     = normalizedSet(transformParams)
-	directDefaultSet = normalizedSet(directDefaultTrue)
-	streamOptionSet  = normalizedSet(streamOptionNames)
+	transformSet      = normalizedSet(transformParams)
+	directDefaultSet  = normalizedSet(directDefaultTrue)
+	encoderDefaultSet = normalizedSet(encoderDefaultTrue)
+	streamOptionSet   = normalizedSet(streamOptionNames)
 )
 
 func normalizedSet(names []string) map[string]bool {
@@ -233,7 +239,7 @@ func forbiddenField(rawKey string, value any) bool {
 	if transformSet[key] {
 		return true
 	}
-	if directDefaultSet[key] {
+	if directDefaultSet[key] || encoderDefaultSet[key] {
 		return !isTrue(value) && !isNullish(value)
 	}
 	if i := strings.LastIndexByte(rawKey, '-'); i > 0 && streamOptionSet[normalizeKey(rawKey[i+1:])] {

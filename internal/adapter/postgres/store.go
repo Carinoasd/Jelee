@@ -83,19 +83,36 @@ type authenticated struct {
 	stale     bool
 }
 
+// sessionPrincipalColumns are the columns of one session lookup, in the
+// order authenticated.targets scans them; $2 is the touch interval in
+// seconds. The token lookup and the delivery ticket lookup (TicketSession)
+// read exactly these.
+const sessionPrincipalColumns = `u.id::text,s.id::text,s.client_kind,u.is_admin,u.locale,s.last_seen_at IS NULL OR s.last_seen_at<=clock_timestamp()-$2*interval '1 second',
+ COALESCE(s.device_id,''),COALESCE(s.client_name,''),COALESCE(s.client_version,''),s.device_name,s.created_at,(SELECT version FROM client_control_policy),
+ COALESCE(u.share_id::text,''),` + guestReadOnlySQL + `,
+ ARRAY(SELECT g.group_id::text FROM user_group_members g WHERE g.user_id=u.id ORDER BY g.group_id)`
+
+// sessionLiveSQL is the one definition of a usable session s of user u: not
+// revoked or expired, its user neither disabled nor deleted, a guest's share
+// live. Every session lookup that authenticates a request uses it, so a
+// second lookup cannot drift from the first.
+const sessionLiveSQL = `s.revoked_at IS NULL AND s.expires_at>now() AND NOT u.disabled AND u.deleted_at IS NULL AND ` + guestLiveSQL
+
+// targets are the scan destinations of sessionPrincipalColumns.
+func (a *authenticated) targets() []any {
+	p := &a.principal
+	return []any{&p.UserID, &p.SessionID, &p.Kind, &p.Admin, &p.Locale, &a.stale,
+		&a.client.DeviceID, &a.client.Name, &a.client.Version, &a.client.DeviceName, &a.client.IssuedAt, &a.version, &p.ShareID, &p.ShareReadOnly, &a.client.Groups}
+}
+
 func (s *Store) authenticate(ctx context.Context, token string) (authenticated, error) {
 	var a authenticated
 	if len(token) != 43 {
 		return a, domain.ErrUnauthenticated
 	}
 	hash := sha256.Sum256([]byte(token))
-	p := &a.principal
-	err := s.Pool.QueryRow(ctx, `SELECT u.id::text,s.id::text,s.client_kind,u.is_admin,u.locale,s.last_seen_at IS NULL OR s.last_seen_at<=clock_timestamp()-$2*interval '1 second',
- COALESCE(s.device_id,''),COALESCE(s.client_name,''),COALESCE(s.client_version,''),s.device_name,s.created_at,(SELECT version FROM client_control_policy),
- COALESCE(u.share_id::text,''),`+guestReadOnlySQL+`,
- ARRAY(SELECT g.group_id::text FROM user_group_members g WHERE g.user_id=u.id ORDER BY g.group_id)
- FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND s.revoked_at IS NULL AND s.expires_at>now() AND NOT u.disabled AND u.deleted_at IS NULL AND `+guestLiveSQL, hash[:], int64(sessionTouchInterval/time.Second)).Scan(&p.UserID, &p.SessionID, &p.Kind, &p.Admin, &p.Locale, &a.stale,
-		&a.client.DeviceID, &a.client.Name, &a.client.Version, &a.client.DeviceName, &a.client.IssuedAt, &a.version, &p.ShareID, &p.ShareReadOnly, &a.client.Groups)
+	err := s.Pool.QueryRow(ctx, `SELECT `+sessionPrincipalColumns+`
+ FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token_hash=$1 AND `+sessionLiveSQL, hash[:], int64(sessionTouchInterval/time.Second)).Scan(a.targets()...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return authenticated{}, domain.ErrUnauthenticated
 	}

@@ -32,6 +32,14 @@ const (
 	// ClientCapabilityBitrateMax is one terabit per second, far above any
 	// real decoder, so a declared ceiling never overflows arithmetic.
 	ClientCapabilityBitrateMax = 1_000_000_000_000
+
+	// DeviceProfileListMax bounds the distinct tokens the evaluation reads
+	// from one list of an upstream device profile (G24.2). Third-party
+	// profile builders already declare 28 audio codecs; a longer list is
+	// read up to the bound instead of refused (ReadProfileCapabilities).
+	// ClientCapabilities keeps its documented ClientCapabilityListMax
+	// contract.
+	DeviceProfileListMax = 64
 )
 
 // ClientCapabilities is what a client declares it can decode. Every field
@@ -422,50 +430,112 @@ func ContainerFromContentType(contentType string) string { return playbackContai
 
 // NormalizeClientCapabilities validates a declaration and maps aliases to
 // canonical tokens. Lists are deduplicated; empty lists declare nothing.
+// More than ClientCapabilityListMax entries in a list, or a token that is
+// not 1 to ClientCapabilityTokenMax characters of [a-z0-9_.-] in any case,
+// is ErrInvalid: the documented contract of the server's own API.
 func NormalizeClientCapabilities(c ClientCapabilities) (ClientCapabilities, error) {
-	if c.MaxBitrate < 0 || c.MaxBitrate > ClientCapabilityBitrateMax {
-		return ClientCapabilities{}, ErrInvalid
-	}
-	out := ClientCapabilities{MaxBitrate: c.MaxBitrate}
-	var err error
-	if out.Containers, err = normalizeCapabilityList(c.Containers, playbackContainerAliases); err != nil {
-		return ClientCapabilities{}, err
-	}
-	if out.VideoCodecs, err = normalizeCapabilityList(c.VideoCodecs, playbackVideoAliases); err != nil {
-		return ClientCapabilities{}, err
-	}
-	if out.AudioCodecs, err = normalizeCapabilityList(c.AudioCodecs, playbackAudioAliases); err != nil {
-		return ClientCapabilities{}, err
-	}
-	if out.SubtitleFormats, err = normalizeCapabilityList(c.SubtitleFormats, playbackSubtitleAliases); err != nil {
-		return ClientCapabilities{}, err
-	}
-	return out, nil
+	out, _, err := readCapabilities(c, normalizeCapabilityList)
+	return out, err
 }
 
-func normalizeCapabilityList(values []string, aliases map[string]string) ([]string, error) {
+// ReadProfileCapabilities is NormalizeClientCapabilities for the lists of an
+// upstream device profile, which a third-party client builds on its own:
+// each list is read up to DeviceProfileListMax distinct tokens instead of
+// refused, and unread counts the entries left over in all lists. An
+// unreadable token among the read entries still makes the declaration
+// unreadable (ErrInvalid).
+func ReadProfileCapabilities(c ClientCapabilities) (ClientCapabilities, int, error) {
+	return readCapabilities(c, readCapabilityList)
+}
+
+// readCapabilities checks the bit rate ceiling and reads every list with
+// read, summing the entries it left unread.
+func readCapabilities(c ClientCapabilities, read func([]string, map[string]string) ([]string, int, error)) (ClientCapabilities, int, error) {
+	if c.MaxBitrate < 0 || c.MaxBitrate > ClientCapabilityBitrateMax {
+		return ClientCapabilities{}, 0, ErrInvalid
+	}
+	out := ClientCapabilities{MaxBitrate: c.MaxBitrate}
+	unread := 0
+	for _, list := range []struct {
+		values  []string
+		aliases map[string]string
+		out     *[]string
+	}{
+		{c.Containers, playbackContainerAliases, &out.Containers},
+		{c.VideoCodecs, playbackVideoAliases, &out.VideoCodecs},
+		{c.AudioCodecs, playbackAudioAliases, &out.AudioCodecs},
+		{c.SubtitleFormats, playbackSubtitleAliases, &out.SubtitleFormats},
+	} {
+		tokens, left, err := read(list.values, list.aliases)
+		if err != nil {
+			return ClientCapabilities{}, 0, err
+		}
+		*list.out, unread = tokens, unread+left
+	}
+	return out, unread, nil
+}
+
+// capabilityToken canonicalizes one declared token: lower case, 1 to
+// ClientCapabilityTokenMax characters of [a-z0-9_.-], aliases mapped. False
+// when the token cannot be read.
+func capabilityToken(value string, aliases map[string]string) (string, bool) {
+	token := strings.ToLower(value)
+	if len(token) < 1 || len(token) > ClientCapabilityTokenMax {
+		return "", false
+	}
+	for _, r := range token {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.') {
+			return "", false
+		}
+	}
+	if alias, ok := aliases[token]; ok {
+		token = alias
+	}
+	return token, true
+}
+
+// normalizeCapabilityList reads a list of the server's own API: more than
+// ClientCapabilityListMax raw entries or an unreadable token is ErrInvalid.
+// It never leaves an entry unread.
+func normalizeCapabilityList(values []string, aliases map[string]string) ([]string, int, error) {
 	if len(values) > ClientCapabilityListMax {
-		return nil, ErrInvalid
+		return nil, 0, ErrInvalid
 	}
 	out := make([]string, 0, len(values))
 	for _, value := range values {
-		token := strings.ToLower(value)
-		if len(token) < 1 || len(token) > ClientCapabilityTokenMax {
-			return nil, ErrInvalid
-		}
-		for _, r := range token {
-			if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.') {
-				return nil, ErrInvalid
-			}
-		}
-		if alias, ok := aliases[token]; ok {
-			token = alias
+		token, ok := capabilityToken(value, aliases)
+		if !ok {
+			return nil, 0, ErrInvalid
 		}
 		if !slices.Contains(out, token) {
 			out = append(out, token)
 		}
 	}
-	return out, nil
+	return out, 0, nil
+}
+
+// readCapabilityList reads a device profile list: the first
+// DeviceProfileListMax distinct tokens in declared order, and how many
+// entries after them it left unread. Duplicates and aliases of a read token
+// take no place. An unreadable token among the read entries makes the list
+// unreadable (ErrInvalid); the entries after the bound are not checked.
+// The work is bounded by len(values) times DeviceProfileListMax.
+func readCapabilityList(values []string, aliases map[string]string) ([]string, int, error) {
+	out := make([]string, 0, min(len(values), DeviceProfileListMax))
+	for i, value := range values {
+		token, ok := capabilityToken(value, aliases)
+		if ok && slices.Contains(out, token) {
+			continue
+		}
+		if len(out) == DeviceProfileListMax {
+			return out, len(values) - i, nil
+		}
+		if !ok {
+			return nil, 0, ErrInvalid
+		}
+		out = append(out, token)
+	}
+	return out, 0, nil
 }
 
 // BuildPlaybackSource projects a stored record. It never fails: a record

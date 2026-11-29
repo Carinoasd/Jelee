@@ -27,11 +27,20 @@ type fakeResolver struct {
 	root    string
 	sources []string
 	tracks  []string
+	// files serves further sources, such as the later parts of a
+	// multi-part version: source ID to a file below root.
+	files map[string]string
 }
 
 func (f *fakeResolver) Resolve(_ context.Context, p access.Principal, id string) (media.Source, error) {
 	f.sources = append(f.sources, id)
-	if id != testSourceID || p.Kind != access.ClientNative {
+	if p.Kind != access.ClientNative {
+		return media.Source{}, media.ErrNotFound
+	}
+	if file, ok := f.files[id]; ok {
+		return media.Source{Root: f.root, RelativePath: file, ContentType: "video/x-matroska"}, nil
+	}
+	if id != testSourceID {
 		return media.Source{}, media.ErrNotFound
 	}
 	return media.Source{Root: f.root, RelativePath: "movie.mkv", ContentType: "video/x-matroska"}, nil
@@ -71,6 +80,13 @@ type playbackHarness struct {
 
 func newPlaybackHarness(t *testing.T, hidden int) *playbackHarness {
 	t.Helper()
+	return newPlaybackHarnessOptions(t, hidden, nil)
+}
+
+// newPlaybackHarnessOptions is newPlaybackHarness that also lets the caller
+// change the router options, such as delivery tickets.
+func newPlaybackHarnessOptions(t *testing.T, hidden int, change func(*Options)) *playbackHarness {
+	t.Helper()
 	root := t.TempDir()
 	for name, data := range map[string][]byte{"movie.mkv": testMovieBytes, "movie.zho.ass": testAssBytes, "movie.eng.srt": testSrtBytes, "movie.jpn.ac3": testAc3Bytes} {
 		if err := os.WriteFile(filepath.Join(root, name), data, 0o600); err != nil {
@@ -93,7 +109,8 @@ func newPlaybackHarness(t *testing.T, hidden int) *playbackHarness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &playbackHarness{libraryHarness: newLibraryHarnessWith(t, hidden, true, delivery), resolver: resolver}
+	library := newLibraryHarnessOptions(t, hidden, func(o *LibraryOptions) { o.DirectPlay, o.Delivery = true, delivery }, change)
+	return &playbackHarness{libraryHarness: library, resolver: resolver}
 }
 
 func (h *playbackHarness) post(target, token, body string) *httptest.ResponseRecorder {
@@ -310,10 +327,15 @@ func assertStatus(t *testing.T, name string, w *httptest.ResponseRecorder, statu
 // assertNoTranscoding is the G10.4 check on every playback answer.
 func assertNoTranscoding(t *testing.T, body string) {
 	t.Helper()
-	for _, banned := range []string{`"SupportsTranscoding":true`, `"SupportsDirectStream":true`, "TranscodingUrl", "TranscodingContainer", "TranscodingSubProtocol", "TranscodeReasons", `"Path"`, "f1000000", `"Encode"`, `"Hls"`} {
+	for _, banned := range []string{`"SupportsTranscoding":true`, `"SupportsDirectStream":true`, "TranscodingUrl", "TranscodingContainer", `"TranscodingSubProtocol":"hls"`, "TranscodeReasons", `"Path"`, "f1000000", `"Encode"`, `"Hls"`} {
 		if strings.Contains(body, banned) {
 			t.Fatalf("publishes %q: %s", banned, body)
 		}
+	}
+	// TranscodingSubProtocol is the fixed upstream default the SDK requires
+	// on every source; any other value would announce adaptive streaming.
+	if strings.Count(body, `"TranscodingSubProtocol":`) != strings.Count(body, `"TranscodingSubProtocol":"http"`) {
+		t.Fatalf("publishes a TranscodingSubProtocol other than http: %s", body)
 	}
 }
 
@@ -363,6 +385,45 @@ func TestVideoStreamServesOriginal(t *testing.T) {
 		if id != testSourceID {
 			t.Fatalf("delivery asked for %q", id)
 		}
+	}
+}
+
+// TestVideoStreamAcceptsKotlinSDKStreamURL replays, with credentials, the
+// direct play URL Jellyfin Android TV builds through the Kotlin SDK 1.8.12
+// (VideosApi.getVideoStreamUrl with static=true): the SDK appends its
+// defaults streamOptions={} and enableAudioVbrEncoding=true to every URL,
+// and neither asks for a conversion. Another enableAudioVbrEncoding value
+// still does.
+func TestVideoStreamAcceptsKotlinSDKStreamURL(t *testing.T) {
+	h := newPlaybackHarness(t, http.StatusNotFound)
+	base := "/compat/Videos/" + wire(testMovieID) + "/stream?container=mkv&static=true"
+	defaults := "&mediaSourceId=" + wire(testSourceID) + "&streamOptions=%7B%7D&enableAudioVbrEncoding=true"
+	sum := sha256.Sum256(testMovieBytes)
+	for _, target := range []string{base + defaults, base + "&tag=x" + defaults} {
+		header := authHeader(nativeToken)
+		header.Set("Range", "bytes=1024-2047")
+		header.Set("User-Agent", "Jellyfin-AndroidTV/0.19.4 ExoPlayerLib/1.11.1")
+		w := h.do(http.MethodGet, target, header)
+		if w.Code != http.StatusPartialContent || !bytes.Equal(w.Body.Bytes(), testMovieBytes[1024:2048]) {
+			t.Fatalf("range %s: %d %q", target, w.Code, w.Body.Bytes()[:min(w.Body.Len(), 64)])
+		}
+		if w := h.get(target, nativeToken); w.Code != http.StatusOK || sha256.Sum256(w.Body.Bytes()) != sum {
+			t.Fatalf("full %s: %d %d bytes", target, w.Code, w.Body.Len())
+		}
+		if w := h.do(http.MethodHead, target, authHeader(nativeToken)); w.Code != http.StatusOK || w.Header().Get("Content-Length") != strconv.Itoa(len(testMovieBytes)) {
+			t.Fatalf("head %s: %d %v", target, w.Code, w.Header())
+		}
+	}
+	if h.rejections != 0 {
+		t.Fatalf("the SDK defaults were refused %d times", h.rejections)
+	}
+	refused := len(h.resolver.sources)
+	for _, value := range []string{"false", "0", "x"} {
+		target := base + strings.Replace(defaults, "enableAudioVbrEncoding=true", "enableAudioVbrEncoding="+value, 1)
+		assertStatus(t, target, h.get(target, nativeToken), http.StatusConflict)
+	}
+	if len(h.resolver.sources) != refused {
+		t.Fatal("a refused encoder switch reached delivery")
 	}
 }
 
@@ -496,7 +557,8 @@ func TestPlaybackRoutesAreWalkable(t *testing.T) {
 			t.Fatalf("%s external audio route not walkable", method)
 		}
 	}
-	if len(seen) != 27 {
+	// 27 library, playback and system routes and the shows module's five.
+	if len(seen) != 32 {
 		t.Fatalf("unexpected routes %v", seen)
 	}
 }
