@@ -675,3 +675,206 @@ func TestSettleNFOCommitFilesAbruptExchangeHelper(t *testing.T) {
 	_, _ = settleNFOCommitFiles(context.Background(), directory, files, r.Original, r.Replacement, 1, nil, ops)
 	t.Fatal("helper returned before the exchange boundary")
 }
+
+// editKeepingSizeAndTime rewrites name in place with different bytes of the
+// same length and restores its modification time: size and time match the
+// held observation, so only a byte compare can tell the object changed.
+func editKeepingSizeAndTime(t *testing.T, root *os.Root, name string) []byte {
+	t.Helper()
+	before, err := root.Lstat(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := root.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited := bytes.Clone(data)
+	edited[len(edited)/2] ^= 0x20
+	file, err := root.OpenFile(name, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteAt(edited, 0); err != nil || file.Close() != nil {
+		t.Fatal("in-place edit failed", err)
+	}
+	if err := root.Chtimes(name, before.ModTime(), before.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	after, err := root.Lstat(name)
+	if err != nil || !sameSourceInfo(before, after) {
+		t.Fatal("the edit did not keep size and modification time")
+	}
+	return edited
+}
+
+func replaceTargetForTest(t *testing.T, root *os.Root, data []byte) nfoNativeIdentity {
+	t.Helper()
+	if err := root.WriteFile("foreign.tmp", data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Rename("foreign.tmp", "movie.nfo"); err != nil {
+		t.Fatal(err)
+	}
+	id, err := nativeIdentityWithin(root, "movie.nfo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func checkRotationUndone(t *testing.T, s settleFixtureState) {
+	t.Helper()
+	if data, err := s.directory.ReadFile(nfoBackupName("movie.nfo", 0)); err != nil || string(data) != "owned old backup 0" {
+		t.Fatal("rotation not undone")
+	}
+	checkSettleAbsent(t, s, nfoSettleEvictedName(s.files.plan))
+}
+
+// P2-7: the guards of the forward and rollback steps each hold without the
+// other. Every case changes the target the way a writer that ignores the
+// native lock could, and none may lose or displace that writer's object.
+func TestSettleNFOCommitFilesExchangeGuardsHoldAlone(t *testing.T) {
+	foreign := []byte("<movie><title>foreign writer</title></movie>")
+	t.Run("foreign_after_verification_is_never_exchanged", func(t *testing.T) {
+		// The target changed after the last verification: the held target
+		// identity refuses it before any exchange is attempted.
+		s := settleFixture(t, 1)
+		names := s.files.plan.names()
+		p := newExchangeProbe()
+		var foreignID nfoNativeIdentity
+		p.ops.beforeReplace = func(root *os.Root) { foreignID = replaceTargetForTest(t, root, foreign) }
+		phase, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, p.ops)
+		if !errors.Is(err, ErrChanged) || phase != nfoSettleUnchanged || p.exchanges != 0 || p.renames != 0 {
+			t.Fatal("a changed target was held or exchanged", err, phase, p.exchanges, p.renames)
+		}
+		checkSettleObject(t, s, "movie.nfo", foreignID, foreign)
+		checkSettleObject(t, s, names[1], s.files.output, s.replacement)
+		checkRotationUndone(t, s)
+	})
+	t.Run("foreign_before_unsupported_exchange", func(t *testing.T) {
+		// The exchange moved nothing but the target is no longer the held
+		// original: refused, never handed to the plain rename.
+		s := settleFixture(t, 1)
+		names := s.files.plan.names()
+		p := newExchangeProbe()
+		var foreignID nfoNativeIdentity
+		p.beforeExchange = func(call int, root *os.Root, _, _ string) error {
+			foreignID = replaceTargetForTest(t, root, foreign)
+			return nil
+		}
+		p.failExchange = func(int) error { return unix.EINVAL }
+		phase, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, p.ops)
+		if !errors.Is(err, ErrChanged) || phase != nfoSettleUnchanged || p.exchanges != 1 || p.renames != 0 {
+			t.Fatal("a changed target reached the plain rename", err, phase, p.exchanges, p.renames)
+		}
+		checkSettleObject(t, s, "movie.nfo", foreignID, foreign)
+		checkSettleObject(t, s, names[1], s.files.output, s.replacement)
+		checkSettleObject(t, s, names[0], s.files.plan.target, s.original)
+		checkRotationUndone(t, s)
+	})
+	t.Run("rollback_foreign_before_unsupported_exchange", func(t *testing.T) {
+		s := settleFixture(t, 1)
+		names := s.files.plan.names()
+		p := newExchangeProbe()
+		p.syncFails[2] = true // the sync after the target replacement
+		var foreignID nfoNativeIdentity
+		p.beforeExchange = func(call int, root *os.Root, _, _ string) error {
+			if call == 2 {
+				foreignID = replaceTargetForTest(t, root, foreign)
+			}
+			return nil
+		}
+		p.failExchange = func(call int) error {
+			if call == 2 {
+				return unix.EINVAL
+			}
+			return nil
+		}
+		phase, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, p.ops)
+		if !errors.Is(err, ErrRollback) || phase != nfoSettleIndeterminate || p.exchanges != 2 || p.renames != 0 {
+			t.Fatal("a changed target was rolled back over", err, phase, p.exchanges, p.renames)
+		}
+		checkSettleObject(t, s, "movie.nfo", foreignID, foreign)
+		checkSettleObject(t, s, names[3], s.files.rollback, s.original)
+		checkSettleObject(t, s, names[2], s.files.output, s.replacement)
+	})
+	t.Run("edited_keeping_size_and_time_before_exchange", func(t *testing.T) {
+		s := settleFixture(t, 1)
+		names := s.files.plan.names()
+		p := newExchangeProbe()
+		var edited []byte
+		p.beforeExchange = func(call int, root *os.Root, _, _ string) error {
+			if call == 1 {
+				edited = editKeepingSizeAndTime(t, root, "movie.nfo")
+			}
+			return nil
+		}
+		phase, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, p.ops)
+		if !errors.Is(err, ErrChanged) || phase != nfoSettleUnchanged || p.exchanges != 2 || p.renames != 0 {
+			t.Fatal("an edit with unchanged size and time was not swapped back", err, phase, p.exchanges, p.renames)
+		}
+		checkSettleObject(t, s, "movie.nfo", s.files.plan.target, edited)
+		checkSettleObject(t, s, names[1], s.files.output, s.replacement)
+		checkRotationUndone(t, s)
+	})
+	t.Run("rollback_edited_keeping_size_and_time", func(t *testing.T) {
+		s := settleFixture(t, 1)
+		names := s.files.plan.names()
+		p := newExchangeProbe()
+		p.syncFails[2] = true
+		var edited []byte
+		p.beforeExchange = func(call int, root *os.Root, _, _ string) error {
+			if call == 2 {
+				edited = editKeepingSizeAndTime(t, root, "movie.nfo")
+			}
+			return nil
+		}
+		phase, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, p.ops)
+		if !errors.Is(err, ErrRollback) || phase != nfoSettleIndeterminate || p.exchanges != 3 || p.renames != 0 {
+			t.Fatal("an edited output was displaced by the rollback", err, phase, p.exchanges, p.renames)
+		}
+		checkSettleObject(t, s, "movie.nfo", s.files.output, edited)
+		checkSettleObject(t, s, names[3], s.files.rollback, s.original)
+	})
+}
+
+// The refusal of a target that changed before a failed exchange is decided
+// by exchangeNFOSettleTarget itself, not by the plain rename's own re-check.
+func TestExchangeNFOSettleTargetRefusesATargetChangedBeforeAFailedExchange(t *testing.T) {
+	s := settleFixture(t, 0)
+	names := s.files.plan.names()
+	foreign := []byte("<movie><title>foreign writer</title></movie>")
+	ops := nativeNFOWriteOperations()
+	var foreignID nfoNativeIdentity
+	ops.exchange = func(root *os.Root, _, _ string) error {
+		foreignID = replaceTargetForTest(t, root, foreign)
+		return unix.EINVAL
+	}
+	outcome, err := exchangeNFOSettleTarget(s.directory, names[1], "movie.nfo", s.files.output, s.files.plan.target, s.original, ops)
+	if outcome != nfoExchangeRefused || !errors.Is(err, ErrChanged) {
+		t.Fatal("a changed target was reported as an unavailable exchange", outcome, err)
+	}
+	checkSettleObject(t, s, "movie.nfo", foreignID, foreign)
+	checkSettleObject(t, s, names[1], s.files.output, s.replacement)
+}
+
+func TestHoldNFOObjectRequiresTheExpectedIdentity(t *testing.T) {
+	s := settleFixture(t, 0)
+	if _, err := holdNFOObject(s.directory, "movie.nfo", s.files.output); !errors.Is(err, ErrChanged) {
+		t.Fatal("an object with another identity was held", err)
+	}
+	for _, expected := range []nfoNativeIdentity{s.files.plan.target, {}} {
+		held, err := holdNFOObject(s.directory, "movie.nfo", expected)
+		if err != nil || !held.at(s.directory, "movie.nfo") {
+			t.Fatal("the expected object was not held", err)
+		}
+		held.close()
+	}
+	if err := s.directory.Symlink("movie.nfo", "link.nfo"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holdNFOObject(s.directory, "link.nfo", nfoNativeIdentity{}); !errors.Is(err, ErrChanged) {
+		t.Fatal("a symlink was held", err)
+	}
+}

@@ -38,7 +38,12 @@ type nfoWriteOperations struct {
 	// exchange atomically swaps two names of the held directory
 	// (renameat2(RENAME_EXCHANGE) on Linux; nil elsewhere). nil, or an error
 	// that moved nothing, selects the plain rename of the target.
-	exchange           func(*os.Root, string, string) error
+	exchange func(*os.Root, string, string) error
+	// beforeReplace runs right after the last verification of a settlement,
+	// before its forward step exchanges or renames the target. Only tests set
+	// it, to change the target there as a writer that ignores the native lock
+	// could.
+	beforeReplace      func(*os.Root)
 	documentsValidated bool
 }
 

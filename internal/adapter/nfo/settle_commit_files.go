@@ -131,6 +131,9 @@ func settleNFOCommitFiles(ctx context.Context, directory *os.Root, files nfoComm
 	if err := verifyNFOCommitFiles(ctx, directory, files, original, replacement); err != nil {
 		return nfoSettleUnchanged, err
 	}
+	if ops.beforeReplace != nil {
+		ops.beforeReplace(directory)
+	}
 	names := files.plan.names()
 	// Prefer an atomic exchange: whatever is at the target at that instant
 	// moves to the output name instead of being unlinked, and is put back
