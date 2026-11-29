@@ -212,7 +212,7 @@ func TestJobHistoryTrimRunBoundsSkipsAndFailures(t *testing.T) {
 			repo.script = append(repo.script, trimResult{id: trimJobID(i)})
 		}
 		trim, now, _ := newTestHistoryTrim(t, repo)
-		repo.onCall = func(call int) { *now = now.Add(7 * time.Second) }
+		repo.onCall = func(int) { *now = now.Add(7 * time.Second) }
 		// No deletion starts after twenty seconds: 0, 7 and 14 s.
 		if again, err := trim.run(ctx, ctx); err != nil || again || repo.calls() != 3 {
 			t.Fatal("budget", again, err, repo.calls())

@@ -433,7 +433,7 @@ func TestJobHistoryTrimLeavesNewReferencesConsistent(t *testing.T) {
 			return
 		}
 		go func() {
-			j, err := f.s.AcceptInventoryMissing(f.ctx, f.a, reviewed.ID, 15, f.policy)
+			j, err := f.s.AcceptInventoryMissing(ctx, f.a, reviewed.ID, 15, f.policy)
 			accepted <- outcome{j, err}
 		}()
 		deadline := time.Now().Add(10 * time.Second)
@@ -443,7 +443,7 @@ func TestJobHistoryTrimLeavesNewReferencesConsistent(t *testing.T) {
 			}
 			// The acceptance waits for the trim: on the job row, not on
 			// the queue lock, which the trim no longer holds.
-			if err := f.s.Pool.QueryRow(f.ctx, `SELECT l.locktype FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid AND NOT l.granted WHERE $1=ANY(pg_blocking_pids(a.pid)) LIMIT 1`, trim).Scan(&waitedOn); err == nil {
+			if err := f.s.Pool.QueryRow(ctx, `SELECT l.locktype FROM pg_stat_activity a JOIN pg_locks l ON l.pid=a.pid AND NOT l.granted WHERE $1=ANY(pg_blocking_pids(a.pid)) LIMIT 1`, trim).Scan(&waitedOn); err == nil {
 				return
 			}
 			time.Sleep(10 * time.Millisecond)
