@@ -382,6 +382,73 @@ func TestStoreSweepNeverReleasesAConcurrentlyClaimedOriginal(t *testing.T) {
 	sweepAccounting(t, fixture.root, store)
 }
 
+// A response may hold an original open while the reclamation moves or
+// deletes it. No refusal is simulated here, so the platform itself answers,
+// on Windows CI too: a pass releases an original a reader holds, a second
+// reader moves it back from released/ while the first still holds it, later
+// passes release and delete it while both hold it, and a corrupt original a
+// reader holds is quarantined. Every move and deletion succeeds (os.Root
+// opens every file with FILE_SHARE_DELETE on Windows and renames and deletes
+// with POSIX semantics), nothing counts as a remove error, and every reader
+// still reads its complete bytes.
+func TestStoreSweepMovesOriginalsThatReadersHoldOpen(t *testing.T) {
+	fixture := newStoreFixture(t)
+	clock := newSweepClock()
+	store := sweepStore(t, fixture, clock)
+	content := strings.Repeat("an original a slow response holds open ", 256)
+	digest := sweepPut(t, store, content)
+	refs := newSweepRefs()
+	hold := func(target [32]byte, verify bool, when string) *StoreObject {
+		t.Helper()
+		object, err := store.OpenOriginal(context.Background(), target, verify)
+		if err != nil {
+			t.Fatal("open an original", when, err)
+		}
+		t.Cleanup(func() { _ = object.Close() })
+		return object
+	}
+	first := hold(digest, true, "below originals/")
+	clock.add(48 * time.Hour)
+	if got := sweepPass(t, store, refs); got.Released != 1 || sweepArea(t, fixture.root, digest) != "released" {
+		t.Fatalf("the release of an original a reader holds %+v", got)
+	}
+	second := hold(digest, true, "below released/")
+	if got := sweepArea(t, fixture.root, digest); got != "originals" || store.Stats().Restored != 1 {
+		t.Fatalf("a read did not move back an original another reader holds: %q", got)
+	}
+	clock.add(25 * time.Hour)
+	if got := sweepPass(t, store, refs); got.Released != 1 || sweepArea(t, fixture.root, digest) != "released" {
+		t.Fatalf("the release of an original two readers hold %+v", got)
+	}
+	clock.add(8 * 24 * time.Hour)
+	if got := sweepPass(t, store, refs); got.Reclaimed != 1 || sweepArea(t, fixture.root, digest) != "" {
+		t.Fatalf("the deletion of an original two readers hold %+v", got)
+	}
+	for _, object := range []*StoreObject{first, second} {
+		if got := string(storeRead(t, object)); got != content {
+			t.Error("a reader lost bytes of an original that was moved or deleted while it read", len(got))
+		}
+	}
+
+	damagedContent := strings.Repeat("a damaged original a response holds open ", 256)
+	damaged := sweepPut(t, store, damagedContent)
+	storeCorrupt(t, filepath.Join(fixture.root, storeOriginalName(storeOriginalsDir, damaged)), func(data []byte) []byte { data[7] ^= 1; return data })
+	held := hold(damaged, false, "unverified")
+	if _, err := store.OpenOriginal(context.Background(), damaged, true); !errors.Is(err, domain.ErrNotFound) {
+		t.Error("a corrupt original was served", err)
+	}
+	if quarantined := storeQuarantined(t, fixture.root, damaged); len(quarantined) != 1 || sweepArea(t, fixture.root, damaged) != "" {
+		t.Errorf("a corrupt original a reader holds was not quarantined: %v, %q", quarantined, sweepArea(t, fixture.root, damaged))
+	}
+	if data := storeRead(t, held); len(data) != len(damagedContent) {
+		t.Error("the reader of a quarantined original lost bytes", len(data))
+	}
+	if stats := store.Stats(); stats.RemoveErrors != 0 || stats.Released != 2 || stats.Restored != 1 || stats.Reclaimed != 1 || stats.Corrupt != 1 {
+		t.Errorf("moves and deletions of held originals %+v", stats)
+	}
+	sweepAccounting(t, fixture.root, store)
+}
+
 // The reclamation job is a valid per-instance background task on the I/O
 // budget, and one run is one pass whose outcome reaches the report.
 func TestOriginalSweepTaskIsAValidPerInstanceBackgroundTask(t *testing.T) {
