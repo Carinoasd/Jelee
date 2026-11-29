@@ -5,12 +5,16 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"math"
 	"strings"
 	"unicode/utf8"
 )
 
 // BatchVersion pins the private helper wire format, not the source syntax.
 const BatchVersion = "JIG2"
+
+// Batch frame limits: source text bytes, path count, bytes per path and the
+// whole encoded frame. Encoders and decoders reject anything larger.
 const (
 	MaxBatchSourceBytes = 384 << 10
 	MaxBatchPaths       = 128
@@ -18,6 +22,7 @@ const (
 	MaxBatchBytes       = 1 << 20
 )
 
+// ErrBatch reports a malformed or oversized batch frame or source.
 var ErrBatch = errors.New("legacy_ignore_invalid_batch")
 
 // Batch contains decoded source text and upstream-style full paths. It grants
@@ -30,11 +35,25 @@ type Batch struct {
 	Paths  []string
 }
 
-func (Batch) String() string   { return "legacy ignore batch (data redacted)" }
+// String redacts the batch so formatting never prints source or paths.
+func (Batch) String() string { return "legacy ignore batch (data redacted)" }
+
+// GoString redacts the batch for %#v as well.
 func (Batch) GoString() string { return "legacy ignore batch (data redacted)" }
 
-func batchStringValid(s string, max int, empty bool) bool {
-	return (empty || len(s) > 0) && len(s) <= max && utf8.ValidString(s) && !strings.ContainsRune(s, 0)
+func batchStringValid(s string, limit int, empty bool) bool {
+	return (empty || len(s) > 0) && len(s) <= limit && utf8.ValidString(s) && !strings.ContainsRune(s, 0)
+}
+
+// appendCount appends a little-endian uint32 count or line number. Callers
+// have already validated value against this package's limits, all far below
+// 2^32; the range check makes the conversion provably exact and reports
+// false instead of truncating if that validation were ever skipped.
+func appendCount(out []byte, value int) ([]byte, bool) {
+	if value < 0 || value > math.MaxUint32 {
+		return nil, false
+	}
+	return binary.LittleEndian.AppendUint32(out, uint32(value)), true
 }
 
 // Rule text may contain literal NUL, as accepted by the pinned text reader and
@@ -68,14 +87,21 @@ func EncodeBatch(ctx context.Context, batch Batch) ([]byte, error) {
 	}
 	out := make([]byte, 0, size)
 	out = append(out, BatchVersion...)
-	out = binary.LittleEndian.AppendUint32(out, uint32(len(batch.Source)))
+	out, ok := appendCount(out, len(batch.Source))
+	if !ok {
+		return nil, ErrBatch
+	}
 	out = append(out, batch.Source...)
-	out = binary.LittleEndian.AppendUint32(out, uint32(len(batch.Paths)))
+	if out, ok = appendCount(out, len(batch.Paths)); !ok {
+		return nil, ErrBatch
+	}
 	for _, path := range batch.Paths {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		out = binary.LittleEndian.AppendUint32(out, uint32(len(path)))
+		if out, ok = appendCount(out, len(path)); !ok {
+			return nil, ErrBatch
+		}
 		out = append(out, path...)
 	}
 	return out, nil
@@ -95,21 +121,23 @@ func DecodeBatch(ctx context.Context, data []byte) (Batch, error) {
 		return Batch{}, ErrBatch
 	}
 	remaining := data[4:]
-	readString := func(max int, source bool) (string, bool) {
+	readString := func(limit int, source bool) (string, bool) {
 		if len(remaining) < 4 {
 			return "", false
 		}
-		count := uint64(binary.LittleEndian.Uint32(remaining))
+		// A uint32 always fits int on 64-bit builds; the negative check keeps
+		// a 32-bit build from wrapping into a bogus length.
+		count := int(binary.LittleEndian.Uint32(remaining))
 		remaining = remaining[4:]
-		if count > uint64(max) || count > uint64(len(remaining)) {
+		if count < 0 || count > limit || count > len(remaining) {
 			return "", false
 		}
-		s := string(remaining[:int(count)])
-		remaining = remaining[int(count):]
+		s := string(remaining[:count])
+		remaining = remaining[count:]
 		if source {
 			return s, batchSourceValid(s)
 		}
-		return s, batchStringValid(s, max, false)
+		return s, batchStringValid(s, limit, false)
 	}
 	source, ok := readString(MaxBatchSourceBytes, true)
 	if !ok || len(remaining) < 4 {

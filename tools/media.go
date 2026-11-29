@@ -12,6 +12,8 @@ import (
 //go:embed manifest.json
 var embeddedManifest []byte
 
+// LicenseFile is a project-relative license file shipped with a pinned tool
+// and its expected SHA-256.
 type LicenseFile struct {
 	Path   string
 	SHA256 string

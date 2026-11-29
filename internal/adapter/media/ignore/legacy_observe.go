@@ -16,10 +16,17 @@ type LegacyObservation struct {
 	chain           []legacyDirectoryObservation
 }
 
-func (o LegacyObservation) Bytes() []byte   { return append([]byte(nil), o.raw...) }
+// Bytes returns an owned copy of the observed raw source.
+func (o LegacyObservation) Bytes() []byte { return append([]byte(nil), o.raw...) }
+
+// Token identifies this observation; it is not a lease or scan generation.
 func (o LegacyObservation) Token() [32]byte { return o.token }
-func (LegacyObservation) String() string    { return "legacy source observation (data redacted)" }
-func (LegacyObservation) GoString() string  { return "legacy source observation (data redacted)" }
+
+// String redacts the observation.
+func (LegacyObservation) String() string { return "legacy source observation (data redacted)" }
+
+// GoString redacts the observation for %#v as well.
+func (LegacyObservation) GoString() string { return "legacy source observation (data redacted)" }
 
 type legacyDirectoryObservation struct {
 	path     string

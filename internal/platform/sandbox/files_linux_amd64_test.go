@@ -84,10 +84,12 @@ func TestPinnedFileRefusesNonRegularUnverifiedAndWrongArchitecture(t *testing.T)
 			t.Fatal(err)
 		}
 		if err := file.Truncate(maxPinnedFileBytes + 1); err != nil {
-			file.Close()
+			_ = file.Close() // The test fails on the next line regardless.
 			t.Fatal(err)
 		}
-		file.Close()
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := openPinnedELF(context.Background(), PinnedFile{Path: path, SHA256: hexDigest(nil)}); err != ErrUnavailable {
 			t.Fatal("unbounded executable accepted")
 		}

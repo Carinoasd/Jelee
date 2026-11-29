@@ -42,14 +42,17 @@ type Kind struct {
 	dir            bool
 }
 
+// The scratch kinds this program creates and sweeps.
 var (
-	// Service-lifetime runner roots below os.TempDir().
+	// ServiceProbe, ServiceIgnore and ServiceMKV are service-lifetime runner
+	// roots below os.TempDir().
 	ServiceProbe  = Kind{prefix: "jelee-service-probe-", dir: true}
 	ServiceIgnore = Kind{prefix: "jelee-service-ignore-", dir: true}
 	ServiceMKV    = Kind{prefix: "jelee-service-mkv-", dir: true}
-	// Startup/CLI health-check root below os.TempDir().
+	// ProbeCheck is the startup/CLI health-check root below os.TempDir().
 	ProbeCheck = Kind{prefix: "jelee-probe-check-", dir: true}
-	// Staged local image copies below the configured image temp root.
+	// ImageStage names staged local image copies below the configured image
+	// temp root.
 	ImageStage = Kind{prefix: "image-", suffix: ".partial"}
 )
 
@@ -191,6 +194,7 @@ type Limits struct {
 	Timeout time.Duration
 }
 
+// DefaultLimits returns the limits Sweep uses for every zero field.
 func DefaultLimits() Limits {
 	return Limits{Entries: 4096, Removals: 64, TreeEntries: 65536, Depth: 16, Timeout: 5 * time.Second}
 }
@@ -247,7 +251,9 @@ func Sweep(ctx context.Context, root string, kinds []Kind, limits Limits) (repor
 	if err != nil {
 		return report, ErrRoot
 	}
-	defer held.Close()
+	// Every lookup and removal through the held root is checked and counted
+	// where it happens; closing it afterwards cannot change the report.
+	defer func() { _ = held.Close() }()
 	if after, err := held.Stat("."); err != nil || !os.SameFile(before, after) {
 		return report, ErrRoot
 	}

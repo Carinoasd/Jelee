@@ -9,6 +9,7 @@ import (
 	"github.com/MoYuanCN/Jelee/internal/platform/sandbox"
 )
 
+// Errors specific to the sandboxed ffprobe runner.
 var (
 	ErrSandboxUnavailable = errors.New("process_sandbox_unavailable")
 	ErrSandboxInvalid     = errors.New("process_sandbox_invalid")
@@ -47,6 +48,7 @@ func ChapterOperation(stream int) string {
 	return "chapters-" + strconv.Itoa(stream)
 }
 
+// Stats returns the isolated runner's aggregate lifecycle counts.
 func (r *IsolatedRunner) Stats() Stats {
 	if r == nil {
 		return Stats{}
@@ -54,6 +56,9 @@ func (r *IsolatedRunner) Stats() Stats {
 	return r.runner.Stats()
 }
 
+// NewIsolatedFFprobe builds the sealed ffprobe runner from a verified sandbox
+// launcher: helper descriptor argv on Linux, a confined direct tool on
+// Windows. It returns ErrInvalid for a nil or malformed launcher.
 func NewIsolatedFFprobe(config Config, launcher *sandbox.Launcher) (*IsolatedRunner, error) {
 	if launcher == nil {
 		return nil, ErrInvalid
@@ -160,6 +165,8 @@ func newDirectFFprobe(config Config, executable string, confinement sandbox.Conf
 	return &IsolatedRunner{runner: runner, operations: allowed, direct: true}, nil
 }
 
+// Run executes one of the sealed operations; request.Tool must be "ffprobe"
+// and request.Stdin is required.
 func (r *IsolatedRunner) Run(ctx context.Context, request Request) (Result, error) {
 	if r == nil || r.runner == nil || request.Tool != "ffprobe" || !r.operations[request.Operation] || request.Stdin == nil {
 		return Result{}, ErrInvalid

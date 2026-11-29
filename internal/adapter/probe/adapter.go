@@ -16,12 +16,16 @@ import (
 	"github.com/MoYuanCN/Jelee/internal/platform/process"
 )
 
+// Errors returned by Adapter. They name a fixed failure class and never
+// carry paths or tool output.
 var (
 	ErrChanged         = errors.New("probe_source_changed")
 	ErrFailed          = errors.New("probe_failed")
 	ErrToolUnavailable = errors.New("probe_tool_unavailable")
 )
 
+// FingerprintVersion is the version of the source fingerprint recorded in
+// each Observation; it mirrors the domain's probe cache version.
 const FingerprintVersion = domain.ProbeFingerprintVersion
 
 type executor interface {
@@ -52,6 +56,9 @@ type Observation struct {
 	ToolIdentity       string
 }
 
+// NewAdapter wraps the isolated ffprobe runner. identity is the registered
+// tool identity digest (1 to 256 bytes of UTF-8 without control characters);
+// anything else returns ErrInvalidInput.
 func NewAdapter(runner *process.IsolatedRunner, identity string) (*Adapter, error) {
 	if runner == nil || len(identity) < 1 || len(identity) > 256 || !utf8.ValidString(identity) || strings.ContainsFunc(identity, unicode.IsControl) {
 		return nil, ErrInvalidInput

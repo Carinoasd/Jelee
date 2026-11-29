@@ -19,7 +19,8 @@ func verifyHelperExecutable(path string) error {
 		return ErrUnavailable
 	}
 	file := os.NewFile(uintptr(fd), "approved helper executable")
-	defer file.Close()
+	// Read-only verification handle; a close error cannot affect the result.
+	defer func() { _ = file.Close() }()
 	if verifyProtectedFile(pinnedELF{file: file, path: path}) != nil {
 		return ErrUnavailable
 	}
@@ -27,7 +28,7 @@ func verifyHelperExecutable(path string) error {
 	if err != nil {
 		return ErrUnavailable
 	}
-	defer unix.Close(current)
+	defer func() { _ = unix.Close(current) }()
 	var registered, running unix.Stat_t
 	if unix.Fstat(fd, &registered) != nil || unix.Fstat(current, &running) != nil || registered.Dev != running.Dev || registered.Ino != running.Ino {
 		return ErrUnavailable

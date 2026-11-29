@@ -92,8 +92,8 @@ func TestLegacyObservationOwnsSourceAndRejectsTraversal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	copy := got.Bytes()
-	copy[0] = 'b'
+	owned := got.Bytes()
+	owned[0] = 'b'
 	if string(got.Bytes()) != "a" {
 		t.Fatal("mutable result source")
 	}

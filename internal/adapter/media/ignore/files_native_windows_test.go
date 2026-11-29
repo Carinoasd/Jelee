@@ -28,7 +28,7 @@ func TestNativeWindowsRejectsTimestampOverflow(t *testing.T) {
 		stamp := windows.Filetime{LowDateTime: uint32(ticks), HighDateTime: uint32(ticks >> 32)}
 		control, err := f.SyscallConn()
 		if err != nil {
-			f.Close()
+			_ = f.Close() // The test fails on the next line regardless.
 			t.Fatal("fixture raw handle failed")
 		}
 		var setErr error

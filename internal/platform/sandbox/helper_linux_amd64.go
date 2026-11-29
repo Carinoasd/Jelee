@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -119,7 +120,9 @@ func execute(profile Profile, policy Policy, plan execPlan) error {
 	if err := unix.Dup3(int(p.tool.file.Fd()), executableFD, unix.O_CLOEXEC); err != nil {
 		return ErrUnavailable
 	}
-	defer unix.Close(executableFD)
+	// Only reached when the exec below fails; the helper then exits with
+	// ErrUnavailable, so a close error cannot change the outcome.
+	defer func() { _ = unix.Close(executableFD) }()
 	if unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != nil || unix.Prctl(unix.PR_CAP_AMBIENT, unix.PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) != nil {
 		return ErrUnavailable
 	}
@@ -172,8 +175,20 @@ func execute(profile Profile, policy Policy, plan execPlan) error {
 		return ErrUnavailable
 	}
 	empty := []byte{0}
-	filter := syscallPolicy(uint32(os.Getpid()))
-	program := unix.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}
+	// Linux PIDs are positive and bounded by pid_max (at most 2^22), so this
+	// never rejects a real process; it makes the uint32 conversion exact.
+	pid := os.Getpid()
+	if pid <= 0 || pid > math.MaxUint32 {
+		return ErrUnavailable
+	}
+	filter := syscallPolicy(uint32(pid))
+	// The kernel refuses programs longer than BPF_MAXINSNS, so checking it
+	// first keeps the uint16 length exact.
+	instructions := len(filter)
+	if instructions == 0 || instructions > unix.BPF_MAXINSNS {
+		return ErrUnavailable
+	}
+	program := unix.SockFprog{Len: uint16(instructions), Filter: &filter[0]}
 	if unix.Prctl(unix.PR_SET_SECCOMP, unix.SECCOMP_MODE_FILTER, uintptr(unsafe.Pointer(&program)), 0, 0) != nil { //nolint:gosec // G103: raw prctl(PR_SET_SECCOMP) has no safe wrapper
 		return ErrUnavailable
 	}
@@ -205,7 +220,9 @@ func restrictFilesystem(p *prepared, plan execPlan, data []*os.File) error {
 	if errno != 0 {
 		return ErrUnavailable
 	}
-	defer unix.Close(int(ruleset))
+	// The ruleset descriptor only builds the policy; once it is enforced (or
+	// this returns ErrUnavailable) a close error cannot weaken anything.
+	defer func() { _ = unix.Close(int(ruleset)) }()
 	addFD := func(fd int, access uint64) bool {
 		rule := unix.LandlockPathBeneathAttr{Allowed_access: access, Parent_fd: int32(fd)}                                                             //nolint:gosec // G115: descriptors are small non-negative ints
 		_, _, errno := unix.RawSyscall6(unix.SYS_LANDLOCK_ADD_RULE, ruleset, unix.LANDLOCK_RULE_PATH_BENEATH, uintptr(unsafe.Pointer(&rule)), 0, 0, 0) //nolint:gosec // G103: raw landlock_add_rule has no safe wrapper

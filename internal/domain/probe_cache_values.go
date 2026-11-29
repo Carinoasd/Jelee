@@ -12,8 +12,8 @@ import (
 	"unicode/utf8"
 )
 
-func probeText(s string, max int) bool {
-	return len(s) > 0 && len(s) <= max && utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl)
+func probeText(s string, limit int) bool {
+	return len(s) > 0 && len(s) <= limit && utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl)
 }
 func probeHex(s string, size int) bool {
 	if len(s) != size {
@@ -26,6 +26,9 @@ func probeHex(s string, size int) bool {
 	}
 	return true
 }
+
+// ValidateProbeCachePolicy returns ErrInvalid unless every policy bound is
+// within its supported range and the TTLs are whole seconds.
 func ValidateProbeCachePolicy(p ProbeCachePolicy) error {
 	if p.MaxRows < 1000 || p.MaxRows > 1000000 || p.LibraryMaxRows < 1000 || p.LibraryMaxRows > 500000 || p.LibraryMaxRows > p.MaxRows ||
 		p.MaxBytes < 16<<20 || p.MaxBytes > 16<<30 || p.LibraryMaxBytes < 16<<20 || p.LibraryMaxBytes > p.MaxBytes ||
@@ -38,6 +41,9 @@ func ValidateProbeCachePolicy(p ProbeCachePolicy) error {
 	return nil
 }
 
+// ValidateProbeIdentity returns ErrInvalid unless v is a well-formed identity
+// for a supported platform and this build's parser, schema and fingerprint
+// versions.
 func ValidateProbeIdentity(v ProbeIdentity) error {
 	if (v.Platform != "linux-amd64" && v.Platform != "windows-amd64") || !probeText(v.VendorVersion, 256) || !probeText(v.UpstreamVersion, 64) || !probeHex(v.SourceRevision, 40) ||
 		!probeHex(v.ExecutableSHA256, 64) || !probeHex(v.RuntimeSHA256, 64) || !probeHex(v.ArgumentsSHA256, 64) ||
@@ -63,18 +69,25 @@ func ProbeIdentityDigest(v ProbeIdentity) (string, error) {
 	return hex.EncodeToString(checksum[:]), nil
 }
 
+// ValidateProbeIdentityRef returns ErrInvalid for a malformed ID or digest.
 func ValidateProbeIdentityRef(v ProbeIdentityRef) error {
 	if !ValidID(v.ID) || !probeHex(v.Digest, 64) {
 		return ErrInvalid
 	}
 	return nil
 }
+
+// ValidateProbeStamp returns ErrInvalid unless the stamp has a non-negative
+// size and a current-version fingerprint.
 func ValidateProbeStamp(v ProbeStamp) error {
 	if v.Size < 0 || v.FingerprintVersion != ProbeFingerprintVersion || !probeHex(v.Fingerprint, 64) {
 		return ErrInvalid
 	}
 	return nil
 }
+
+// ValidateProbePhaseStart returns ErrInvalid for an unknown scope or a target
+// item that does not match it.
 func ValidateProbePhaseStart(v ProbePhaseStart) error {
 	if ValidateProbeIdentityRef(v.Identity) != nil {
 		return ErrInvalid
@@ -93,18 +106,27 @@ func ValidateProbePhaseStart(v ProbePhaseStart) error {
 	}
 	return nil
 }
+
+// ValidateProbePageToken returns ErrInvalid for a non-positive revision or a
+// malformed AfterID.
 func ValidateProbePageToken(v ProbePageToken) error {
 	if v.Revision < 1 || v.AfterID != "" && !ValidID(v.AfterID) {
 		return ErrInvalid
 	}
 	return nil
 }
+
+// ValidateProbeCandidate returns ErrInvalid for a malformed inventory ID or
+// stamp.
 func ValidateProbeCandidate(v ProbeCandidate) error {
 	if !ValidID(v.InventoryID) {
 		return ErrInvalid
 	}
 	return ValidateProbeStamp(v.Stamp)
 }
+
+// ValidateProbeCandidateBatch requires 1 to ProbeBatchMax valid candidates in
+// strictly ascending inventory ID order.
 func ValidateProbeCandidateBatch(v []ProbeCandidate) error {
 	if len(v) < 1 || len(v) > ProbeBatchMax {
 		return ErrInvalid
@@ -119,6 +141,9 @@ func ValidateProbeCandidateBatch(v []ProbeCandidate) error {
 func validProbePath(path string) bool {
 	return path != "." && probeText(path, ScanPathMaxBytes) && fs.ValidPath(path) && !strings.ContainsAny(path, "\\:") && strings.Count(path, "/") < 128
 }
+
+// ValidateProbeLease returns ErrInvalid unless every ID, generation, path,
+// identity and stamp of the lease is well formed.
 func ValidateProbeLease(v ProbeLease) error {
 	if !ValidID(v.InventoryID) || !ValidID(v.RootID) || !ValidID(v.LibraryID) || !ValidID(v.JobID) || !validProbePath(v.Path) ||
 		!probeText(v.Owner, 128) || v.Generation < 1 || v.JobGeneration < 1 || v.LibraryGeneration < 1 || v.RootGeneration < 1 || v.ExpiresAt.IsZero() ||
@@ -134,6 +159,8 @@ func ValidateProbeLease(v ProbeLease) error {
 	}
 	return nil
 }
+
+// ValidProbeFailureCode reports whether v is one of the media failure codes.
 func ValidProbeFailureCode(v ProbeFailureCode) bool {
 	switch v {
 	case ProbeFailureMedia, ProbeFailureMetadataInvalid, ProbeFailureMetadataLimit, ProbeFailureOutputLimit, ProbeFailureTimeout:
@@ -141,6 +168,8 @@ func ValidProbeFailureCode(v ProbeFailureCode) bool {
 	}
 	return false
 }
+
+// ValidProbePhaseError reports whether v is one of the phase abort reasons.
 func ValidProbePhaseError(v ProbePhaseError) bool {
 	switch v {
 	case ProbePhaseRuntimeUnavailable, ProbePhaseCapacity, ProbePhaseInvalidated, ProbePhaseIdentityMismatch:
@@ -148,6 +177,9 @@ func ValidProbePhaseError(v ProbePhaseError) bool {
 	}
 	return false
 }
+
+// ValidateProbeCompletion checks that the fields present match v.Kind (see
+// ProbeCompletion) and that any lease belongs to the candidate.
 func ValidateProbeCompletion(v ProbeCompletion) error {
 	if !ValidID(v.Candidate.InventoryID) {
 		return ErrInvalid
@@ -180,6 +212,10 @@ func ValidateProbeCompletion(v ProbeCompletion) error {
 	}
 	return nil
 }
+
+// ValidateProbeCompletionBatch requires 1 to ProbeBatchMax valid completions
+// in strictly ascending inventory ID order; a batch of several holds only
+// hits.
 func ValidateProbeCompletionBatch(v []ProbeCompletion) error {
 	if len(v) < 1 || len(v) > ProbeBatchMax {
 		return ErrInvalid

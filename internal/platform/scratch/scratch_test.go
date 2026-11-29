@@ -213,21 +213,21 @@ func TestSweepLimits(t *testing.T) {
 }
 
 func TestSweepRejectsUnsafeRoots(t *testing.T) {
-	real := t.TempDir()
+	actual := t.TempDir()
 	link := filepath.Join(t.TempDir(), "link")
-	if err := os.Symlink(real, link); err != nil {
+	if err := os.Symlink(actual, link); err != nil {
 		t.Fatal(err)
 	}
 	file := filepath.Join(t.TempDir(), "file")
 	mustWrite(t, file)
-	for _, root := range []string{link, file, "relative", filepath.Join(real, "missing")} {
+	for _, root := range []string{link, file, "relative", filepath.Join(actual, "missing")} {
 		if _, err := Sweep(context.Background(), root, []Kind{ImageStage}, Limits{}); err == nil {
 			t.Errorf("unsafe root accepted")
 		} else if strings.Contains(err.Error(), string(filepath.Separator)) {
 			t.Errorf("error exposes a path")
 		}
 	}
-	if _, err := Sweep(context.Background(), real, nil, Limits{}); !errors.Is(err, ErrInvalid) {
+	if _, err := Sweep(context.Background(), actual, nil, Limits{}); !errors.Is(err, ErrInvalid) {
 		t.Fatal("empty kinds accepted")
 	}
 }

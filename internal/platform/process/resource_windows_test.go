@@ -19,7 +19,8 @@ func processAlive(pid int) bool {
 	if err != nil {
 		return false
 	}
-	defer windows.CloseHandle(h)
+	// Query-only handle: a failed close leaks nothing the test asserts on.
+	defer func() { _ = windows.CloseHandle(h) }()
 	state, err := windows.WaitForSingleObject(h, 0)
 	return err != nil || state != windows.WAIT_OBJECT_0
 }

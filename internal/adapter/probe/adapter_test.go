@@ -276,7 +276,7 @@ func TestAdapterDeadlineDiscardsSuccessfulChildOutput(t *testing.T) {
 	source, _, data := adapterFixture(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	adapter := &Adapter{runner: adapterExecutorFunc(func(ctx context.Context, request process.Request) (process.Result, error) {
+	adapter := &Adapter{runner: adapterExecutorFunc(func(ctx context.Context, _ process.Request) (process.Result, error) {
 		<-ctx.Done()
 		return adapterOutput(len(data)), nil
 	})}

@@ -47,7 +47,7 @@ func TestNativeScanSpecialFilesAreSkippedWithoutFollowing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }() // Read-only test handle.
 	for _, name := range []string{"linked", "dangling", "fifo"} {
 		child, absent, err := d.(scanDirectory).OpenDirectoryOrAbsent(name)
 		if err != ErrUnsafe || absent || child != nil {

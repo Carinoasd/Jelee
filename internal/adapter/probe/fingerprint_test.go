@@ -26,7 +26,7 @@ func TestEdgeFingerprintBoundsAndOffset(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			defer file.Close()
+			defer func() { _ = file.Close() }() // Test fixture handle; close errors are irrelevant.
 			const savedOffset = 7
 			if _, err := file.Seek(savedOffset, io.SeekStart); err != nil {
 				t.Fatal(err)
@@ -66,7 +66,7 @@ func TestEdgeFingerprintRejectsIncompleteReadAndCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }() // Test fixture handle; close errors are irrelevant.
 	for _, size := range []int64{-1, 6, 200000} {
 		want := ErrUnavailable
 		if size < 0 {
@@ -99,7 +99,7 @@ func TestEdgeFingerprintLargeSparseFileReadsOnlyEdges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }() // Test fixture handle; close errors are irrelevant.
 	const size = int64(64) << 20
 	if err := file.Truncate(size); err != nil {
 		t.Fatal(err)

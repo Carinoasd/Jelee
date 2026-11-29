@@ -6,9 +6,11 @@ import (
 	"slices"
 )
 
+// LegacyBaselineProofVersion versions the legacy baseline observation token.
 const LegacyBaselineProofVersion = "legacy-baseline-source-v1"
 
-// Existing source evidence and a confirmed absent boundary are kept separate.
+// LegacyBaselineObservation is the legacy .ignore evidence for a lookup
+// directory that may not exist yet. Existing source evidence and a confirmed absent boundary are kept separate.
 // No identities or source observations are fabricated below the missing child.
 type LegacyBaselineObservation struct {
 	Source           LegacyObservation `json:"-"`
@@ -17,14 +19,22 @@ type LegacyBaselineObservation struct {
 	token            [32]byte
 }
 
+// Token identifies this observation; it is not a lease or scan generation.
 func (o LegacyBaselineObservation) Token() [32]byte { return o.token }
+
+// String redacts the observation.
 func (LegacyBaselineObservation) String() string {
 	return "legacy baseline observation (data redacted)"
 }
+
+// GoString redacts the observation for %#v as well.
 func (LegacyBaselineObservation) GoString() string {
 	return "legacy baseline observation (data redacted)"
 }
 
+// ObserveLegacyBaseline observes the nearest legacy .ignore source for
+// relative under root, recording a confirmed missing directory boundary
+// instead of failing when relative does not exist yet.
 func (r *Resolver) ObserveLegacyBaseline(ctx context.Context, root, relative string) (LegacyBaselineObservation, error) {
 	return r.observeLegacyBaseline(ctx, root, relative, openNativeRoot)
 }

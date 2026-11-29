@@ -124,7 +124,7 @@ func verifyWithOpen(root string, pins map[string]pin, open func(string) (*os.Fil
 		}
 		actual, err := file.Stat()
 		if err != nil || !os.SameFile(info, actual) {
-			file.Close()
+			_ = file.Close() // Read-only; the file is already rejected.
 			return errInvalid
 		}
 		hash := sha256.New()

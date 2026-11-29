@@ -15,7 +15,7 @@ func TestLegacyWindowsRejectsReparseRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer parent.Close()
+	defer func() { _ = parent.Close() }() // Read-only test handle.
 	budget := 100
 	stamp, data, err := readLegacyRule(context.Background(), parent, &budget)
 	if err != ErrUnsafe || stamp.present || len(data) != 0 || budget != 100 {

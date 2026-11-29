@@ -35,7 +35,8 @@ func sourceJunction(t *testing.T, link, target string) {
 	if err != nil {
 		t.Fatal("junction fixture open failed")
 	}
-	defer windows.CloseHandle(handle)
+	// The reparse data is set through DeviceIoControl, not on close.
+	defer func() { _ = windows.CloseHandle(handle) }()
 	substitute := utf16.Encode([]rune(`\??\` + target))
 	printName := utf16.Encode([]rune(target))
 	buffer := make([]byte, 16+2*(len(substitute)+1+len(printName)+1))

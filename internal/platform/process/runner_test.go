@@ -16,7 +16,7 @@ import (
 	"time"
 )
 
-func TestProcessHelper(t *testing.T) {
+func TestProcessHelper(_ *testing.T) {
 	index := -1
 	for i, argument := range os.Args {
 		if argument == "--helper-process" {
@@ -73,8 +73,10 @@ func TestProcessHelper(t *testing.T) {
 	case "sleep":
 		time.Sleep(30 * time.Second)
 	case "failure":
-		fmt.Fprint(os.Stdout, "/private/source/secret.mkv")
-		fmt.Fprint(os.Stderr, "secret-token /private/source/secret.mkv")
+		// Helper child output: a failed write only shortens what the
+		// parent must discard anyway; the exit code is the signal.
+		_, _ = fmt.Fprint(os.Stdout, "/private/source/secret.mkv")
+		_, _ = fmt.Fprint(os.Stderr, "secret-token /private/source/secret.mkv")
 		os.Exit(12)
 	case "tree", "tree-exit", "child", "grandchild":
 		file, err := os.OpenFile(args[1], os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
@@ -191,7 +193,8 @@ func TestOpenedStdinRemainsSeekableAndBorrowed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	// Read-only borrowed fixture; Run must leave it open and close errors are irrelevant.
+	defer func() { _ = file.Close() }()
 	r := testRunner(t, 5*time.Second, map[string][]string{"stdin": helperArgs("stdin")})
 	result, err := r.Run(context.Background(), Request{Tool: "helper", Operation: "stdin", Stdin: file})
 	if err != nil || string(result.Stdout) != "23456789" {
@@ -355,8 +358,9 @@ func TestInvalidConfigurationAndRequestsFailClosed(t *testing.T) {
 		t.Fatal("cancelled context")
 	}
 	read, write, _ := os.Pipe()
-	defer read.Close()
-	defer write.Close()
+	// Pipe ends exist only to be rejected as stdin; nothing is read or written.
+	defer func() { _ = read.Close() }()
+	defer func() { _ = write.Close() }()
 	if _, err := r.Run(context.Background(), Request{Tool: "helper", Operation: "echo", Stdin: read}); !errors.Is(err, ErrInvalid) {
 		t.Fatal("accepted nonseekable pipe")
 	}
@@ -364,7 +368,8 @@ func TestInvalidConfigurationAndRequestsFailClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer writable.Close()
+	// Opened only to be rejected; nothing is written through it.
+	defer func() { _ = writable.Close() }()
 	if _, err := r.Run(context.Background(), Request{Tool: "helper", Operation: "echo", Stdin: writable}); !errors.Is(err, ErrInvalid) {
 		t.Fatal("accepted writable stdin handle")
 	}
@@ -380,7 +385,8 @@ func TestOrdinaryGoOpenedFileIsNotInherited(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
+	// Read-only fixture whose descriptor must not be inherited; close errors are irrelevant.
+	defer func() { _ = file.Close() }()
 	r := testRunner(t, 5*time.Second, map[string][]string{"extra": helperArgs("extra-file", strconv.FormatUint(uint64(file.Fd()), 10))})
 	result, err := r.Run(context.Background(), Request{Tool: "helper", Operation: "extra"})
 	if err != nil || strings.TrimSpace(string(result.Stdout)) != "false" {

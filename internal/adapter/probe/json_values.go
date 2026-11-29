@@ -45,7 +45,7 @@ func (p *metadataParser) object(value any) object {
 	}
 	return result
 }
-func (p *metadataParser) array(value any, max int) []any {
+func (p *metadataParser) array(value any, limit int) []any {
 	if value == nil {
 		return nil
 	}
@@ -54,7 +54,7 @@ func (p *metadataParser) array(value any, max int) []any {
 		p.invalid()
 		return nil
 	}
-	if len(result) > max {
+	if len(result) > limit {
 		p.limit()
 		return nil
 	}
@@ -71,7 +71,7 @@ func (p *metadataParser) text(value any) *string {
 	}
 	return &result
 }
-func (p *metadataParser) integer(value any, quoted bool, min, max int64) *int64 {
+func (p *metadataParser) integer(value any, quoted bool, lowest, highest int64) *int64 {
 	if absent(value) {
 		return nil
 	}
@@ -96,14 +96,14 @@ func (p *metadataParser) integer(value any, quoted bool, min, max int64) *int64 
 		return nil
 	}
 	n, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || n < min || n > max {
+	if err != nil || n < lowest || n > highest {
 		p.invalid()
 		return nil
 	}
 	return &n
 }
-func (p *metadataParser) positive(value any, quoted bool, max int64) *int64 {
-	v := p.integer(value, quoted, 0, max)
+func (p *metadataParser) positive(value any, quoted bool, highest int64) *int64 {
+	v := p.integer(value, quoted, 0, highest)
 	if v != nil && *v == 0 {
 		return nil
 	}

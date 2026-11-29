@@ -22,7 +22,7 @@ func TestLegacyNativeSourceIsSeparateAndReadonly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer parent.Close()
+	defer func() { _ = parent.Close() }() // Read-only test handle.
 	budget := 100
 	stamp, data, err := readLegacyRule(context.Background(), parent, &budget)
 	if err != nil || string(data) != "legacy" || !stamp.present || stamp.digest != sha256.Sum256([]byte("legacy")) || budget != 94 {
@@ -74,7 +74,7 @@ func TestLegacyNativeRevalidatesContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer parent.Close()
+	defer func() { _ = parent.Close() }() // Read-only test handle.
 	budget := 100
 	before, _, err := readLegacyRule(context.Background(), parent, &budget)
 	if err != nil {

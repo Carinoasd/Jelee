@@ -69,7 +69,7 @@ func TestRealFFprobeInSandboxWithExplicitDeveloperProfile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer file.Close()
+		defer func() { _ = file.Close() }() // Read-only helper stdin.
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		command := exec.CommandContext(ctx, helper, "--test-helper", launcher.HelperArguments()[1])
@@ -102,9 +102,11 @@ func TestRealFFprobeInSandboxWithExplicitDeveloperProfile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(418) })}
-	defer server.Close()
-	go server.Serve(listener)
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { calls.Add(1); w.WriteHeader(418) })}
+	// The canary only counts requests: Close errors are irrelevant, and Serve
+	// returns http.ErrServerClosed once the deferred Close runs.
+	defer func() { _ = server.Close() }()
+	go func() { _ = server.Serve(listener) }()
 	root := t.TempDir()
 	for name, text := range map[string]string{
 		"remote.m3u8":   "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nhttp://" + listener.Addr().String() + "/private\n#EXT-X-ENDLIST\n",

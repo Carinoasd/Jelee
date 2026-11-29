@@ -182,11 +182,11 @@ func (s *segment) alone(from, to int) bool {
 	return s.wordEnd(to) && !s.textBetween(s.start, from) && !s.textBetween(to, s.n)
 }
 
-// readNum reads 1..max ASCII digits; it fails when more digits follow.
-func (s *segment) readNum(i, max int) (int, int, bool) {
+// readNum reads 1..limit ASCII digits; it fails when more digits follow.
+func (s *segment) readNum(i, limit int) (int, int, bool) {
 	v, j := 0, i
 	for j < s.n && isDigit(s.l[j]) {
-		if j-i == max {
+		if j-i == limit {
 			return 0, i, false
 		}
 		v = v*10 + int(s.l[j]-'0')
@@ -242,9 +242,9 @@ func (s *segment) hasPrefix(i int, p string) bool {
 	return true
 }
 
-// skipSep consumes at most max separator runes.
-func (s *segment) skipSep(i, max int, seps string) int {
-	for k := 0; k < max && i < s.n && strings.ContainsRune(seps, s.l[i]); k++ {
+// skipSep consumes at most limit separator runes.
+func (s *segment) skipSep(i, limit int, seps string) int {
+	for k := 0; k < limit && i < s.n && strings.ContainsRune(seps, s.l[i]); k++ {
 		i++
 	}
 	return i
@@ -523,11 +523,11 @@ func (s *segment) extendRange(i, first, season int) (int, int, int) {
 		if !dash && !hasE {
 			break
 		}
-		max := 4
+		digits := 4
 		if !hasE {
-			max = 3
+			digits = 3
 		}
-		v, k2, ok := s.readNum(k, max)
+		v, k2, ok := s.readNum(k, digits)
 		if !ok || v <= last {
 			break
 		}

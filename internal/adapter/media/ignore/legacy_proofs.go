@@ -1,5 +1,6 @@
 package ignoresource
 
+// LegacySourceProofVersion is the Version of every LegacyDirectoryProof.
 const LegacySourceProofVersion = "legacy-nearest-source-v1"
 
 // LegacyDirectoryProof distinguishes an unchecked shadowed ancestor from a
@@ -12,9 +13,14 @@ type LegacyDirectoryProof struct {
 	Version        string `json:"-"`
 }
 
-func (LegacyDirectoryProof) String() string   { return "legacy directory proof (data redacted)" }
+// String redacts the proof.
+func (LegacyDirectoryProof) String() string { return "legacy directory proof (data redacted)" }
+
+// GoString redacts the proof for %#v as well.
 func (LegacyDirectoryProof) GoString() string { return "legacy directory proof (data redacted)" }
 
+// DirectoryProofs returns an owned copy of the observed directory chain as
+// proofs, or nil when nothing was observed.
 func (o LegacyObservation) DirectoryProofs() []LegacyDirectoryProof {
 	if len(o.chain) == 0 {
 		return nil

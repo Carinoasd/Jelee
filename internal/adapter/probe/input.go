@@ -18,11 +18,14 @@ import (
 	"github.com/MoYuanCN/Jelee/internal/domain"
 )
 
+// Source path limits: bytes of RelativePath and its number of components.
 const (
 	MaxPathBytes = 1024
 	MaxDepth     = 128
 )
 
+// Input errors: ErrInvalidInput rejects a malformed Source before any I/O,
+// ErrUnavailable reports a source that could not be opened safely.
 var (
 	ErrInvalidInput = errors.New("probe_invalid_input")
 	ErrUnavailable  = errors.New("probe_input_unavailable")
@@ -164,7 +167,9 @@ func openFile(ctx context.Context, source Source) (*os.File, os.FileInfo, error)
 	if err != nil {
 		return nil, nil, inputError(ctx)
 	}
-	defer root.Close()
+	// The root only resolves the path; the returned file stays valid after it
+	// closes, and a close error cannot affect what was opened.
+	defer func() { _ = root.Close() }()
 	actualRoot, err := root.Stat(".")
 	if err != nil || !os.SameFile(beforeRoot, actualRoot) {
 		return nil, nil, inputError(ctx)

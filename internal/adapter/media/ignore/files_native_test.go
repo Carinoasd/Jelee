@@ -25,7 +25,7 @@ func TestNativeHandleIdentityReadonlyAndAbsence(t *testing.T) {
 	if err != nil {
 		t.Fatal("native root failed:", err)
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }() // Read-only test handle.
 	rootInfo, err := d.Stat()
 	if err != nil || rootInfo.kind != nodeDirectory || rootInfo.identity == (fileIdentity{}) {
 		t.Fatal("invalid held root identity")
@@ -71,7 +71,7 @@ func TestNativeHandleIdentityReadonlyAndAbsence(t *testing.T) {
 	if err != nil {
 		t.Fatal("native child failed:", err)
 	}
-	defer child.Close()
+	defer func() { _ = child.Close() }() // Read-only test handle.
 	if missing, err := child.OpenRule(); err != errAbsent || missing != nil {
 		t.Fatal("missing fixed leaf was not explicit absence")
 	}
@@ -102,7 +102,7 @@ func TestNativeRejectsUnsafeNamesAndMissingRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal("native root failed:", err)
 	}
-	defer d.Close()
+	defer func() { _ = d.Close() }() // Read-only test handle.
 	for _, name := range []string{"", ".", "..", "/absolute", "a/b", `a\b`, "a:b", "a\x00b", "a\nb", string([]byte{0xff})} {
 		if child, err := d.OpenDirectory(name); err != ErrInvalid || child != nil {
 			t.Fatal("unsafe component accepted")

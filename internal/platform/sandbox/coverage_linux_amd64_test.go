@@ -78,13 +78,13 @@ func TestNativeLateExecFailureExportsActualChildCoverage(t *testing.T) {
 		}
 		var header [64]byte
 		if _, err := file.ReadAt(header[:], 0); err != nil {
-			file.Close()
+			_ = file.Close() // The test fails on the next line regardless.
 			t.Fatal(err)
 		}
 		offset := int64(binary.LittleEndian.Uint64(header[32:40]))
 		entrySize, entries := int64(binary.LittleEndian.Uint16(header[54:56])), int(binary.LittleEndian.Uint16(header[56:58]))
 		if entrySize != 56 || entries < 1 || entries > 128 {
-			file.Close()
+			_ = file.Close() // The test fails on the next line regardless.
 			t.Fatal("unexpected fixture program header layout")
 		}
 		changed := 0
@@ -92,18 +92,20 @@ func TestNativeLateExecFailureExportsActualChildCoverage(t *testing.T) {
 			var kind [4]byte
 			position := offset + int64(index)*entrySize
 			if _, err := file.ReadAt(kind[:], position); err != nil {
-				file.Close()
+				_ = file.Close() // The test fails on the next line regardless.
 				t.Fatal(err)
 			}
 			if binary.LittleEndian.Uint32(kind[:]) == 1 {
 				if _, err := file.WriteAt([]byte{0, 0, 0, 0}, position); err != nil {
-					file.Close()
+					_ = file.Close() // The test fails on the next line regardless.
 					t.Fatal(err)
 				}
 				changed++
 			}
 		}
-		file.Close()
+		if err := file.Close(); err != nil {
+			t.Fatal(err)
+		}
 		if changed == 0 {
 			t.Fatal("fixture had no loadable segments")
 		}
@@ -124,7 +126,7 @@ func captureLateFailureCoverage(t *testing.T, helper, destination, path string, 
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer input.Close()
+	defer func() { _ = input.Close() }() // Read-only helper stdin.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, helper, "--test-helper-coverage", base64.RawURLEncoding.EncodeToString(data))

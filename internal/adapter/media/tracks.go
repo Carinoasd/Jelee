@@ -11,6 +11,7 @@ import (
 // sidecar kinds stored by the scan.
 type TrackKind string
 
+// Track kinds served by the external track route.
 const (
 	TrackSubtitle TrackKind = domain.SidecarKindSubtitle
 	TrackAudio    TrackKind = domain.SidecarKindAudio

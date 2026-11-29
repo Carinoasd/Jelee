@@ -6,10 +6,15 @@ import (
 	"errors"
 )
 
+// ErrResult reports a malformed result frame or one that does not match its
+// batch.
 var ErrResult = errors.New("legacy_ignore_invalid_result")
 
+// DecisionKind is the helper's verdict for one path.
 type DecisionKind byte
 
+// Decision kinds. NoMatch, BlankExclude and InvalidSourceExclude carry Line 0;
+// RuleInclude and RuleExclude name the deciding source line.
 const (
 	NoMatch DecisionKind = iota
 	RuleInclude
@@ -18,15 +23,22 @@ const (
 	InvalidSourceExclude
 )
 
+// Decision is the verdict for one batch path and, for rule decisions, the
+// physical source line of the deciding rule.
 type Decision struct {
 	Kind DecisionKind
 	Line int
 }
+
+// BatchResult holds the source lines whose rules failed to compile, in
+// ascending order, and one Decision per batch path in request order.
 type BatchResult struct {
 	InvalidLines []int
 	Decisions    []Decision
 }
 
+// MaxResultBytes bounds an encoded result frame: header, every invalid line
+// and one decision per path.
 const MaxResultBytes = 12 + 4*MaxSourceLines + 5*MaxBatchPaths
 
 // ValidateResult binds provenance to the original request. Runtime errors are
@@ -100,24 +112,37 @@ func ValidateResult(ctx context.Context, batch Batch, result BatchResult) error 
 	return nil
 }
 
+// EncodeResult validates result against batch and encodes the helper's
+// result frame.
 func EncodeResult(ctx context.Context, batch Batch, result BatchResult) ([]byte, error) {
 	if err := ValidateResult(ctx, batch, result); err != nil {
 		return nil, err
 	}
 	out := make([]byte, 0, 12+4*len(result.InvalidLines)+5*len(result.Decisions))
 	out = append(out, "JIR1"...)
-	out = binary.LittleEndian.AppendUint32(out, uint32(len(result.InvalidLines)))
-	for _, line := range result.InvalidLines {
-		out = binary.LittleEndian.AppendUint32(out, uint32(line))
+	out, ok := appendCount(out, len(result.InvalidLines))
+	if !ok {
+		return nil, ErrResult
 	}
-	out = binary.LittleEndian.AppendUint32(out, uint32(len(result.Decisions)))
+	for _, line := range result.InvalidLines {
+		if out, ok = appendCount(out, line); !ok {
+			return nil, ErrResult
+		}
+	}
+	if out, ok = appendCount(out, len(result.Decisions)); !ok {
+		return nil, ErrResult
+	}
 	for _, d := range result.Decisions {
 		out = append(out, byte(d.Kind))
-		out = binary.LittleEndian.AppendUint32(out, uint32(d.Line))
+		if out, ok = appendCount(out, d.Line); !ok {
+			return nil, ErrResult
+		}
 	}
 	return out, nil
 }
 
+// DecodeResult decodes a result frame within MaxResultBytes and accepts it
+// only if it validates against the original batch.
 func DecodeResult(ctx context.Context, batch Batch, data []byte) (BatchResult, error) {
 	if ctx == nil {
 		return BatchResult{}, ErrResult

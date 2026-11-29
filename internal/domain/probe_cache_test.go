@@ -63,8 +63,8 @@ func TestProbeIdentityPinsAndBounds(t *testing.T) {
 	// unsupported parser/schema/fingerprint/platform revisions cannot be stored.
 	rv := reflect.ValueOf(&v).Elem()
 	for i := 0; i < rv.NumField(); i++ {
-		copy := probeTestIdentity()
-		field := reflect.ValueOf(&copy).Elem().Field(i)
+		changed := probeTestIdentity()
+		field := reflect.ValueOf(&changed).Elem().Field(i)
 		if field.Kind() == reflect.String {
 			s := field.String()
 			if strings.HasSuffix(rv.Type().Field(i).Name, "SHA256") || rv.Type().Field(i).Name == "SourceRevision" {
@@ -76,7 +76,7 @@ func TestProbeIdentityPinsAndBounds(t *testing.T) {
 		} else {
 			field.SetInt(field.Int() + 1)
 		}
-		got, err := ProbeIdentityDigest(copy)
+		got, err := ProbeIdentityDigest(changed)
 		if err == nil && got == digest {
 			t.Fatalf("identity field %s omitted from key", rv.Type().Field(i).Name)
 		}
@@ -87,17 +87,17 @@ func TestProbeIdentityPinsAndBounds(t *testing.T) {
 	for _, change := range []func(*ProbeIdentity){
 		func(v *ProbeIdentity) { v.Platform = "darwin-arm64" }, func(v *ProbeIdentity) { v.Platform = "Windows-amd64" }, func(v *ProbeIdentity) { v.Platform = "windows-arm64" }, func(v *ProbeIdentity) { v.Platform = "" }, func(v *ProbeIdentity) { v.VendorVersion = strings.Repeat("v", 257) }, func(v *ProbeIdentity) { v.UpstreamVersion = strings.Repeat("v", 65) }, func(v *ProbeIdentity) { v.SandboxVersion = strings.Repeat("v", 65) }, func(v *ProbeIdentity) { v.VendorVersion = "secret\npath" }, func(v *ProbeIdentity) { v.SandboxVersion = string([]byte{0xff}) }, func(v *ProbeIdentity) { v.SourceRevision = strings.Repeat("A", 40) }, func(v *ProbeIdentity) { v.ExecutableSHA256 = "bad" }, func(v *ProbeIdentity) { v.RuntimeSHA256 = strings.Repeat("z", 64) }, func(v *ProbeIdentity) { v.ArgumentsSHA256 = "" },
 	} {
-		copy := v
-		change(&copy)
-		if ValidateProbeIdentity(copy) != ErrInvalid {
+		changed := v
+		change(&changed)
+		if ValidateProbeIdentity(changed) != ErrInvalid {
 			t.Fatal("invalid identity accepted")
 		}
 	}
-	copy := v
-	copy.VendorVersion = strings.Repeat("v", 256)
-	copy.UpstreamVersion = strings.Repeat("v", 64)
-	copy.SandboxVersion = strings.Repeat("v", 64)
-	if ValidateProbeIdentity(copy) != nil {
+	changed := v
+	changed.VendorVersion = strings.Repeat("v", 256)
+	changed.UpstreamVersion = strings.Repeat("v", 64)
+	changed.SandboxVersion = strings.Repeat("v", 64)
+	if ValidateProbeIdentity(changed) != nil {
 		t.Fatal("SQL length boundary rejected")
 	}
 }

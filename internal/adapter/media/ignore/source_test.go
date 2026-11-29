@@ -395,7 +395,9 @@ func TestSourceRealReplacementsDuringRead(t *testing.T) {
 					if e == nil {
 						_, e = f.WriteString("# added\n")
 						mutated = true
-						f.Close()
+						if closeErr := f.Close(); e == nil {
+							e = closeErr
+						}
 					}
 				case "leaf-replace":
 					e = os.Rename(file, file+".old")

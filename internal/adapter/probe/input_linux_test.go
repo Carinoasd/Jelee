@@ -39,7 +39,8 @@ func TestLinuxUnreadableInputFailsWithoutPermissionChange(t *testing.T) {
 	if err := os.Chmod(name, 0); err != nil {
 		t.Fatal(err)
 	}
-	defer os.Chmod(name, 0600)
+	// Best-effort restore; t.TempDir removes the file whatever its mode.
+	defer func() { _ = os.Chmod(name, 0600) }()
 	if _, err := os.ReadFile(name); !errors.Is(err, fs.ErrPermission) {
 		t.Skip("current identity or filesystem does not enforce mode 000")
 	}

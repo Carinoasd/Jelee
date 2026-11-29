@@ -11,6 +11,7 @@ import (
 	"github.com/MoYuanCN/Jelee/internal/platform/legacyignorehelper"
 )
 
+// Errors specific to the legacy ignore helper runner.
 var (
 	ErrIgnoreUnavailable = errors.New("ignore_helper_unavailable")
 	ErrIgnoreEvaluation  = errors.New("ignore_helper_evaluation_failed")
@@ -23,6 +24,9 @@ type IgnoreRunner struct {
 	slots  chan struct{}
 }
 
+// NewIgnoreRunner registers this executable's legacy ignore helper command
+// under tempRoot with at most maxConcurrent (1 or 2) runs and a timeout of up
+// to ten seconds per batch.
 func NewIgnoreRunner(tempRoot string, maxConcurrent int, timeout time.Duration) (*IgnoreRunner, error) {
 	if maxConcurrent < 1 || maxConcurrent > 2 || timeout < time.Millisecond || timeout > 10*time.Second {
 		return nil, ErrInvalid
@@ -38,6 +42,8 @@ func NewIgnoreRunner(tempRoot string, maxConcurrent int, timeout time.Duration) 
 	}
 	return &IgnoreRunner{runner: runner, slots: make(chan struct{}, maxConcurrent)}, nil
 }
+
+// Stats returns the helper runner's aggregate lifecycle counts.
 func (r *IgnoreRunner) Stats() Stats {
 	if r == nil || r.runner == nil {
 		return Stats{}
