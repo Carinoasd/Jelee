@@ -12,6 +12,8 @@ export interface FakeApiOptions {
   setupRequired?: boolean;
   /** GET /api/v1/system reports developer mode as active. */
   devMode?: boolean;
+  /** The page density stored in the signed-in user's preferences. */
+  density?: "comfortable" | "compact";
 }
 
 export interface FakeApi {
@@ -119,7 +121,7 @@ function answer(api: FakeApi, method: string, url: URL): Answer | undefined {
     case "GET /api/v1/users/me":
       return ok(data.adminUser);
     case "GET /api/v1/users/me/preferences":
-      return ok(data.preferences);
+      return ok({ ...data.preferences, density: options.density });
     case "GET /api/v1/users/me/watch-stats":
     case "GET /api/v1/watch-stats":
       return ok(data.watchStats);
@@ -228,7 +230,7 @@ function answer(api: FakeApi, method: string, url: URL): Answer | undefined {
 /** Installs the fake API, the poster images and a guard against other requests on page. */
 export async function installFakeApi(page: Page, options: FakeApiOptions = {}): Promise<FakeApi> {
   const api: FakeApi = {
-    options: { signedIn: true, setupRequired: false, devMode: false, ...options },
+    options: { signedIn: true, setupRequired: false, devMode: false, density: "comfortable", ...options },
     requests: [],
     unhandled: [],
     writes: [],

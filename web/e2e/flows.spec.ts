@@ -314,34 +314,62 @@ for (const scheme of ["light", "dark"] as const) {
 /** Section paths of the administration navigation, in its order (AdminLayout.vue). */
 const adminSections = ["users", "access", "clients", "shares", "webhooks", "stats", "libraries", "jobs", "plugins", "appearance"] as const;
 
+/** Measures the section links of the administration navigation on page. */
+async function adminNavigationLayout(page: Page) {
+  return page.getByRole("navigation", { name: "Administration sections" }).evaluate((nav) => {
+    const boxes = Array.from(nav.querySelectorAll("a"), (link) => link.getBoundingClientRect());
+    const gap = Number.parseFloat(getComputedStyle(nav).columnGap) || 0;
+    return {
+      density: document.documentElement.dataset.density ?? "comfortable",
+      links: boxes.length,
+      rows: new Set(boxes.map((box) => Math.round(box.top))).size,
+      used: boxes.reduce((sum, box) => sum + box.width, 0) + gap * (boxes.length - 1),
+      width: nav.clientWidth,
+      minWidth: Math.min(...boxes.map((box) => box.width)),
+      minHeight: Math.min(...boxes.map((box) => box.height)),
+    };
+  });
+}
+
 test.describe("administration navigation", () => {
   // At the 1280 px desktop width the ten section links stay on one row
   // whichever section is active, with at least 5% of the row to spare for
-  // other fonts and translations (G34.5); each link keeps its 44 px touch
-  // target (G33.6). Developer mode adds an eleventh link that may still wrap
-  // on two pages, an accepted residual (docs/frontend-adr.md).
-  test("keeps every section on one row at desktop width", async ({ page }) => {
-    for (const section of adminSections) {
-      await page.goto("/admin/" + section);
-      await expect(page.locator("#main h1").first()).toBeVisible();
-      await settle(page);
-      const layout = await page.getByRole("navigation", { name: "Administration sections" }).evaluate((nav) => {
-        const boxes = Array.from(nav.querySelectorAll("a"), (link) => link.getBoundingClientRect());
-        const gap = Number.parseFloat(getComputedStyle(nav).columnGap) || 0;
-        return {
-          links: boxes.length,
-          rows: new Set(boxes.map((box) => Math.round(box.top))).size,
-          used: boxes.reduce((sum, box) => sum + box.width, 0) + gap * (boxes.length - 1),
-          width: nav.clientWidth,
-          minHeight: Math.min(...boxes.map((box) => box.height)),
-        };
+  // other fonts and translations (G34.5). Each link keeps its 44 px touch
+  // target in both directions and in both densities (G33.6): the compact
+  // density spaces the links by 4 px, so a short label such as "Jobs" needs
+  // the minimum width. Developer mode adds an eleventh link that may still
+  // wrap on two pages, an accepted residual (docs/frontend-adr.md).
+  for (const density of ["comfortable", "compact"] as const) {
+    test.describe(density + " density", () => {
+      test.use({ apiOptions: { density } });
+
+      test("keeps every section on one row at desktop width", async ({ page }) => {
+        for (const section of adminSections) {
+          await page.goto("/admin/" + section);
+          await expect(page.locator("#main h1").first()).toBeVisible();
+          await settle(page);
+          const layout = await adminNavigationLayout(page);
+          expect(layout.density, section + ": page density").toBe(density);
+          expect.soft(layout.links, section + ": section links").toBe(adminSections.length);
+          expect.soft(layout.rows, section + ": rows of section links").toBe(1);
+          expect.soft(layout.used / layout.width, section + ": share of the row in use").toBeLessThanOrEqual(0.95);
+          expect.soft(layout.minWidth, section + ": touch target width").toBeGreaterThanOrEqual(44);
+          expect.soft(layout.minHeight, section + ": touch target height").toBeGreaterThanOrEqual(44);
+        }
       });
-      expect.soft(layout.links, section + ": section links").toBe(adminSections.length);
-      expect.soft(layout.rows, section + ": rows of section links").toBe(1);
-      expect.soft(layout.used / layout.width, section + ": share of the row in use").toBeLessThanOrEqual(0.95);
-      expect.soft(layout.minHeight, section + ": touch target").toBeGreaterThanOrEqual(44);
-    }
-  });
+
+      test("keeps 44 px section links at phone width", async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.goto("/admin/users");
+        await expect(page.locator("#main h1").first()).toBeVisible();
+        await settle(page);
+        const layout = await adminNavigationLayout(page);
+        expect(layout.density, "page density").toBe(density);
+        expect.soft(layout.minWidth, "touch target width").toBeGreaterThanOrEqual(44);
+        expect.soft(layout.minHeight, "touch target height").toBeGreaterThanOrEqual(44);
+      });
+    });
+  }
 
   test("section links keep a visible keyboard focus indicator", async ({ page }) => {
     await page.goto("/admin/users");
