@@ -204,6 +204,94 @@ func TestSettleNFOCommitFilesResumesInterruptedExchange(t *testing.T) {
 			checkSettleObject(t, s, "movie.nfo", s.files.output, s.replacement)
 		}
 	})
+	// S2: the forward exchange displaced the original after an in-place edit
+	// (or the edit arrived through a handle still open on it) and the process
+	// died before the swap back. The edited object keeps the output name, where
+	// operators are told to look; it is never taken out of sight.
+	t.Run("forward_leftover_edited_in_place_is_kept", func(t *testing.T) {
+		s := backedUpSettleFixture(t)
+		names := s.files.plan.names()
+		swapNamesForTest(t, s.directory, names[1], "movie.nfo")
+		edited := appendInPlaceForTest(t, s.directory, names[1])
+		for _, call := range settleAndAbortForTest(s) {
+			if phase, err := call(); !errors.Is(err, ErrChanged) || phase != nfoSettleIndeterminate {
+				t.Fatal("an edited leftover was accepted", err, phase)
+			}
+			checkSettleObject(t, s, names[1], s.files.plan.target, edited)
+			checkSettleObject(t, s, "movie.nfo", s.files.output, s.replacement)
+		}
+	})
+	// S5: the same for the rollback exchange: the displaced output was edited.
+	t.Run("rollback_leftover_edited_in_place_is_kept", func(t *testing.T) {
+		s := replacedByPlainRenameForTest(t)
+		names := s.files.plan.names()
+		swapNamesForTest(t, s.directory, names[3], "movie.nfo")
+		edited := appendInPlaceForTest(t, s.directory, names[3])
+		for _, call := range settleAndAbortForTest(s) {
+			if phase, err := call(); !errors.Is(err, ErrChanged) || phase != nfoSettleIndeterminate {
+				t.Fatal("an edited leftover was accepted", err, phase)
+			}
+			checkSettleObject(t, s, names[3], s.files.output, edited)
+			checkSettleObject(t, s, "movie.nfo", s.files.rollback, s.original)
+		}
+	})
+	// S6: the rollback exchange displaced another writer's object and the
+	// process died before the swap back: it stays at the rollback name.
+	t.Run("foreign_at_rollback_name_is_kept", func(t *testing.T) {
+		s := replacedByPlainRenameForTest(t)
+		names := s.files.plan.names()
+		foreign := []byte("<movie><title>foreign</title></movie>")
+		id := replaceTargetForTest(t, s.directory, foreign)
+		swapNamesForTest(t, s.directory, names[3], "movie.nfo")
+		for _, call := range settleAndAbortForTest(s) {
+			if phase, err := call(); !errors.Is(err, ErrChanged) || phase != nfoSettleIndeterminate {
+				t.Fatal("foreign object at the rollback name accepted", err, phase)
+			}
+			checkSettleObject(t, s, names[3], id, foreign)
+			checkSettleObject(t, s, "movie.nfo", s.files.rollback, s.original)
+		}
+	})
+}
+
+// replacedByPlainRenameForTest is a settled fixture whose target is the output
+// and whose names are exactly the plain-rename result.
+func replacedByPlainRenameForTest(t *testing.T) settleFixtureState {
+	t.Helper()
+	s := settleFixture(t, 1)
+	ops := nativeNFOWriteOperations()
+	ops.exchange = nil
+	if _, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, ops); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// appendInPlaceForTest edits name in place, keeping its object.
+func appendInPlaceForTest(t *testing.T, root *os.Root, name string) []byte {
+	t.Helper()
+	file, err := root.OpenFile(name, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.WriteString("<!--edited in place-->"); err != nil || file.Close() != nil {
+		t.Fatal("in-place edit failed", err)
+	}
+	data, err := root.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func settleAndAbortForTest(s settleFixtureState) []func() (nfoSettlePhase, error) {
+	return []func() (nfoSettlePhase, error){
+		func() (nfoSettlePhase, error) {
+			return settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, nativeNFOWriteOperations())
+		},
+		func() (nfoSettlePhase, error) {
+			return abortNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, nativeNFOWriteOperations())
+		},
+	}
 }
 
 type exchangeProbe struct {

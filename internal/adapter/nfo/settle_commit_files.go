@@ -47,18 +47,23 @@ func nfoSettleEvictedName(plan nfoCommitFilePlan) string {
 // foreign or edited one is swapped back; otherwise the target is re-observed
 // right before a plain rename. It moves only planned names and backup names,
 // removes only a private name its own exchange left while that object keeps
-// its pin, never unlinks an object it did not link, and retains every witness
-// for a future cleanup protocol.
+// its pin and its expected bytes, never unlinks an object it did not link,
+// and retains every witness for a future cleanup protocol.
 // Production has no caller yet; it grants no library or job authorization.
 //
-// With ErrInvalidInput, ErrChanged, ErrFileLock or a context error, nothing
-// was modified (or this call restored what it changed): the target remains
-// the original object, or the object another writer put there, which an
-// exchange that displaced it has put back. ErrReplace before the replacement
-// also leaves the target original; after a replaced checkpoint it is returned
-// with nfoSettleReplaced, and with nfoSettleIndeterminate when an exchange
-// replaced the target but its leftover name could not be removed (a later
-// call completes that).
+// With nfoSettleUnchanged and ErrInvalidInput, ErrChanged, ErrFileLock or a
+// context error, nothing was modified (or this call restored what it
+// changed): the target remains the original object, or the object another
+// writer put there, which an exchange that displaced it has put back.
+// ErrReplace before the replacement also leaves the target original; after a
+// replaced checkpoint it is returned with nfoSettleReplaced, and with
+// nfoSettleIndeterminate when an exchange replaced the target but its leftover
+// name could not be removed (a later call completes that). A target an earlier
+// call already replaced or restored is resumed instead: nfoSettleIndeterminate
+// with ErrChanged then means that state does not verify. At most a leftover
+// name proven to be the expected object, bytes and pin included, was removed;
+// any other object (foreign, or edited in place) stays where it is for a
+// person.
 func settleNFOCommitFiles(ctx context.Context, directory *os.Root, files nfoCommitFiles, original, replacement []byte, backups int, progress nfoSettleProgress, ops nfoWriteOperations) (phase nfoSettlePhase, resultErr error) {
 	filename := files.plan.filename
 	if ctx == nil || directory == nil || backups < 0 || backups > 16 || ops.rename == nil || ops.syncDirectory == nil || !validNFOCommitProgress(files) || files.rollback == (nfoNativeIdentity{}) || !IsNFOName(filename) || strings.ContainsAny(filename, "/\\:") || strings.ContainsFunc(filename, unicode.IsControl) || len(original) == 0 || len(replacement) == 0 || int64(len(original)) > MaxAllowedBytes || int64(len(replacement)) > MaxAllowedBytes {
@@ -142,7 +147,7 @@ func settleNFOCommitFiles(ctx context.Context, directory *os.Root, files nfoComm
 	case nfoExchangeSwapped:
 		committed = true
 		// The original stays linked by its pin (and the newest backup).
-		if err := clearNFOSettleLeftovers(directory, files, lock); err != nil {
+		if err := clearNFOSettleLeftovers(directory, files, original, replacement, lock); err != nil {
 			return nfoSettleIndeterminate, ErrReplace
 		}
 		return finishNFOSettleReplaced(ctx, directory, files, original, replacement, progress, ops, lock)
@@ -196,7 +201,7 @@ func finishNFOSettleReplaced(ctx context.Context, directory *os.Root, files nfoC
 // checkpoint again.
 func resumeNFOSettleReplaced(ctx context.Context, directory *os.Root, files nfoCommitFiles, original, replacement []byte, progress nfoSettleProgress, ops nfoWriteOperations, lock *nfoFileLock) (nfoSettlePhase, error) {
 	// An exchange interrupted before its leftover link was removed.
-	if err := clearNFOSettleLeftovers(directory, files, lock); err != nil {
+	if err := clearNFOSettleLeftovers(directory, files, original, replacement, lock); err != nil {
 		return nfoSettleIndeterminate, err
 	}
 	if err := verifyNFOSettled(ctx, directory, files, original, replacement); err != nil {
@@ -220,7 +225,7 @@ func resumeNFOSettleReplaced(ctx context.Context, directory *os.Root, files nfoC
 // rolled back; only directory durability is re-established.
 func resumeNFOSettleRolledBack(ctx context.Context, directory *os.Root, files nfoCommitFiles, original, replacement []byte, ops nfoWriteOperations, lock *nfoFileLock) (nfoSettlePhase, error) {
 	// A rollback exchange interrupted before its leftover link was removed.
-	if err := clearNFOSettleLeftovers(directory, files, lock); err != nil {
+	if err := clearNFOSettleLeftovers(directory, files, original, replacement, lock); err != nil {
 		return nfoSettleIndeterminate, ErrRollback
 	}
 	if err := verifyNFORolledBack(ctx, directory, files, original, replacement); err != nil {
@@ -253,7 +258,7 @@ func rollbackNFOSettle(directory *os.Root, files nfoCommitFiles, original, repla
 	switch outcome, _ := exchangeNFOSettleTarget(directory, names[3], files.plan.filename, files.rollback, files.output, replacement, ops); outcome {
 	case nfoExchangeSwapped:
 		// The output stays linked by its pin.
-		if err := clearNFOSettleLeftovers(directory, files, lock); err != nil {
+		if err := clearNFOSettleLeftovers(directory, files, original, replacement, lock); err != nil {
 			return nfoSettleIndeterminate, ErrRollback
 		}
 	case nfoExchangeRefused, nfoExchangeIndeterminate:
@@ -496,7 +501,7 @@ func abortNFOCommitFiles(ctx context.Context, directory *os.Root, files nfoCommi
 		if !lock.check() {
 			return nfoSettleIndeterminate, ErrFileLock
 		}
-		if err := clearNFOSettleLeftovers(directory, files, lock); err != nil {
+		if err := clearNFOSettleLeftovers(directory, files, original, replacement, lock); err != nil {
 			return nfoSettleIndeterminate, err
 		}
 		if err := verifyNFOSettled(ctx, directory, files, original, replacement); err != nil {

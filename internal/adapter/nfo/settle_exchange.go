@@ -2,6 +2,7 @@ package nfo
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"io"
 	"os"
@@ -154,20 +155,29 @@ func swapBackNFOSettleTarget(directory *os.Root, staged, target string, ours *nf
 // clearNFOSettleLeftovers removes the extra private link a completed exchange
 // leaves: the original at the output name after the forward swap, or the
 // output at the rollback name after a rollback swap. A name is removed only
-// while it holds exactly that object and the object's own retained pin still
-// links it, so no object loses its last name. Any other object stays.
-func clearNFOSettleLeftovers(directory *os.Root, files nfoCommitFiles, lock *nfoFileLock) error {
+// while it holds exactly that object with exactly its expected bytes (the
+// original's or the replacement's) and the object's own retained pin still
+// links it, so no object loses its last name and an object edited in place
+// keeps the private name where a person looks for it. Any other object stays,
+// and the verification that follows refuses the state.
+func clearNFOSettleLeftovers(directory *os.Root, files nfoCommitFiles, original, replacement []byte, lock *nfoFileLock) error {
 	names := files.plan.names()
 	for _, leftover := range [2]struct {
 		name, pin string
 		id        nfoNativeIdentity
-	}{{names[1], names[0], files.plan.target}, {names[3], names[2], files.output}} {
+		data      []byte
+	}{{names[1], names[0], files.plan.target, original}, {names[3], names[2], files.output, replacement}} {
 		if _, err := directory.Lstat(leftover.name); errors.Is(err, os.ErrNotExist) {
 			continue
 		} else if err != nil {
 			return ErrChanged
 		}
-		if current, err := nativeIdentityWithin(directory, leftover.name); err != nil || current != leftover.id {
+		// Bytes and native identity are observed on one object.
+		observed, err := verifyNFOOriginal(context.Background(), directory, leftover.name, leftover.data, nil)
+		if err != nil {
+			continue
+		}
+		if current, err := nativeIdentityWithinInfo(directory, leftover.name, observed); err != nil || current != leftover.id {
 			continue
 		}
 		if pin, err := nativeIdentityWithin(directory, leftover.pin); err != nil || pin != leftover.id {
