@@ -34,7 +34,14 @@ var _ app.ItemImageFileReader = (*ItemImageFileDescriber)(nil)
 // file is domain.ErrImageUnsupported the same way. It runs under
 // the processor's admission (a full processor is domain.ErrImageBusy at
 // once), deadline and shared work budget.
-func (p *Processor) DescribeItemImageFile(ctx context.Context, value domain.ItemImage) (content domain.ItemImageContent, err error) {
+func (p *Processor) DescribeItemImageFile(ctx context.Context, value domain.ItemImage) (domain.ItemImageContent, error) {
+	return p.describeItemImageFile(ctx, value, nil)
+}
+
+// describeItemImageFile is DescribeItemImageFile that also sets *admitted
+// once the read holds a processor slot, so a caller waiting for a slot can
+// tell a deadline that passed before admission from one that cut a read.
+func (p *Processor) describeItemImageFile(ctx context.Context, value domain.ItemImage, admitted *bool) (content domain.ItemImageContent, err error) {
 	if p == nil || ctx == nil {
 		return content, domain.ErrInvalid
 	}
@@ -56,6 +63,9 @@ func (p *Processor) DescribeItemImageFile(ctx context.Context, value domain.Item
 		return content, err
 	}
 	defer p.release()
+	if admitted != nil {
+		*admitted = true
+	}
 	operation, cancel := context.WithTimeout(ctx, p.options.Timeout)
 	defer cancel()
 	stopLifetime := context.AfterFunc(p.lifetime, cancel) //nolint:contextcheck // the processor lifetime also cancels the read
@@ -116,6 +126,8 @@ type ItemImageFileDescriber struct {
 	processor *Processor
 	deadline  time.Duration
 	busyWait  time.Duration
+	// wait sleeps between admission attempts; nil means waitFetch.
+	wait func(context.Context, time.Duration) error
 }
 
 // NewItemImageFileDescriber reads through processor. No image store is
@@ -132,18 +144,33 @@ func (d *ItemImageFileDescriber) DescribeItemImageFile(ctx context.Context, file
 	if d == nil || ctx == nil {
 		return domain.ItemImageContent{}, domain.ErrInvalid
 	}
+	wait := d.wait
+	if wait == nil {
+		wait = waitFetch
+	}
 	attempt, cancel := context.WithTimeout(ctx, d.deadline)
 	defer cancel()
+	sawBusy := false
 	for {
-		content, err := d.processor.DescribeItemImageFile(attempt, file)
-		if errors.Is(err, domain.ErrImageBusy) && waitFetch(attempt, d.busyWait) == nil {
-			continue
+		admitted := false
+		content, err := d.processor.describeItemImageFile(attempt, file, &admitted)
+		if errors.Is(err, domain.ErrImageBusy) {
+			sawBusy = true
+			if wait(attempt, d.busyWait) == nil {
+				continue
+			}
 		}
 		if err == nil || errors.Is(err, domain.ErrConflict) {
 			return content, err
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return domain.ItemImageContent{}, ctxErr
+		}
+		// The deadline can pass between a wait ending and the next
+		// admission attempt. The file never got a slot, so it is busy,
+		// not a read that ran out of time.
+		if sawBusy && !admitted && attempt.Err() != nil {
+			return domain.ItemImageContent{}, &domain.ImageFetchFailure{Reason: domain.ImageFetchBusy}
 		}
 		return domain.ItemImageContent{}, fileFailure(err, file)
 	}
