@@ -1,3 +1,35 @@
+## 2026-11-29 Claude 接續：第 15 階段（上線前關鍵缺陷清零，S15-1～S15-5）
+
+**範圍。** 依派工清掉 5 個 P0、2 個 P1、9 個 P2、E22（go1.27.4）與管理頁導覽版面。每個缺陷先寫回歸測試，在未修正的程式上確認失敗，修正後通過，再暫時還原修正確認測試重新失敗（反向驗證）。開發端只在雲端 Linux（PostgreSQL 16 UTF-8、`JELEE_REQUIRE_INTEGRATION=true`）驗證；Windows、真實客戶端、NAS 與長測都沒有跑，已登記到驗證清單（B36–B38、C58–C59、D63–D64、E23–E24、F2）。追溯矩陣各子項狀態不變（24 完成、312 部分完成）。
+
+**疊接 PR（#138 ← #139 ← #140 ← #141 ← #142 ← 收尾 PR）。**
+- S15-1 #138（P0-1，G40.5、G40.11、G42.4）：`originals/` 是唯一副本，不再以 LRU 淘汰、重啟時不刪除，超過軟上限或有損壞檔只記 WARN（`7e039d7d8d`、`b3ce58668c`）；損壞原圖移到 `tmp/corrupt-*` 隔離；繪製 local／nfo 圖片不再把媒體庫檔案複製進原圖區（`7b37e918f3`）；背景工作 `image_original_sweep`（每個實例每 6 小時）依資料庫引用分兩階段回收：24 小時內沒有寫入或認領的未引用原圖移到 `released/`，7 天內重新被引用就移回，滿 7 天且刪除前再查一次仍無引用才刪除；資料庫一列圖片都沒有時整輪暫停並記 WARN（`d8f47ca9b3`、`1747885bf9`、`0862ba30e7`）。新增釋放、移回、回收指標（`7f103d396d`）；目錄落盤失敗不再回報成功（`dc38863aa6`）。降版注意事項見 [圖片資產](image-assets.md)「存储」。
+- S15-2 #139（P0-2、P0-3、P0-4、P1-1、P2-9）：`ProductName`／`/System/Ping` 改回上游協定常數 `Jellyfin Server`（`817634f782`，ADR 0014）；Kotlin SDK 1.8.12 的必填成員補齊並以 SDK 模型表檢查全部黃金檔（`6edf9b9407`）；直投、字幕、音軌、附件與圖片接受會話綁定的短效票據 `jt1`（來源票據有效 12–24 小時、圖片票據 24–48 小時；`a8bedaa03b`、`b63e17290f`，ADR 0015），Android TV 不帶 Authorization 的重放回 206／200，過期、竄改與撤銷後一律 401；停用開關 `compatDeliveryTickets`／`JELEE_COMPAT_DELIVERY_TICKETS` 預設開啟（`da4e495a15`）；上游 SDK 預設的 `enableAudioVbrEncoding=true` 不再當成轉換要求（`eb8b83507d`）；新增 `/Shows/{id}/Seasons`、`/Shows/{id}/Episodes`（`seasonId`）、`/Shows/NextUp` 與 `/Items/Latest`，條目帶 `IndexNumber`／`ParentIndexNumber`／`SeriesId`，單集依季集編號排序（`f81f7f3997`、`efd450350f`）；DeviceProfile 的直接播放清單不再因原始項數超過 32 而整份判為不支援，改為依宣告順序讀前 64 個不同標記，其餘只計數並以白名單欄位記錄（`b792e4bd12`）。審查另找到並修正被隱藏單集的加入時間外洩（`b923d93e1c`）。票據另做一輪資安審查（偽造、重放、撤銷、只帶票據能否觸及 JSON 或寫入路由、日誌與快取標頭），沒有發現漏洞；修正 3 項次要問題：關閉票據時圖片 tag 恢復與引入票據之前相同（`ac04538564`），補上 AdditionalParts 分片票據與逐條走訪全部相容路由的回歸測試（`50486f0993`、`b05b5b6e21`）。
+- S15-3 #140（P0-5、P1-2、P2-1～P2-5，遷移 000117）：遷移 000117 `job_delete_guards` 把刪除守衛改為每條語句一次，級聯刪除不再逐列檢查（`53c9e19d4e`）；任務歷史裁剪移出所有領取、結束、提交、取消與釋放的熱路徑，改由每個實例的背景工作 `job_history_trim` 在佇列鎖之外逐一刪除（`c6e98727b1`）；重掃中斷目錄改為每次呼叫一個有界交易，未清完回 `ErrScanRestartPending` 由 worker 立即再呼叫（`1e4655f60c`、`0f9bd55e77`）；已卡死環境的修復 SQL 見 [任務 API](jobs-api.md#已卡死环境的处置)（`fee3aab82b`）。10 萬列盤點離開歷史視窗後，提交、領取、結束與取消都在 1 秒內（`TestJobHistoryLargeTrimLeavesQueueUsable`）。另修：NFO 寫回被關窗或停機中斷時不再卡在 running（P1-2，`231bb53f1f`）、一致性檢查執行列受任務租約圍欄（P2-1，`8acc8e135c`）、關窗與匯出讓出同時發生（P2-2，`45a8aba028`）、過期回收走匯出子任務並記錄 `job.finished` 稽核與 `scan.failed` webhook（P2-3，`188a377d1f`）、內嵌封面先釋放 I/O 配額再取色（P2-4，`234ec2585e`）、接受元資料待確認改為單一條件交易（P2-5，`2a6a8ad3a1`）。背景工作種類現為 6 種。
+- S15-4 #141（P2-6～P2-8）：鎖旁檔以 `openat(O_NOFOLLOW)` 開啟，不跟隨也不經符號連結建立（`f188fd9276`；Go 的 `os.Root.OpenFile` 對根內符號連結一律跟隨，不能用）；暫存副本恢復原檔的權限位元與 best-effort 擁有者，原檔帶 POSIX ACL 或副本繼承目錄預設 ACL 時群組不因 mask 擴大（`9233bf588f` 等）；Linux 以 `renameat2(RENAME_EXCHANGE)` 結算並核對換出物件，不符即換回，不支援時退回一般 rename 並在前一刻重核（`50e665bbef`）；建立目標的回滾改以 `RENAME_NOREPLACE` 移到私有名稱再核對（`4ed31f4509`，同類既有競態）。當機狀態表與降版注意事項見 [NFO 結算](nfo-commit-settlement.md)。
+- S15-5 #142（E22、管理頁導覽）：工具鏈升到 go1.27.4（`0e8a4e7dc1`），四個平台官方壓縮包的 SHA256 已逐一與 go.dev 核對、`golang:1.27.4-alpine3.24` 的索引摘要已向 registry 查證，`tools/vulncheck/accepted.json` 的 15 條全部移除（`make vuln-check`：Go 實際呼叫 0、接受 0）；新版 `cmd/cover` 計數方式不同，`internal/adapter/http` 與 `legacyignore` 的覆蓋率門檻改為 81／88。管理頁區段導覽在桌面寬度維持一行、緊湊密度下仍是 44 px 觸控寬度（`6eeb0ea3dd`、`a2948cb913`）。12 張桌面管理頁視覺基線取自 CI 構件 `web-e2e-46259590484`（`11b8ebd09f`）：構件中的 expected 與原基線逐位元組相同，逐張比對差異都從區段導覽列開始（原本換成兩行的 5 頁改為一行、下方內容上移；`admin-users` 原本就是一行，只有導覽列本身改變），並目視核對過。另修 Windows CI 抓到的測試問題：`scripts/run-go.ps1` 把 TMP 設成 `"$cache/tmp"`，使 `t.TempDir()` 不是乾淨路徑（`6156a722fa`）。
+- 收尾 PR：本段、追溯矩陣、進度摘要、驗證清單與 lint 基線（linux 1,753→1,751、windows 1,746→1,744，第 15 階段順帶修掉的條目）。
+
+**順帶修的開發工具缺陷。** `tools/gitignore-check` 在 pre-commit hook 裡建立暫存倉庫時繼承了 hook 的 `GIT_DIR`；在連結的 worktree 中，這會把共用的 `.git/config` 寫成 `core.bare=true`，主 checkout 從此無法使用。現在會清除全部 `GIT_*` 環境變數（`490387d8eb`），其他工具測試的暫存倉庫也一併隔離（`493b4d2b57`）。已經被寫壞的 clone，把 `.git/config` 的 `core.bare` 改回 `false` 即可（若有殘留的 `core.worktree` 一併移除）。
+
+**驗證。** 每個分支都跑過 `make lint` 與 Windows lint（0 新增）、不連 PG 的 `./...`、觸及套件的 `-race` 與真 PG 測試、`make coverage-check`、品質門禁，以及 `commit-lint`、`secret-scan-range`、`naming-guard`、`migrationlock`；S15-5 另跑 web-types／web-lint／web-test／web-build／web-budget 與 Playwright 功能 e2e（43 個全部通過）。每個分支都經過至少兩位獨立審查（S15-1、S15-3、S15-4 各 2–3 輪，S15-2 另有一輪票據資安審查），確認的問題都以新提交修正並補回歸測試。
+
+**後續（本階段沒有處理）。**
+1. G48.3（既有）：瀏覽回應的 `ParentId` 取原始父連結。單集依自身的允許規則可見、而影集被隱藏時，`/Items/{id}`、`Fields=ParentId` 與合集成員會露出被隱藏的季或影集 ID。
+2. G10.5（既有）：相容層的 `reasons`、`streams`、`reason` 與原生播放的 `sources`、`unsupported`、`reasons` 等日誌欄位，在正式環境的遮罩下記成 `[redacted]`，診斷時看不到原因。
+3. 圖片存放區與資料庫的綁定（存放區 ID），用來分辨「換了一個新資料庫」與「圖片列被清空」；目前兩者都只會讓引用回收整輪暫停。
+4. 存放區執行中被複製進 `originals/` 的原圖，容量計數要到下次啟動才計入。
+5. `internal/adapter/http` 的覆蓋率在新版 `cmd/cover` 下是 83.1%，低於 85% 的關鍵目標。
+6. 元資料刷新的殘餘競態（自動套用與拒絕、接受與自動套用的重試）已在文件記錄，沒有改。
+7. 管理員在 1280 px 寬度時主頁首換成兩行（[前端 ADR](frontend-adr.md)「後續」）。
+8. 歷史裁剪刪大任務期間，新建立的引用要等它的刪除提交；級聯超過 1.5 秒時，該請求以 503 `not_ready` 失敗並可重試（[任務 API](jobs-api.md)）。
+9. `internal/adapter/probe` 的 `TestLinuxConcurrentSourceReplacementCannotOpenOutsideRoot` 在本機負載約 15 時偶發「替換競態未觸發」失敗（本階段沒有改 probe，單獨重跑 30／30 通過），屬既有測試的脆弱性，應等至少一次交換發生後才結束迴圈。
+10. 相容層串流請求同時帶 `mediaSourceId` 與 `MediaSourceId` 且值不同時，依 map 走訪順序回 200 或 401（不會交出票據以外的來源，但同一請求的結果不固定）；應明確拒絕重複參數。
+
+**接續。** (1) PR 依疊接順序以一般 merge 合併（不可 squash）；(2) 擁有者：A1、A2，以及 B36–B38、C58–C59、D63–D64、E23、E24；F2 只在已卡死的環境需要。
+
+---
+
 ## 2026-11-28 Claude 接續：第 14 階段（S0 收尾 PR 鏈與 S14-1～S14-7）
 
 **PR 鏈（S0）。** #112 先前 CI 失敗的 `test-race-postgres-shard SHARD=2/4` 在雲端 PG 16 連跑兩次都通過（s13 鏈尾 224 測試 1335 秒、#112 精確 head 220 測試 2202 秒），10/31 的失敗沒有重現，未找到真 bug。2026-11-28 重跑時 CI 在 `bootstrap-runtime`／`bootstrap-matroska` 失敗，根因是 Debian 13 當天的點版本把釘選的 zlib1g、libssl3t64、libcurl4t64、libpng16-16t64 從 deb.debian.org pool 移除（CDN 節點逐步同步，所以先是間歇性 HTTPError、之後 404）。修法都推到 #112：`runtime-tools` 失敗時印原因碼、對暫時性錯誤整輪重試；`matroska-tools`、`ocr-tools` 支援 `mirrorURLs`；全部 63 個 Debian 釘選檔加上實際下載比對過 SHA-256 的 snapshot.debian.org 鏡像；`.tools` 快取鍵改 `jelee-tools-v2-` 前綴（見[CI 並行控制](ci-concurrency.md)）。A5 視覺基線取自 #112 CI run 46185749679 的產物（只含四頁、14 張更新）後 CI 全綠，#112 以 merge commit 合入 master（`c449ded146`）。master 合回鏈尾 `feat/s13-wrapup` 時另修兩個在 CI 負載下才出現的失敗：字幕 OCR 在快取未命中與排入之間的真競態（`17a0db75de`，重複計入完成）、訪客語句數測試跨分鐘邊界時重測（`7f1752655d`，產品行為符合 G48.6）。鏈尾 #129 CI（run 46197099045，head `17a0db75de`）全綠後，#113～#129 依序以 merge commit 合入 master（#113 `4c79567322` … #129 `571167d9c2`）。中間分支因各自缺 #112 的修正，合併前由前一個分支依序 merge 進來（只有 `CHANGELOG.md` 同位置新增條目與 `feat/s13-guards` 的 `Makefile` `.PHONY` 行衝突，前者兩邊條目都保留、後者兩個目標都保留）；最後的 `feat/s13-wrapup` 與 `17a0db75de` 的樹逐位元相同（`git diff` 為空），master 現在的樹即 CI 全綠的那棵。中間分支這些 merge 觸發的重跑在合併後取消，未逐一等完。

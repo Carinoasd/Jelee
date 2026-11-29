@@ -85,6 +85,8 @@
 
 第 14 階段收尾再執行一次 `make lint-baseline-prune`（S14-5 順手修掉的一條）：linux 1753、windows 1746。
 
+第 15 階段收尾再執行一次（S15-2 為 `internal/adapter/postgres/catalog_browse.go` 的 `Store.BrowseItems`、`Store.GetBrowseItem` 補上說明註解，消掉 revive `exported` 兩條）：linux 1751、windows 1744。
+
 優先順序：G115 與正式碼 errcheck 先清，再處理 revive `exported`。每批修正後執行 `make lint-baseline-prune` 並提交縮小後的基線。
 
 ## 覆蓋率棘輪
