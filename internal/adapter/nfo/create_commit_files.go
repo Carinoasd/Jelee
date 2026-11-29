@@ -19,7 +19,9 @@ var ErrTargetAppeared = errors.New("nfo_target_appeared")
 // A create has no original and no rollback object. It stages the replacement as
 // the token's output (and one pin of it), then settles by linking the output to
 // the absent target name. The target name is created by link(2) alone: the link
-// fails when the name exists, so no existing object can be replaced.
+// fails when the name exists, so no existing object can be replaced. Undoing
+// the link takes the name away only from the token's own unchanged output:
+// see rollbackNFOCreate.
 
 // nfoCreateFilesSound is the plan of a create: version 2, no target identity.
 func nfoCreateFilesSound(files nfoCommitFiles) bool {
@@ -280,16 +282,21 @@ func verifyNFOCreated(ctx context.Context, directory *os.Root, files nfoCommitFi
 
 // settleNFOCreateFiles links the staged output to the absent target. backedUp
 // tells that the durable phase 1 exists: only then may the target already be
-// the output (a link of an earlier call). The target is never opened for
-// writing, renamed over or removed here except through rollbackNFOCreate, and
-// that only for the token's own output.
+// the output (a link of an earlier call), and only then may a rollback of an
+// earlier call have left the output at the rollback name, which is removed
+// first (clearNFOCreateLeftover). The target is never opened for writing,
+// renamed over or removed here except through rollbackNFOCreate, and that
+// only for the token's own output.
 //
 // ErrTargetAppeared means the name exists as another object (found before or
 // refused by the link): nothing was changed. With ErrInvalidInput, ErrChanged,
 // ErrFileLock, a context error or ErrReplace before the link nothing was
-// created and the target is still absent. After the link a failure is undone
-// by rollbackNFOCreate (ErrRolledBack) or leaves an indeterminate target
-// (ErrRollback, ErrChanged) that needs a person.
+// created and the target is still absent; nfoSettleIndeterminate with
+// ErrChanged before anything else means an object at the rollback name that
+// is not exactly the output (one an interrupted rollback moved aside, or the
+// output edited in place), kept for a person. After the link a failure is
+// undone by rollbackNFOCreate (ErrRolledBack) or leaves an indeterminate
+// target (ErrRollback, ErrChanged) that needs a person.
 func settleNFOCreateFiles(ctx context.Context, directory *os.Root, files nfoCommitFiles, replacement []byte, backedUp bool, progress nfoSettleProgress, ops nfoWriteOperations) (phase nfoSettlePhase, resultErr error) {
 	if ctx == nil || directory == nil || ops.link == nil || ops.syncDirectory == nil || !nfoCreateFilesSound(files) || len(replacement) == 0 || int64(len(replacement)) > MaxAllowedBytes {
 		return nfoSettleUnchanged, ErrInvalidInput
@@ -308,6 +315,12 @@ func settleNFOCreateFiles(ctx context.Context, directory *os.Root, files nfoComm
 	}()
 	if current, err := nativeIdentityWithin(directory, "."); err != nil || current != files.plan.parent {
 		return nfoSettleUnchanged, ErrChanged
+	}
+	// A rollback follows a link, so only after phase 1.
+	if backedUp {
+		if err := clearNFOCreateLeftover(directory, files, replacement, lock); err != nil {
+			return nfoSettleIndeterminate, err
+		}
 	}
 	state, err := observeNFOCreateTarget(directory, files.plan.filename, files.output)
 	if err != nil {
@@ -365,10 +378,10 @@ func settleNFOCreateFiles(ctx context.Context, directory *os.Root, files nfoComm
 	}
 	// After the link, cancellation cannot skip durable commit or rollback.
 	if err := ops.syncDirectory(directory); err != nil {
-		return rollbackNFOCreate(directory, files, replacement, ops) //nolint:contextcheck // cleanup after an irrevocable step must finish even when the caller's context is cancelled
+		return rollbackNFOCreate(directory, files, replacement, ops, lock) //nolint:contextcheck // cleanup after an irrevocable step must finish even when the caller's context is cancelled
 	}
 	if err := verifyNFOCreated(context.Background(), directory, files, replacement); err != nil { //nolint:contextcheck // cleanup after an irrevocable step must finish even when the caller's context is cancelled
-		return rollbackNFOCreate(directory, files, replacement, ops) //nolint:contextcheck // cleanup after an irrevocable step must finish even when the caller's context is cancelled
+		return rollbackNFOCreate(directory, files, replacement, ops, lock) //nolint:contextcheck // cleanup after an irrevocable step must finish even when the caller's context is cancelled
 	}
 	if progress != nil {
 		if err := progress(ctx, nfoSettleReplaced); err != nil {
@@ -398,11 +411,19 @@ func resumeNFOCreated(ctx context.Context, directory *os.Root, files nfoCommitFi
 	return nfoSettleReplaced, nil
 }
 
-// rollbackNFOCreate removes the target name only while it is provably the
-// token's output: the same native identity and exactly the replacement bytes.
-// An object that was replaced or edited in place is left alone (ErrChanged).
-// The caller holds the native lock. Output and pin remain for cleanup.
-func rollbackNFOCreate(directory *os.Root, files nfoCommitFiles, replacement []byte, ops nfoWriteOperations) (nfoSettlePhase, error) {
+// rollbackNFOCreate takes the target name away only from the token's output:
+// the same native identity and exactly the replacement bytes. An object that
+// was replaced or edited in place is left at the name (ErrChanged). Where the
+// filesystem supports it (Linux renameat2 RENAME_NOREPLACE) the target is
+// moved to the token's rollback name, which a create never uses, so whatever
+// holds the target at that instant moves instead of being unlinked; it is
+// unlinked there only while it is that unchanged output, and anything else is
+// moved back (ErrChanged) or, when the target was taken again meanwhile, kept
+// at the rollback name (ErrRollback). Elsewhere identity and bytes of the
+// target are observed again right before its removal, which leaves a window
+// of a few system calls. The caller holds the native lock. Output and pin
+// remain for cleanup.
+func rollbackNFOCreate(directory *os.Root, files nfoCommitFiles, replacement []byte, ops nfoWriteOperations, lock *nfoFileLock) (nfoSettlePhase, error) {
 	filename := files.plan.filename
 	if current, err := nativeIdentityWithin(directory, filename); err != nil || current != files.output {
 		return nfoSettleIndeterminate, ErrChanged
@@ -410,8 +431,31 @@ func rollbackNFOCreate(directory *os.Root, files nfoCommitFiles, replacement []b
 	if _, err := verifyNFOOriginal(context.Background(), directory, filename, replacement, nil); err != nil {
 		return nfoSettleIndeterminate, ErrChanged
 	}
-	if err := directory.Remove(filename); err != nil {
-		return nfoSettleIndeterminate, ErrRollback
+	if ops.beforeUnlink != nil {
+		ops.beforeUnlink(directory)
+	}
+	switch outcome, err := moveAsideNFOCreateTarget(directory, filename, files.plan.names()[3], files.output, replacement, ops); outcome {
+	case nfoExchangeSwapped:
+		// Only the unchanged output left the target; drop its extra name.
+		if err := clearNFOCreateLeftover(directory, files, replacement, lock); err != nil {
+			return nfoSettleIndeterminate, ErrRollback
+		}
+	case nfoExchangeRefused, nfoExchangeIndeterminate:
+		return nfoSettleIndeterminate, err
+	default:
+		// No rename that refuses an existing name: the removal cannot tell
+		// what it removes, so right before it the target must still be the
+		// output holding exactly the bytes written (observed on one object).
+		observed, err := verifyNFOOriginal(context.Background(), directory, filename, replacement, nil)
+		if err != nil {
+			return nfoSettleIndeterminate, ErrChanged
+		}
+		if current, err := nativeIdentityWithinInfo(directory, filename, observed); err != nil || current != files.output {
+			return nfoSettleIndeterminate, ErrChanged
+		}
+		if err := directory.Remove(filename); err != nil {
+			return nfoSettleIndeterminate, ErrRollback
+		}
 	}
 	if err := ops.syncDirectory(directory); err != nil {
 		return nfoSettleIndeterminate, ErrRollback
@@ -423,10 +467,12 @@ func rollbackNFOCreate(directory *os.Root, files nfoCommitFiles, replacement []b
 }
 
 // abortNFOCreateFiles concludes a create without linking. An absent target
-// stays absent, the token's own unchanged output is unlinked from the target
-// name, and anything else (a foreign object, or the output edited in place) is
-// refused with ErrChanged and left untouched. It returns nfoSettleRolledBack
-// with nil once the target is not the token's output.
+// stays absent, the token's own unchanged output is taken away from the target
+// name (rollbackNFOCreate), and anything else (a foreign object, or the output
+// edited in place) is refused with ErrChanged and left untouched. A rollback
+// name an interrupted rollback left is removed first while it holds the
+// unchanged output, and refused otherwise. It returns nfoSettleRolledBack with
+// nil once the target is not the token's output.
 func abortNFOCreateFiles(ctx context.Context, directory *os.Root, files nfoCommitFiles, replacement []byte, ops nfoWriteOperations) (phase nfoSettlePhase, resultErr error) {
 	if ctx == nil || directory == nil || ops.syncDirectory == nil || !nfoCreateFilesSound(files) || len(replacement) == 0 || int64(len(replacement)) > MaxAllowedBytes {
 		return nfoSettleUnchanged, ErrInvalidInput
@@ -446,6 +492,9 @@ func abortNFOCreateFiles(ctx context.Context, directory *os.Root, files nfoCommi
 	if current, err := nativeIdentityWithin(directory, "."); err != nil || current != files.plan.parent {
 		return nfoSettleIndeterminate, ErrChanged
 	}
+	if err := clearNFOCreateLeftover(directory, files, replacement, lock); err != nil {
+		return nfoSettleIndeterminate, err
+	}
 	state, err := observeNFOCreateTarget(directory, files.plan.filename, files.output)
 	if err != nil {
 		return nfoSettleIndeterminate, err
@@ -461,10 +510,97 @@ func abortNFOCreateFiles(ctx context.Context, directory *os.Root, files nfoCommi
 		if !lock.check() {
 			return nfoSettleIndeterminate, ErrFileLock
 		}
-		if phase, err := rollbackNFOCreate(directory, files, replacement, ops); phase != nfoSettleRolledBack { //nolint:contextcheck // cleanup after an irrevocable step must finish even when the caller's context is cancelled
+		if phase, err := rollbackNFOCreate(directory, files, replacement, ops, lock); phase != nfoSettleRolledBack { //nolint:contextcheck // cleanup after an irrevocable step must finish even when the caller's context is cancelled
 			return phase, err
 		}
 		return nfoSettleRolledBack, nil
 	}
 	return nfoSettleIndeterminate, ErrChanged
+}
+
+// moveAsideNFOCreateTarget moves the target to aside, a private name, through
+// ops.noReplaceRename while the output is held: only the object at the target
+// at that instant moves, and nothing is unlinked or replaced. The moved object
+// must be the held output, unchanged; anything else (another writer's object
+// of any type, or the output edited in place) is moved back. Outcomes are
+// decided by the observed names, never by the reported error.
+func moveAsideNFOCreateTarget(directory *os.Root, target, aside string, output nfoNativeIdentity, replacement []byte, ops nfoWriteOperations) (nfoExchangeOutcome, error) {
+	if ops.noReplaceRename == nil {
+		return nfoExchangeUnavailable, nil
+	}
+	ours, err := holdNFOObject(directory, target, output)
+	if err != nil {
+		return nfoExchangeRefused, ErrChanged
+	}
+	defer ours.close()
+	moveErr := ops.noReplaceRename(directory, target, aside)
+	switch {
+	case ours.at(directory, target):
+		// Unsupported filesystem, sandbox, an occupied private name or a
+		// transient failure: nothing moved.
+		return nfoExchangeUnavailable, moveErr
+	case ours.at(directory, aside):
+		if ours.holds(replacement) {
+			return nfoExchangeSwapped, nil
+		}
+		// Edited in place after its verification: put it back.
+		return moveBackNFOCreateTarget(directory, target, aside, ours.at, ops)
+	}
+	moved, err := directory.Lstat(aside)
+	if errors.Is(err, fs.ErrNotExist) {
+		// The target changed before the move took effect, if it did: nothing
+		// of this token is left to take away.
+		return nfoExchangeRefused, ErrChanged
+	}
+	if err != nil {
+		return nfoExchangeIndeterminate, ErrRollback
+	}
+	// Another object was at the target when the name moved. A regular file is
+	// held so that the move back is proven exactly; any other entry (a
+	// symlink, say) is compared by its directory entry.
+	if foreign, err := holdNFOObject(directory, aside, nfoNativeIdentity{}); err == nil {
+		defer foreign.close()
+		return moveBackNFOCreateTarget(directory, target, aside, foreign.at, ops)
+	}
+	return moveBackNFOCreateTarget(directory, target, aside, func(directory *os.Root, name string) bool {
+		current, err := directory.Lstat(name)
+		return err == nil && os.SameFile(moved, current)
+	}, ops)
+}
+
+// moveBackNFOCreateTarget returns the moved object to the target, never
+// replacing what may be there now. The step is refused (nothing removed) only
+// when that object is observed back at the target with the private name free
+// again; otherwise it stays at the private name for recovery or a person.
+func moveBackNFOCreateTarget(directory *os.Root, target, aside string, movedAt func(*os.Root, string) bool, ops nfoWriteOperations) (nfoExchangeOutcome, error) {
+	_ = ops.noReplaceRename(directory, aside, target)
+	if _, err := directory.Lstat(aside); errors.Is(err, fs.ErrNotExist) && movedAt(directory, target) {
+		return nfoExchangeRefused, ErrChanged
+	}
+	return nfoExchangeIndeterminate, ErrRollback
+}
+
+// clearNFOCreateLeftover removes the rollback name that a rollback interrupted
+// after it moved the target aside leaves, only while it holds the token's
+// output with exactly the replacement bytes (output and pin keep the object).
+// Any other object there (another writer's object the move displaced, or the
+// output edited in place) is kept and refused with ErrChanged: a person
+// decides, and cleanup never removes it either.
+func clearNFOCreateLeftover(directory *os.Root, files nfoCommitFiles, replacement []byte, lock *nfoFileLock) error {
+	aside := files.plan.names()[3]
+	if _, err := directory.Lstat(aside); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return ErrChanged
+	}
+	if !nfoNameHolds(directory, aside, files.output, replacement) {
+		return ErrChanged
+	}
+	if !lock.check() {
+		return ErrFileLock
+	}
+	if err := directory.Remove(aside); err != nil {
+		return ErrReplace
+	}
+	return nil
 }

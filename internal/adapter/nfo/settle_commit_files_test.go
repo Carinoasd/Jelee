@@ -172,6 +172,10 @@ func TestSettleNFOCommitFilesFailuresBeforeRenameRestoreBackups(t *testing.T) {
 			defer cancel()
 			failed := errors.New("owned injected failure")
 			ops := nativeNFOWriteOperations()
+			if phase == "target_rename" {
+				// This case injects the plain rename of the target.
+				ops.exchange = nil
+			}
 			base := ops
 			ops.rename = func(root *os.Root, from, to string) error {
 				if phase == "evict_rename" && to == nfoSettleEvictedName(s.files.plan) || phase == "shift_rename" && from == nfoBackupName("movie.nfo", 0) && to == nfoBackupName("movie.nfo", 1) || phase == "target_rename" && to == "movie.nfo" {
@@ -233,6 +237,7 @@ func TestSettleNFOCommitFilesPartialUndoNeverLosesBackups(t *testing.T) {
 	before := settleSnapshot(t, s)
 	failed := errors.New("owned injected failure")
 	ops := nativeNFOWriteOperations()
+	ops.exchange = nil // the failure is injected into the plain target rename
 	base := ops
 	ops.rename = func(root *os.Root, from, to string) error {
 		// Fail the target rename and the reversal of the oldest shift.
@@ -272,6 +277,7 @@ func TestSettleNFOCommitFilesFailuresAfterRenameRollBack(t *testing.T) {
 			names := s.files.plan.names()
 			failed := errors.New("owned injected failure")
 			ops := nativeNFOWriteOperations()
+			ops.exchange = nil // these cases inject the plain target rename
 			base := ops
 			targetRenames := 0
 			ops.rename = func(root *os.Root, from, to string) error {
@@ -494,4 +500,58 @@ func TestSettleNFOCommitFilesRejectsInvalidInput(t *testing.T) {
 		}
 	}
 	checkSettleObject(t, s, "movie.nfo", s.files.plan.target, s.original)
+}
+
+// P2-7: without an exchange (Windows, BSD, macOS, or a filesystem without
+// RENAME_EXCHANGE) the plain rename cannot tell what it replaces. The target
+// is re-observed right before it, so another writer's object put there after
+// the last verification is refused and kept, never replaced.
+func TestSettleNFOCommitFilesFallbackRechecksTheTargetBeforeTheRename(t *testing.T) {
+	s := settleFixture(t, 1)
+	names := s.files.plan.names()
+	foreign := []byte("<movie><title>foreign writer</title></movie>")
+	ops := nativeNFOWriteOperations()
+	ops.exchange = nil
+	raced, targetRenames := 0, 0
+	var foreignID nfoNativeIdentity
+	ops.beforeReplace = func(root *os.Root) {
+		raced++
+		if err := root.WriteFile("foreign.tmp", foreign, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := root.Rename("foreign.tmp", "movie.nfo"); err != nil {
+			t.Fatal(err)
+		}
+		id, err := nativeIdentityWithin(root, "movie.nfo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		foreignID = id
+	}
+	rename := ops.rename
+	ops.rename = func(root *os.Root, from, to string) error {
+		if to == "movie.nfo" {
+			targetRenames++
+		}
+		return rename(root, from, to)
+	}
+	phase, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, func(_ context.Context, reached nfoSettlePhase) error {
+		if reached == nfoSettleReplaced {
+			t.Fatal("a foreign target was replaced")
+		}
+		return nil
+	}, ops)
+	if !errors.Is(err, ErrChanged) || phase != nfoSettleUnchanged || raced != 1 || targetRenames != 0 {
+		t.Fatal("the fallback rename did not refuse a changed target", err, phase, raced, targetRenames)
+	}
+	checkSettleObject(t, s, "movie.nfo", foreignID, foreign)
+	checkSettleObject(t, s, names[1], s.files.output, s.replacement)
+	checkSettleObject(t, s, names[0], s.files.plan.target, s.original)
+	// The rotation was undone: the old backup is back at the newest name.
+	if data, err := s.directory.ReadFile(nfoBackupName("movie.nfo", 0)); err != nil || string(data) != "owned old backup 0" {
+		t.Fatal("rotation not undone after the refusal")
+	}
+	if _, err := s.directory.Lstat(nfoSettleEvictedName(s.files.plan)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the eviction name was left after the refusal")
+	}
 }

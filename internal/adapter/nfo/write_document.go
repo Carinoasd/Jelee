@@ -29,16 +29,43 @@ type nfoWriteOperations struct {
 	submitted     func()
 	// created runs right after a create stages its exclusively created output,
 	// before anything is written to it. Only tests set it, to interrupt there.
-	created            func()
+	created func()
+	// chown and chmod restore the original owner and permission bits on a
+	// staged copy through its open handle (fchown(2), fchmod(2)). nil skips
+	// the restoration; only tests replace them, to simulate missing privilege.
+	chown func(*os.File, int, int) error
+	chmod func(*os.File, os.FileMode) error
+	// exchange atomically swaps two names of the held directory
+	// (renameat2(RENAME_EXCHANGE) on Linux; nil elsewhere). nil, or an error
+	// that moved nothing, selects the plain rename of the target.
+	exchange func(*os.Root, string, string) error
+	// noReplaceRename renames a name of the held directory to an absent name
+	// and fails when that name exists (renameat2(RENAME_NOREPLACE) on Linux;
+	// nil elsewhere). A create rollback moves the target aside with it; nil,
+	// or an error that moved nothing, selects the removal of the target.
+	noReplaceRename func(*os.Root, string, string) error
+	// beforeReplace runs right after the last verification of a settlement,
+	// before its forward step exchanges or renames the target. Only tests set
+	// it, to change the target there as a writer that ignores the native lock
+	// could.
+	beforeReplace func(*os.Root)
+	// beforeUnlink runs right after a create rollback verified that the target
+	// is the token's output, before it takes the target name away. Only tests
+	// set it, to change the target there.
+	beforeUnlink       func(*os.Root)
 	documentsValidated bool
 }
 
 func nativeNFOWriteOperations() nfoWriteOperations {
 	return nfoWriteOperations{
-		syncFile:      func(f *os.File) error { return f.Sync() },
-		rename:        func(r *os.Root, from, to string) error { return r.Rename(from, to) },
-		link:          func(r *os.Root, from, to string) error { return r.Link(from, to) },
-		syncDirectory: syncNFODirectory,
+		syncFile:        func(f *os.File) error { return f.Sync() },
+		rename:          func(r *os.Root, from, to string) error { return r.Rename(from, to) },
+		link:            func(r *os.Root, from, to string) error { return r.Link(from, to) },
+		syncDirectory:   syncNFODirectory,
+		chown:           func(f *os.File, uid, gid int) error { return f.Chown(uid, gid) },
+		chmod:           func(f *os.File, mode os.FileMode) error { return f.Chmod(mode) },
+		exchange:        nativeNFOExchange,
+		noReplaceRename: nativeNFONoReplaceRename,
 	}
 }
 
@@ -90,12 +117,13 @@ func replaceNFODocumentWithOperations(ctx context.Context, directory *os.Root, f
 			return ErrReplace
 		}
 	}
-	staged, stagedInfo, err := stageNFODocument(ctx, directory, replacement.original, info.Mode().Perm(), ops)
+	access := observeNFOStageAccess(directory, filename, info)
+	staged, stagedInfo, err := stageNFODocument(ctx, directory, replacement.original, access, ops)
 	if err != nil {
 		return err
 	}
 	defer removeOwnedNFOStage(directory, staged, stagedInfo)
-	rollback, rollbackInfo, err := stageNFODocument(ctx, directory, original.original, info.Mode().Perm(), ops)
+	rollback, rollbackInfo, err := stageNFODocument(ctx, directory, original.original, access, ops)
 	if err != nil {
 		return err
 	}
@@ -110,7 +138,7 @@ func replaceNFODocumentWithOperations(ctx context.Context, directory *os.Root, f
 		return err
 	}
 	if backups > 0 {
-		backup, backupInfo, err := stageNFODocument(ctx, directory, original.original, info.Mode().Perm(), ops)
+		backup, backupInfo, err := stageNFODocument(ctx, directory, original.original, access, ops)
 		if err != nil {
 			return err
 		}
@@ -250,7 +278,9 @@ func verifyNFOOriginal(ctx context.Context, directory *os.Root, filename string,
 	return before, nil
 }
 
-func stageNFODocument(ctx context.Context, directory *os.Root, data []byte, mode os.FileMode, ops nfoWriteOperations) (name string, info os.FileInfo, err error) {
+// stageNFODocument writes data to a new exclusive stage that takes the mode and
+// owner of the original (see restoreNFOStageMetadata).
+func stageNFODocument(ctx context.Context, directory *os.Root, data []byte, access nfoStageAccess, ops nfoWriteOperations) (name string, info os.FileInfo, err error) {
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
@@ -259,7 +289,7 @@ func stageNFODocument(ctx context.Context, directory *os.Root, data []byte, mode
 		return "", nil, ErrReplace
 	}
 	name = ".jelee-nfo-stage-" + hex.EncodeToString(random[:])
-	file, err := directory.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	file, err := directory.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, access.perm())
 	if err != nil {
 		return "", nil, ErrReplace
 	}
@@ -275,6 +305,8 @@ func stageNFODocument(ctx context.Context, directory *os.Root, data []byte, mode
 			removeOwnedNFOStage(directory, name, info)
 		}
 	}()
+	// Before any byte is written, so the file sync below persists it too.
+	restoreNFOStageMetadata(file, access, ops)
 	for len(data) > 0 {
 		if err := ctx.Err(); err != nil {
 			return name, info, err
