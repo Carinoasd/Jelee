@@ -86,4 +86,20 @@ const links = computed(() => (devMode.value ? [...sections, { name: "admin-dev-c
 .jl-admin__content {
   min-width: 0;
 }
+
+/* From tablet width up the section links are spaced tighter, so that in the
+   1200 px content column all ten stay on one row whichever section is active
+   (G34.5). With the phone spacing they needed 1165-1179 px of the 1168 px
+   row and the bold label of the active section pushed the last link onto a
+   second row on most pages. Phones keep the roomier spacing and wrap as
+   before; the 44 px touch target is unchanged in both densities (G33.6). */
+@media (min-width: 40.0625rem) {
+  .jl-admin__nav {
+    gap: 0;
+  }
+
+  .jl-admin__nav a {
+    padding: 0 var(--jl-space-2);
+  }
+}
 </style>

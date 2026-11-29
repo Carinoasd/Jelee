@@ -310,3 +310,44 @@ for (const scheme of ["light", "dark"] as const) {
     }
   });
 }
+
+/** Section paths of the administration navigation, in its order (AdminLayout.vue). */
+const adminSections = ["users", "access", "clients", "shares", "webhooks", "stats", "libraries", "jobs", "plugins", "appearance"] as const;
+
+test.describe("administration navigation", () => {
+  // At the 1280 px desktop width the ten section links stay on one row
+  // whichever section is active, with at least 5% of the row to spare for
+  // other fonts and translations (G34.5); each link keeps its 44 px touch
+  // target (G33.6). Developer mode adds an eleventh link that may still wrap
+  // on two pages, an accepted residual (docs/frontend-adr.md).
+  test("keeps every section on one row at desktop width", async ({ page }) => {
+    for (const section of adminSections) {
+      await page.goto("/admin/" + section);
+      await expect(page.locator("#main h1").first()).toBeVisible();
+      await settle(page);
+      const layout = await page.getByRole("navigation", { name: "Administration sections" }).evaluate((nav) => {
+        const boxes = Array.from(nav.querySelectorAll("a"), (link) => link.getBoundingClientRect());
+        const gap = Number.parseFloat(getComputedStyle(nav).columnGap) || 0;
+        return {
+          links: boxes.length,
+          rows: new Set(boxes.map((box) => Math.round(box.top))).size,
+          used: boxes.reduce((sum, box) => sum + box.width, 0) + gap * (boxes.length - 1),
+          width: nav.clientWidth,
+          minHeight: Math.min(...boxes.map((box) => box.height)),
+        };
+      });
+      expect.soft(layout.links, section + ": section links").toBe(adminSections.length);
+      expect.soft(layout.rows, section + ": rows of section links").toBe(1);
+      expect.soft(layout.used / layout.width, section + ": share of the row in use").toBeLessThanOrEqual(0.95);
+      expect.soft(layout.minHeight, section + ": touch target").toBeGreaterThanOrEqual(44);
+    }
+  });
+
+  test("section links keep a visible keyboard focus indicator", async ({ page }) => {
+    await page.goto("/admin/users");
+    await settle(page);
+    const link = page.getByRole("navigation", { name: "Administration sections" }).getByRole("link", { name: "Custom CSS" });
+    await tabTo(page, link);
+    await expectVisibleFocus(link);
+  });
+});
