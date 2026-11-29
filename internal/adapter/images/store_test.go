@@ -13,7 +13,9 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -329,13 +331,19 @@ func TestStoreCorruptObjectsMissAndRebuild(t *testing.T) {
 		t.Fatal("verified open served a corrupt original", err)
 	}
 	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatal("corrupt original kept", err)
+		t.Fatal("corrupt original stayed under its name", err)
+	}
+	// Originals are irreplaceable: the damaged copy is kept for inspection.
+	if quarantine := storeQuarantined(t, fixture.root, digest); len(quarantine) != 1 {
+		t.Fatal("corrupt original was not quarantined", quarantine)
 	}
 	if _, _, err := store.PutOriginal(context.Background(), bytes.NewReader(original), 1<<20); err != nil {
 		t.Fatal(err)
 	}
+	// Originals have no index, so no expected size: only verification, which
+	// every production read asks for, sees a truncation.
 	storeCorrupt(t, path, func(data []byte) []byte { return data[:100] })
-	if _, err := store.OpenOriginal(context.Background(), digest, false); !errors.Is(err, domain.ErrNotFound) {
+	if _, err := store.OpenOriginal(context.Background(), digest, true); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatal("truncated original served", err)
 	}
 	// After a restart the index takes sizes from disk; the content hash still
@@ -431,28 +439,35 @@ func TestStoreEvictsLeastRecentlyUsedWithinBounds(t *testing.T) {
 func TestStoreEntryBoundIsIndependentOfBytes(t *testing.T) {
 	fixture := newStoreFixture(t)
 	store := openTestStore(t, fixture.options(1<<20, 1<<20, 2))
-	var digests [][32]byte
+	clock := &storeClock{now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	store.now = clock.get
+	source := sha256.Sum256([]byte("source"))
+	var keys [][32]byte
 	for index := range 3 {
-		digest, _, err := store.PutOriginal(context.Background(), bytes.NewReader([]byte{byte(index)}), 16)
-		if err != nil {
+		clock.advance()
+		key := StoreVariantKey("primary-v1", "jpeg", index+1, 1, 85)
+		if _, err := store.PutVariant(context.Background(), source, key, bytes.NewReader([]byte{byte(index)}), 16); err != nil {
 			t.Fatal(err)
 		}
-		digests = append(digests, digest)
+		keys = append(keys, key)
 	}
-	if stats := store.Stats(); stats.OriginalEntries != 2 || stats.Evictions != 1 || len(storeFiles(t, fixture.root)) != 2 {
+	if stats := store.Stats(); stats.VariantEntries != 2 || stats.Evictions != 1 || len(storeFiles(t, fixture.root)) != 2 {
 		t.Fatalf("entry bound %+v", stats)
 	}
-	if _, err := store.OpenOriginal(context.Background(), digests[0], true); !errors.Is(err, domain.ErrNotFound) {
-		t.Fatal("oldest original kept", err)
+	if _, err := store.OpenVariant(context.Background(), source, keys[0]); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatal("oldest variant kept", err)
 	}
 	if err := store.Close(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	// A rebuild with a smaller bound keeps memory at the bound and removes
-	// the oldest files instead of indexing the whole tree.
+	// the oldest variant files instead of indexing the whole tree.
 	reopened := openTestStore(t, fixture.options(1<<20, 1<<20, 1))
-	if stats := reopened.Stats(); stats.OriginalEntries != 1 || len(storeFiles(t, fixture.root)) != 1 {
+	if stats := reopened.Stats(); stats.VariantEntries != 1 || len(storeFiles(t, fixture.root)) != 1 {
 		t.Fatalf("rebuild bound %+v", stats)
+	}
+	if got, err := storeVariantContent(t, reopened, source, keys[2]); err != nil || got != string([]byte{2}) {
+		t.Fatal("the newest variant was not the one kept", err)
 	}
 }
 
@@ -803,9 +818,9 @@ func storeConcurrentEvictionAndClear(t *testing.T, configure func(*Store)) {
 	}
 	files := storeFiles(t, fixture.root)
 	store.mu.Lock()
-	indexed := len(store.classes[storeVariants].entries)
-	bytesIndexed := store.classes[storeVariants].bytes
-	for key := range store.classes[storeVariants].entries {
+	indexed := len(store.variants.entries)
+	bytesIndexed := store.variants.bytes
+	for key := range store.variants.entries {
 		if !slices.Contains(files, storeVariantPath(store, key.source, key.variant)) {
 			t.Error("indexed variant missing on disk")
 		}
@@ -936,6 +951,16 @@ func TestStoreOriginalNameIsDurableBeforePutReturns(t *testing.T) {
 	if synced := recorder.recorded(); !slices.Contains(synced, storeOriginalBucket(second)) || !slices.Contains(synced, "originals") {
 		t.Error("the retry did not flush the bucket and its parent", synced)
 	}
+	if stats := store.Stats(); stats.Deduplicated != 1 || stats.OriginalEntries != 2 {
+		t.Errorf("the retry did not deduplicate the kept file %+v", stats)
+	}
+	// A duplicate put proves a durable name too: it flushes the existing name
+	// again and reports a failed flush.
+	recorder.reset(storeOriginalBucket(second))
+	if _, _, err := store.PutOriginal(context.Background(), bytes.NewReader(contents[1]), 1<<20); !errors.Is(err, domain.ErrImageUnavailable) {
+		t.Error("a duplicate put reported success although its name was not flushed", err)
+	}
+	recorder.reset("")
 	object, err := store.OpenOriginal(context.Background(), second, true)
 	if err != nil || !bytes.Equal(storeRead(t, object), contents[1]) {
 		t.Fatal("original after the retry", err)
@@ -979,5 +1004,173 @@ func TestStoreVariantNameSyncFailureIsReported(t *testing.T) {
 	storePutTestVariant(t, store, source, key, "variant")
 	if got, err := storeVariantContent(t, store, source, key); err != nil || got != "variant" {
 		t.Fatal("rebuilt variant", got, err)
+	}
+}
+
+// storeQuarantined lists the quarantine copies of one original below tmp/.
+func storeQuarantined(t *testing.T, root string, digest [32]byte) []string {
+	t.Helper()
+	prefix := "corrupt-" + hex.EncodeToString(digest[:]) + "-"
+	var names []string
+	for _, name := range storeFiles(t, filepath.Join(root, "tmp")) {
+		if strings.HasPrefix(name, prefix) && storeHexName(strings.TrimPrefix(name, prefix), 32) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// Originals are irreplaceable: neither the byte limit nor the entry bound
+// evicts one while the store runs, and a restart with lower limits deletes
+// none of them, even one larger than the new byte limit. The byte limit is
+// only reported as exceeded.
+func TestStoreOriginalsAreNeverEvicted(t *testing.T) {
+	fixture := newStoreFixture(t)
+	store := openTestStore(t, fixture.options(4096, 1<<20, 2))
+	var digests [][32]byte
+	contents := make(map[[32]byte][]byte)
+	for index := range 5 {
+		content := bytes.Repeat([]byte{byte(index + 1)}, 2048)
+		digest, _, err := store.PutOriginal(context.Background(), bytes.NewReader(content), 4096)
+		if err != nil {
+			t.Fatal("put original", index, err)
+		}
+		digests = append(digests, digest)
+		contents[digest] = content
+	}
+	check := func(s *Store, when string) {
+		t.Helper()
+		for index, digest := range digests {
+			object, err := s.OpenOriginal(context.Background(), digest, true)
+			if err != nil {
+				t.Errorf("%s: original %d is gone: %v", when, index, err)
+				continue
+			}
+			if !bytes.Equal(storeRead(t, object), contents[digest]) {
+				t.Errorf("%s: original %d changed", when, index)
+			}
+		}
+	}
+	check(store, "running above both bounds")
+	if stats := store.Stats(); stats.Evictions != 0 || stats.OriginalEntries != 5 || stats.OriginalBytes != 5*2048 {
+		t.Errorf("originals were evicted %+v", stats)
+	}
+	if err := store.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reopened := openTestStore(t, fixture.options(1024, 1<<20, 1))
+	check(reopened, "after a restart with lower limits")
+	usage, entries, limit, damaged := reopened.OriginalUsage()
+	if usage != 5*2048 || entries != 5 || limit != 1024 || damaged != 0 || usage <= limit {
+		t.Errorf("original usage after the restart: %d bytes in %d files, soft limit %d, %d damaged", usage, entries, limit, damaged)
+	}
+	if stats := reopened.Stats(); stats.Corrupt != 0 || stats.Evictions != 0 || stats.OriginalEntries != 5 {
+		t.Errorf("restart accounting %+v", stats)
+	}
+	if files := storeFiles(t, fixture.root); len(files) != 5 {
+		t.Error("original files after the restart", files)
+	}
+}
+
+// A read error while verifying an original is not corruption: the only copy
+// is kept untouched and the open fails as unavailable, so the caller falls
+// back; a later open serves the original again.
+func TestStoreReadErrorKeepsOriginal(t *testing.T) {
+	fixture := newStoreFixture(t)
+	content := bytes.Repeat([]byte("irreplaceable"), 512)
+	digest := sha256.Sum256(content)
+	name := hex.EncodeToString(digest[:])
+	file := filepath.Join("originals", name[:2], name)
+	var failReads atomic.Bool
+	store, err := openStoreWith(context.Background(), fixture.options(1<<20, 1<<20, 16), func(s *Store) {
+		next := s.openName
+		s.openName = func(opened string) (*os.File, error) {
+			if failReads.Load() && filepath.Clean(opened) == file {
+				// A handle whose reads fail, as with EIO from a flaky disk.
+				return os.OpenFile(filepath.Join(fixture.root, opened), os.O_WRONLY, 0)
+			}
+			return next(opened)
+		}
+	})
+	if err != nil {
+		t.Fatal("open store", err)
+	}
+	t.Cleanup(func() { _ = store.Close(context.Background()) })
+	if _, _, err := store.PutOriginal(context.Background(), bytes.NewReader(content), 1<<20); err != nil {
+		t.Fatal(err)
+	}
+	failReads.Store(true)
+	if _, err := store.OpenOriginal(context.Background(), digest, true); !errors.Is(err, domain.ErrImageUnavailable) {
+		t.Error("a read error was not reported as unavailable", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(fixture.root, file)); err != nil || !bytes.Equal(data, content) {
+		t.Error("a read error removed or changed the only copy", err)
+	}
+	if quarantine := storeQuarantined(t, fixture.root, digest); len(quarantine) != 0 {
+		t.Error("a read error quarantined the original", quarantine)
+	}
+	if stats := store.Stats(); stats.Corrupt != 0 || stats.OriginalEntries != 1 {
+		t.Errorf("a read error was counted as corruption %+v", stats)
+	}
+	failReads.Store(false)
+	object, err := store.OpenOriginal(context.Background(), digest, true)
+	if err != nil || !bytes.Equal(storeRead(t, object), content) {
+		t.Fatal("the original after the read error", err)
+	}
+}
+
+// An original that fails verification is never deleted: it is moved to
+// tmp/corrupt-<sha256>-<nonce> for inspection, kept across a restart without
+// being counted foreign, and a put of the correct bytes stores a fresh copy.
+func TestStoreCorruptOriginalIsQuarantinedNotDeleted(t *testing.T) {
+	fixture := newStoreFixture(t)
+	store := openTestStore(t, fixture.options(1<<20, 1<<20, 16))
+	content := bytes.Repeat([]byte{7}, 4096)
+	digest, _, err := store.PutOriginal(context.Background(), bytes.NewReader(content), 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	name := hex.EncodeToString(digest[:])
+	path := filepath.Join(fixture.root, "originals", name[:2], name)
+	storeCorrupt(t, path, func(data []byte) []byte { data[10] ^= 1; return data })
+	damaged, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.OpenOriginal(context.Background(), digest, true); !errors.Is(err, domain.ErrNotFound) {
+		t.Error("a corrupt original was served", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, fs.ErrNotExist) {
+		t.Error("a corrupt original stayed under its name", err)
+	}
+	kept := storeQuarantined(t, fixture.root, digest)
+	if len(kept) != 1 {
+		t.Fatal("the corrupt original was not quarantined", storeFiles(t, fixture.root))
+	}
+	if data, err := os.ReadFile(filepath.Join(fixture.root, "tmp", kept[0])); err != nil || !bytes.Equal(data, damaged) {
+		t.Error("the quarantine copy does not hold the damaged bytes", err)
+	}
+	if stats := store.Stats(); stats.Corrupt != 1 || stats.OriginalEntries != 0 || stats.OriginalBytes != 0 || stats.RemoveErrors != 0 {
+		t.Errorf("quarantine accounting %+v", stats)
+	}
+	if err := store.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reopened := openTestStore(t, fixture.options(1<<20, 1<<20, 16))
+	if got := storeQuarantined(t, fixture.root, digest); !slices.Equal(got, kept) {
+		t.Error("restart did not keep the quarantine copy", got)
+	}
+	if stats := reopened.Stats(); stats.Foreign != 0 || stats.OriginalEntries != 0 || stats.Corrupt != 0 {
+		t.Errorf("restart accounted the quarantine copy %+v", stats)
+	}
+	if again, _, err := reopened.PutOriginal(context.Background(), bytes.NewReader(content), 1<<20); err != nil || again != digest {
+		t.Fatal("put the correct bytes again", err)
+	}
+	object, err := reopened.OpenOriginal(context.Background(), digest, true)
+	if err != nil || !bytes.Equal(storeRead(t, object), content) {
+		t.Fatal("fresh copy of a quarantined original", err)
+	}
+	if got := storeQuarantined(t, fixture.root, digest); !slices.Equal(got, kept) {
+		t.Error("the fresh copy replaced the quarantine copy", got)
 	}
 }
