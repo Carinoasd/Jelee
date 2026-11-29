@@ -210,6 +210,62 @@ func TestEvaluateProbes(t *testing.T) {
 	}
 }
 
+// The pre-commit hook runs this tool with the GIT_DIR and GIT_INDEX_FILE that
+// git exports to hooks; in a linked worktree GIT_DIR is the absolute
+// .git/worktrees/<name> directory. The scratch repository must not pick them
+// up: its `git init` then re-initialised the committing repository and wrote
+// core.bare = true into the shared config, so the main checkout and every
+// other worktree stopped working after one commit.
+func TestEvaluateProbesIgnoresCallerRepository(t *testing.T) {
+	requireGit(t)
+	base := t.TempDir()
+	primary, linked := filepath.Join(base, "primary"), filepath.Join(base, "linked")
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		// The fixture itself must not follow a repository the test runner
+		// inherited (go test started from a git hook exports GIT_DIR too).
+		for _, kv := range os.Environ() {
+			if !strings.HasPrefix(strings.ToUpper(kv), "GIT_") {
+				cmd.Env = append(cmd.Env, kv)
+			}
+		}
+		cmd.Env = append(cmd.Env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	git("init", "-q", primary)
+	git("-C", primary, "-c", "user.name=Probe", "-c", "user.email=probe@example.invalid", "commit", "-q", "--allow-empty", "-m", "base")
+	git("-C", primary, "worktree", "add", "-q", linked)
+	config := filepath.Join(primary, ".git", "config")
+	before, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := filepath.Join(primary, ".git", "worktrees", filepath.Base(linked))
+	t.Setenv("GIT_DIR", admin)
+	t.Setenv("GIT_INDEX_FILE", filepath.Join(admin, "index"))
+	probes, err := parseProbes("ignored bin/x\nkept src/a.go\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	results, evalErr := evaluateProbes(sampleIgnore, probes)
+	after, err := os.ReadFile(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("the committing repository's shared config changed:\n%s", after)
+	}
+	if evalErr != nil {
+		t.Fatal(evalErr)
+	}
+	if !results[0].ignored || results[1].ignored {
+		t.Fatalf("results %+v", results)
+	}
+}
+
 // fixtureRepo builds a small repository whose gate passes, and returns its root.
 func fixtureRepo(t *testing.T) string {
 	t.Helper()

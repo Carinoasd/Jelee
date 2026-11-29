@@ -445,7 +445,7 @@ func evaluateProbes(gitignore string, probes []probe) ([]probeResult, error) {
 		return nil, err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	env := append(os.Environ(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "XDG_CONFIG_HOME="+dir, "HOME="+dir)
+	env := scratchGitEnv(dir)
 	repo := filepath.Join(dir, "repo")
 	initRepo := exec.Command("git", "init", "-q", repo)
 	initRepo.Env = env
@@ -485,6 +485,22 @@ func evaluateProbes(gitignore string, probes []probe) ([]probeResult, error) {
 		results[i] = res
 	}
 	return results, nil
+}
+
+// scratchGitEnv is the environment for git in the scratch repository under
+// dir: the caller's environment without any GIT_* variable, and no system,
+// global or user configuration. Git hooks export GIT_DIR and GIT_INDEX_FILE
+// (GIT_DIR is absolute in a linked worktree); with them `git init` would
+// re-initialise the committing repository and rewrite its shared config
+// instead of creating the scratch one.
+func scratchGitEnv(dir string) []string {
+	var env []string
+	for _, kv := range os.Environ() {
+		if name, _, _ := strings.Cut(kv, "="); !strings.HasPrefix(strings.ToUpper(name), "GIT_") {
+			env = append(env, kv)
+		}
+	}
+	return append(env, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "XDG_CONFIG_HOME="+dir, "HOME="+dir)
 }
 
 // probeProblems compares verdicts with expectations and requires every rule
