@@ -129,7 +129,7 @@ Go 版本固定在多个文件中，必须在同一个提交里一起修改：
 4. 五个 workflow 中 `.tools` 缓存键的 `go<版本>` 字样（键本身已含清单哈希，改字样是为了可读）。
 5. `tools/vulncheck/accepted.json`：删除新版本已修复的接受条目；`make vuln-check-go` 会对不再报告的条目给出警告。
 
-`make toolchain-test` 的 `PinnedGoVersionTest` 检查上述文件与清单一致，漏改任何一处都会失败并指出文件。补丁版本也可能改变覆盖率的语句计数，升级后需运行 `make coverage-check`。合并后开发者需重新运行 `make bootstrap`（Windows：`pwsh -NoProfile -File scripts/bootstrap-tools.ps1`），否则 `.bin/go` 会提示先引导，`tools-verify` 会报告安装记录与清单不符；旧版本的 `.tools/go/<旧版本>/` 与 `.tools/downloads/go<旧版本>.*` 可以手动删除。
+`make toolchain-test` 的 `PinnedGoVersionTest` 检查第 1 至 4 项的版本字样与清单一致（清单的下载网址与安装路径、构建镜像名、三个 `go.mod`、`Makefile`、两个 Dockerfile 与全部缓存键），漏改其中任何一处都会失败并指出文件；它不核对哈希与镜像摘要本身是否正确（引导与 `make tools-verify` 会按清单哈希校验下载），也不检查第 5 项（由 `make vuln-check` 负责）。补丁版本也可能改变覆盖率的语句计数，升级后需运行 `make coverage-check`。合并后开发者需重新运行 `make bootstrap`（Windows：`pwsh -NoProfile -File scripts/bootstrap-tools.ps1`），否则 `.bin/go` 会提示先引导，`tools-verify` 会报告安装记录与清单不符；旧版本的 `.tools/go/<旧版本>/` 与 `.tools/downloads/go<旧版本>.*` 可以手动删除。
 
 ## 命令
 
