@@ -9,4 +9,4 @@ import "os"
 // bits alone, and Windows copies nothing (see restoreNFOStageMetadata).
 func nfoOriginalACLGroup(*os.Root, string, os.FileInfo) (os.FileMode, bool) { return 0, false }
 
-func nfoHasAccessACL(*os.File) bool { return false }
+func nfoInheritedACLGroup(*os.File) (os.FileMode, bool) { return 0, false }

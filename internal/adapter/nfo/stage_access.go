@@ -32,3 +32,20 @@ func (a nfoStageAccess) perm() os.FileMode {
 	}
 	return perm
 }
+
+// inheritedPerm is the 0777 permission a copy takes that inherited an access
+// ACL of its own from its directory's default ACL, group being that ACL's
+// owning-group entry. The group bits of such a copy set its mask and nothing
+// else: the entry stays the default's, not the original's. The copy keeps the
+// original's bits, mask included, unless the entry would give the owning
+// group more under that mask than the original did (an original whose own
+// entry is narrower than the default's); then it takes perm, whose mask is
+// the owning group's effective permission and so also bounds the named
+// entries the copy inherited.
+func (a nfoStageAccess) inheritedPerm(group os.FileMode) os.FileMode {
+	perm := a.original.Mode().Perm()
+	if mask := perm >> 3 & 0o7; a.acl && group&mask&^a.aclGroup == 0 {
+		return perm
+	}
+	return a.perm()
+}

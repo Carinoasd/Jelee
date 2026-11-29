@@ -49,33 +49,40 @@ func readNFOAccessACL(file *os.File) ([]byte, error) {
 	return acl, readErr
 }
 
-// nfoACLOwningGroup is the permission the owning group effectively has under
-// a POSIX access ACL in the kernel's xattr layout (version 2: a 4-byte header,
-// then 8-byte entries of tag, permission and id, little-endian): its
-// ACL_GROUP_OBJ entry AND the ACL_MASK entry. ok is false for an ACL that
-// does not parse.
-func nfoACLOwningGroup(acl []byte) (perm os.FileMode, ok bool) {
+// nfoACLGroupEntries reads a POSIX access ACL in the kernel's xattr layout
+// (version 2: a 4-byte header, then 8-byte entries of tag, permission and id,
+// little-endian): its ACL_GROUP_OBJ entry, and its ACL_MASK entry, rwx for a
+// minimal ACL that has none. ok is false for an ACL that does not parse.
+func nfoACLGroupEntries(acl []byte) (group, mask os.FileMode, ok bool) {
 	const (
 		version  = 2
 		groupObj = 0x04
-		mask     = 0x10
+		maskTag  = 0x10
 	)
 	if len(acl) < 4 || (len(acl)-4)%8 != 0 || binary.LittleEndian.Uint32(acl) != version {
-		return 0, false
+		return 0, 0, false
 	}
-	group, limit, found := uint16(0), uint16(0o7), false
+	entry, limit, found := uint16(0), uint16(0o7), false
 	for entries := acl[4:]; len(entries) > 0; entries = entries[8:] {
 		switch binary.LittleEndian.Uint16(entries) {
 		case groupObj:
-			group, found = binary.LittleEndian.Uint16(entries[2:])&0o7, true
-		case mask:
+			entry, found = binary.LittleEndian.Uint16(entries[2:])&0o7, true
+		case maskTag:
 			limit = binary.LittleEndian.Uint16(entries[2:]) & 0o7
 		}
 	}
 	if !found {
-		return 0, false
+		return 0, 0, false
 	}
-	return os.FileMode(group & limit), true
+	return os.FileMode(entry), os.FileMode(limit), true
+}
+
+// nfoACLOwningGroup is the permission the owning group effectively has under
+// a POSIX access ACL in the kernel's xattr layout: its ACL_GROUP_OBJ entry
+// AND the ACL_MASK entry. ok is false for an ACL that does not parse.
+func nfoACLOwningGroup(acl []byte) (perm os.FileMode, ok bool) {
+	group, mask, ok := nfoACLGroupEntries(acl)
+	return group & mask, ok
 }
 
 // nfoOriginalACLGroup returns, when the observed original carries a POSIX
@@ -111,9 +118,26 @@ func nfoOriginalACLGroup(directory *os.Root, name string, original os.FileInfo) 
 	return group, true
 }
 
-// nfoHasAccessACL reports whether an open file carries a POSIX access ACL: a
-// new file inherits one from its directory's default ACL.
-func nfoHasAccessACL(file *os.File) bool {
+// nfoInheritedACLGroup reports whether an open file carries a POSIX access
+// ACL, which a new file inherits from its directory's default ACL, and that
+// ACL's owning-group entry (nfoACLGroupObj), which fchmod leaves alone.
+// An ACL that cannot be read reports none: the copy then takes the owning
+// group's effective permission as its group bits, which is its mask if it
+// has an ACL after all.
+func nfoInheritedACLGroup(file *os.File) (group os.FileMode, inherited bool) {
 	acl, err := readNFOAccessACL(file)
-	return err == nil && acl != nil
+	if err != nil || acl == nil {
+		return 0, false
+	}
+	return nfoACLGroupObj(acl), true
+}
+
+// nfoACLGroupObj is the ACL_GROUP_OBJ entry of an ACL a copy carries.
+// One that does not parse reports rwx, so that it never lets a copy keep a
+// mask that could widen the owning group.
+func nfoACLGroupObj(acl []byte) os.FileMode {
+	if group, _, ok := nfoACLGroupEntries(acl); ok {
+		return group
+	}
+	return 0o7
 }

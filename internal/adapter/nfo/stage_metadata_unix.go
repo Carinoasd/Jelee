@@ -14,18 +14,22 @@ import (
 // the 0777 bits are copied: setuid, setgid and sticky never are. An original
 // with a POSIX access ACL reports its mask in the group bits, and the copy
 // carries no ACL, so its group bits are the owning group's effective
-// permission (the group entry AND the mask) instead; only a copy that
-// inherited an access ACL of its own from the directory's default ACL takes
-// the original's mask, which is its group bits too. Named ACL entries are
-// never copied. Ownership is best effort: without privilege fchown fails
+// permission (the group entry AND the mask) instead. A copy that inherited an
+// access ACL of its own from the directory's default ACL has its own mask in
+// the group bits, and its owning-group entry is the default's: it takes the
+// original's mask unless that entry would then give the owning group more
+// than the original did, and the owning group's effective permission
+// otherwise (see nfoStageAccess.inheritedPerm). Named ACL entries are never
+// copied. Ownership is best effort: without privilege fchown fails
 // (EPERM, or EINVAL for an ID not mapped in a user namespace) and the file
 // keeps this process's owner; a member of the original group may still set
 // the group alone. The result is then observed rather than trusted: when the
 // group could not be restored the group bits are lowered to the other bits,
 // so the group that now owns the file gets no more access than anyone else;
 // when the owner could not be restored the owner (this process) keeps read
-// access so the protocol can verify the bytes. A failing fchmod keeps the
-// create mode, which is what the copy had before this restoration existed.
+// access so the protocol can verify the bytes. A failing fchmod keeps what
+// the create mode, nfoStageAccess.perm, gave the copy; for an original
+// without an ACL that is what the copy had before this restoration existed.
 // Nothing is reported: the stage stays valid either way.
 func restoreNFOStageMetadata(file *os.File, access nfoStageAccess, ops nfoWriteOperations) {
 	original := access.original
@@ -54,8 +58,10 @@ func restoreNFOStageMetadata(file *os.File, access nfoStageAccess, ops nfoWriteO
 		}
 	}
 	mode := access.perm()
-	if access.acl && nfoHasAccessACL(file) {
-		mode = original.Mode().Perm()
+	if access.acl {
+		if group, inherited := nfoInheritedACLGroup(file); inherited {
+			mode = access.inheritedPerm(group)
+		}
 	}
 	haveUID, haveGID, observed := owner()
 	if !known || !observed || haveGID != want.Gid {
