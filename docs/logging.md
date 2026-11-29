@@ -244,7 +244,7 @@ echo "$ADMIN_TOKEN" | jelee-cli logs levels --token-stdin
 - 其他白名单字段各有校验：`userId`、`clientId`、`itemId`、`libraryId`、`taskId`、`rule`、`sourceId` 只接受 UUID；`kind` 只接受小写标识符（任务种类）；`seek` 只接受布尔；`offset`、`progress`、`total` 只接受数值；`ifRange` 只接受 `hit`／`miss`；`crashFile` 只接受崩溃报告的文件名（`crash-<时间>.log`，不含目录）；`jobRunId` 为 `<任务 UUID>:<租约代数>`；`deviceId` 由客户端上报，**只写摘要** `d_` + SHA-256 前 16 位十六进制；`route` 只接受服务端注册过的路由样式（`chi.Walk` 登记）与 `unmatched`；`code` 接受 snake_case 代码（开发者模式代码仍只在开关生效时放行）；`reason`、`toggles`、`expiresAt`、`ttl`、`logLevel`、`scope`、`check`、`status`（自检的 `ok`／`warn`／`fail`）等按固定格式校验。
 - 慢查询的 `sql` 与 panic 的 `stack` 只接受 `logging.SQLTemplate`、`logging.PanicStack` 包装的值，同名键下的普通字符串写成 `[redacted]`。
 
-因此运行日志中不会出现令牌、密码、Cookie、`Authorization` 头、数据库连接串、查询字符串、请求体或完整路径。HTTP 访问日志只记录路由样式（如 `/api/v1/items/{id}`），不记录实际路径、查询字符串与客户端 IP。
+因此运行日志中不会出现令牌、密码、Cookie、`Authorization` 头、数据库连接串、查询字符串、请求体或完整路径。HTTP 访问日志只记录路由样式（如 `/api/v1/items/{id}`），不记录实际路径、查询字符串与客户端 IP。兼容层的短效直投票据（`jt1.` 开头，[ADR 0015](adr/0015-compat-delivery-tickets.md)）只出现在查询串（`tag`）与回应主体里，所以同样不会进入访问、媒体与追踪日志；服务端代码也从不记录票据、`tag` 值或会话令牌摘要。反向代理的访问日志则可能记下查询串，见[部署](deployment.md#反向代理g373)。
 
 审计日志的前后状态另有脱敏：键名为 `authorization`、`cookie`、`dsn`、`credential`、`privatekey` 等，或以 `password`、`token`、`tokenhash`、`secret`、`apikey` 结尾的值会被替换；以 `$argon2` 开头的值同样替换；单个状态超过 32 KiB 时改存大小与 SHA-256。
 
@@ -395,7 +395,7 @@ code : "db_slow_query" and durationMs > 2000
 
 - 只有在**对应开关此刻生效**时才放行；开关由 `jelee` 主程序在启动时接到日志路由（`Router.SetDeveloperLogging`，判断与 `devmode.Controller.Effective` 相同，生产环境与不可开发实例永远为否）。开关关闭、会话过期或被关掉之后，这些字段一律写成 `[redacted]`，而且调用方本身也不会再写这两类日志。
 - 语句与请求体必须由 `logging.DeveloperSQL`、`logging.DeveloperBody` 包装；同名键下的普通字符串（例如别处误用 `statement`）照样写成 `[redacted]`。包装后的值交给普通 handler 输出时也只会显示 `[redacted]`。
-- 放行前**再遮罩一次**：请求体与响应体重新解析 JSON，键名属于密码、令牌、密钥、`authorization`、`cookie`、`dsn`／连接串、`csrf`、`credential`、TOTP（`otp`、`totp`、`totpCode`、`recoveryCode(s)`、`uri`）或以 `password`、`token`、`secret`、`apikey`、`key` 结尾的值，数字形式的 `code`（一次性验证码），以及 `$argon2` 开头、`otpauth:`、`Bearer `／`Basic `、`jdm_`、`whsec_` 开头或带用户名密码的 URL 的值，都替换为 `[redacted]`；SQL 语句文本中的 URL 凭据、`password=…` 一类的赋值、`PASSWORD '…'`、`Authorization` 方案值与服务器签发的令牌格式同样被遮罩，参数占位符 `$1` 保留。
+- 放行前**再遮罩一次**：请求体与响应体重新解析 JSON，键名属于密码、令牌、密钥、`authorization`、`cookie`、`dsn`／连接串、`csrf`、`credential`、TOTP（`otp`、`totp`、`totpCode`、`recoveryCode(s)`、`uri`）或以 `password`、`token`、`secret`、`apikey`、`key` 结尾的值，数字形式的 `code`（一次性验证码），以及 `$argon2` 开头、`otpauth:`、`Bearer `／`Basic `、`jdm_`、`whsec_`、`jt1.`（兼容层直投票据）开头或带用户名密码的 URL 的值，都替换为 `[redacted]`；SQL 语句文本中的 URL 凭据、`password=…` 一类的赋值、`PASSWORD '…'`、`Authorization` 方案值与服务器签发的令牌格式同样被遮罩，参数占位符 `$1` 保留。兼容层回应里的直投票据（`MediaSource.ETag`、`DeliveryUrl` 的 `?tag=`、图片 tag `<hex>.<票据>` 点号之后的部分）不论在哪个键下、是否嵌在网址或其他文字中，都只把票据换成 `[redacted]`，路径与 64 位 hex 内容 tag 保持可读（`TestMaskSecretsRedactsDeliveryTickets`）。
 - 诊断包（`diag export`）重新脱敏时没有开发者开关，这些字段一律写成 `[redacted]`。
 - `relax_public_ip_hiding` 由 `Router.SetDeveloperClientIP` 接到同一个 `Effective` 判断：开关生效期间写出的那几行带完整地址，关闭、过期或被不可开发实例关掉之后立刻恢复 `ipMode`。已经写进文件或转发出去的行不会被改写；`diag export`、`logs tail|filter|export` 重新脱敏时没有开发者开关，会把这些完整地址按 `ipMode` 再删除或掩码一次。
 

@@ -1,11 +1,11 @@
 # ADR 0004：兼容层 `/compat` 比上游更严格（隐私优先）
 
-- 状态：已采纳（E11，2026-10-05）
+- 状态：已采纳（E11，2026-10-05）；第 4、5 条的认证方式由 [ADR 0015](0015-compat-delivery-tickets.md) 补充：直投（串流、字幕、音轨、附件）与条目图片路由另接受同一原生会话签发、随会话失效的短效票据，隐私原则不变
 - 日期：2026-10-06（追记）
 - 相关需求：G24（第三方客户端兼容）、G48.3（不暴露存在性）、G27.3（网页会话不能播放）
 - 相关代码：`internal/adapter/compat/`（`router.go`、`auth.go`、`users.go`、`images.go`、`library.go`、`collections.go`）、`internal/adapter/http/server.go` 的 `newCompat`
 - 逐项对照：[兼容矩阵](../compat-matrix.md)
-- 相关决定：[ADR 0014](0014-compat-wire-identity-and-sdk-contract.md)（`ProductName` 使用上游协议常量、输出满足 Kotlin SDK 必填成员）
+- 相关决定：[ADR 0014](0014-compat-wire-identity-and-sdk-contract.md)（`ProductName` 使用上游协议常量、输出满足 Kotlin SDK 必填成员）、[ADR 0015](0015-compat-delivery-tickets.md)（直投与图片的会话绑定短效票据）
 
 ## 背景
 
@@ -34,7 +34,7 @@
 
 ## 代价
 
-- 依赖上游宽松行为的客户端可能出现功能缺失：例如登录页不显示用户头像列表、未带凭据请求图片的客户端显示不出图。兼容层尚未经过真实客户端验收（G24.5），遇到具体客户端问题时逐项评估，但不会放宽上述隐私相关的行为。
+- 依赖上游宽松行为的客户端可能出现功能缺失：例如登录页不显示用户头像列表、未带凭据请求图片的客户端显示不出图。不带任何凭据的播放器与图片加载器（Jellyfin Android TV 的 ExoPlayer 与 Coil）改由 [ADR 0015](0015-compat-delivery-tickets.md) 的短效票据解决，网址里仍不放长期令牌，条目 ID 仍不是访问凭据。兼容层尚未经过真实客户端验收（G24.5），遇到具体客户端问题时逐项评估，但不会放宽上述隐私相关的行为。
 
 ## 守门
 
