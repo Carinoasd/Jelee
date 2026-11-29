@@ -39,23 +39,33 @@ type nfoWriteOperations struct {
 	// (renameat2(RENAME_EXCHANGE) on Linux; nil elsewhere). nil, or an error
 	// that moved nothing, selects the plain rename of the target.
 	exchange func(*os.Root, string, string) error
+	// noReplaceRename renames a name of the held directory to an absent name
+	// and fails when that name exists (renameat2(RENAME_NOREPLACE) on Linux;
+	// nil elsewhere). A create rollback moves the target aside with it; nil,
+	// or an error that moved nothing, selects the removal of the target.
+	noReplaceRename func(*os.Root, string, string) error
 	// beforeReplace runs right after the last verification of a settlement,
 	// before its forward step exchanges or renames the target. Only tests set
 	// it, to change the target there as a writer that ignores the native lock
 	// could.
-	beforeReplace      func(*os.Root)
+	beforeReplace func(*os.Root)
+	// beforeUnlink runs right after a create rollback verified that the target
+	// is the token's output, before it takes the target name away. Only tests
+	// set it, to change the target there.
+	beforeUnlink       func(*os.Root)
 	documentsValidated bool
 }
 
 func nativeNFOWriteOperations() nfoWriteOperations {
 	return nfoWriteOperations{
-		syncFile:      func(f *os.File) error { return f.Sync() },
-		rename:        func(r *os.Root, from, to string) error { return r.Rename(from, to) },
-		link:          func(r *os.Root, from, to string) error { return r.Link(from, to) },
-		syncDirectory: syncNFODirectory,
-		chown:         func(f *os.File, uid, gid int) error { return f.Chown(uid, gid) },
-		chmod:         func(f *os.File, mode os.FileMode) error { return f.Chmod(mode) },
-		exchange:      nativeNFOExchange,
+		syncFile:        func(f *os.File) error { return f.Sync() },
+		rename:          func(r *os.Root, from, to string) error { return r.Rename(from, to) },
+		link:            func(r *os.Root, from, to string) error { return r.Link(from, to) },
+		syncDirectory:   syncNFODirectory,
+		chown:           func(f *os.File, uid, gid int) error { return f.Chown(uid, gid) },
+		chmod:           func(f *os.File, mode os.FileMode) error { return f.Chmod(mode) },
+		exchange:        nativeNFOExchange,
+		noReplaceRename: nativeNFONoReplaceRename,
 	}
 }
 

@@ -17,6 +17,22 @@ import (
 // Filesystems or sandboxes without the flag fail (EINVAL, ENOSYS, EOPNOTSUPP,
 // or EPERM from a seccomp filter) without moving anything.
 func nativeNFOExchange(root *os.Root, first, second string) error {
+	return renameNFOEntries(root, first, second, unix.RENAME_EXCHANGE)
+}
+
+// nativeNFONoReplaceRename renames an entry of the held directory to an
+// absent name with renameat2(RENAME_NOREPLACE): an existing second name is
+// never replaced (EEXIST), so the step moves whatever object holds the first
+// name at that instant and unlinks nothing. Filesystems or sandboxes without
+// the flag fail (EINVAL, ENOSYS, EOPNOTSUPP, or EPERM from a seccomp filter)
+// without moving anything.
+func nativeNFONoReplaceRename(root *os.Root, from, to string) error {
+	return renameNFOEntries(root, from, to, unix.RENAME_NOREPLACE)
+}
+
+// renameNFOEntries runs renameat2 with flags on two plain entries of the held
+// directory, through a handle of that directory opened from the root.
+func renameNFOEntries(root *os.Root, first, second string, flags uint) error {
 	for _, name := range []string{first, second} {
 		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\x00") {
 			return ErrInvalidInput
@@ -31,16 +47,16 @@ func nativeNFOExchange(root *os.Root, first, second string) error {
 	if err != nil {
 		return err
 	}
-	var exchangeErr error
+	var renameErr error
 	if err := raw.Control(func(fd uintptr) {
 		for {
-			exchangeErr = unix.Renameat2(int(fd), first, int(fd), second, unix.RENAME_EXCHANGE)
-			if !errors.Is(exchangeErr, unix.EINTR) {
+			renameErr = unix.Renameat2(int(fd), first, int(fd), second, flags)
+			if !errors.Is(renameErr, unix.EINTR) {
 				return
 			}
 		}
 	}); err != nil {
 		return err
 	}
-	return exchangeErr
+	return renameErr
 }

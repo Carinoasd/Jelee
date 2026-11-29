@@ -15,9 +15,9 @@
 
 | # | 不變式 | 落實 |
 | --- | --- | --- |
-| 1 | 目標名稱只由 `link(output, target)` 建立；沒有 rename、沒有 O_TRUNC、目標上沒有 O_CREAT | `settleNFOCreateFiles` 是唯一呼叫 `ops.link` 的地方（Linux `linkat`，Windows 見下），名稱存在時 link 失敗；目標名稱的其他操作只有 abort／回滾的 `Remove`（見 3）；鎖旁檔以 `openat(O_NOFOLLOW)` 開啟（Windows 以 `Lstat` 加 `O_EXCL` 建立），旁檔名上的符號連結不跟隨，也不經由它建立任何物件（S15-4 之前，指向目標的懸空連結會讓鎖旁檔的 `O_CREAT` 建立空的目標，見[檔案鎖](nfo-file-lock.md)） |
+| 1 | 目標名稱只由 `link(output, target)` 建立；沒有覆蓋性的 rename、沒有 O_TRUNC、目標上沒有 O_CREAT | `settleNFOCreateFiles` 是唯一呼叫 `ops.link` 的地方（Linux `linkat`，Windows 見下），名稱存在時 link 失敗；目標名稱的其他操作只有 abort／回滾把它從 token 自己的輸出拿走（見 3），其中 Linux 把誤移開的外來物件以 `RENAME_NOREPLACE` 放回原名稱只是恢復原狀，名稱已被占用時失敗、不取代任何物件；鎖旁檔以 `openat(O_NOFOLLOW)` 開啟（Windows 以 `Lstat` 加 `O_EXCL` 建立），旁檔名上的符號連結不跟隨，也不經由它建立任何物件（S15-4 之前，指向目標的懸空連結會讓鎖旁檔的 `O_CREAT` 建立空的目標，見[檔案鎖](nfo-file-lock.md)） |
 | 2 | 沒有 phase 1 ⇒ 這個 token 從未 link 過目標 | `settleNFOCreateFiles` 先呼叫 progress(BackedUp)（資料庫 phase 1 提交成功）才 link；目標已是輸出物件但沒有 phase 1 時回 `ErrChanged`，不補寫 |
-| 3 | 目標物件的原生身分不是 token 記錄的輸出身分，這個 token 在任何階段（含 abort、cleanup）都不修改、不移除 | link 只在名稱不存在時成功；`rollbackNFOCreate` 與 abort 在 native 鎖下要求身分等於輸出身分**且**位元組等於替換內容才 `Remove`；cleanup 只刪身分與持久紀錄相符的 token 名稱 |
+| 3 | 目標物件的原生身分不是 token 記錄的輸出身分，這個 token 在任何階段（含 abort、cleanup）都不修改、不移除 | link 只在名稱不存在時成功；`rollbackNFOCreate` 與 abort 在 native 鎖下要求身分等於輸出身分**且**位元組等於替換內容才拿走目標名稱：Linux 以 `renameat2(RENAME_NOREPLACE)` 把目標移到 create 不使用的 `-rollback` 名稱（不取代、也不 unlink 任何物件），那一刻在目標上的物件才是被移動的物件；它是持有中的輸出且位元組不變才在 `-rollback` unlink，其他物件（外來檔案、符號連結或被原地改寫的輸出）移回目標（`ErrChanged`），移回時目標名稱又被占用就留在 `-rollback`（`ErrRollback`，indeterminate）；不支援的平台與檔案系統在 `Remove` 前一刻再核一次身分與位元組，仍有幾個系統呼叫的窗口（見「還沒做」）；cleanup 只刪身分與持久紀錄相符的 token 名稱 |
 | 4 | 同一（父目錄身分，檔名）的兩個未解決 create token 不能共存（資料庫強制）；未解決期間不能開始改寫剛建立的檔案 | `nfo_absent` claim 與輸出身分 claim，見下 |
 
 ## 資料庫（遷移 000090）
@@ -54,8 +54,9 @@
   - **link 回 EEXIST**（名稱在 phase 1 與 link 之間出現）：不碰該物件，不信錯誤碼——重新觀察，非本 token 的輸出就回 `ErrTargetAppeared`；writer 寫 phase 3 並以 `domain.ErrNFOWriteRejected`（原因 `nfo_target_appeared`，與 `ErrChanged` 分開）拒絕條目。
   - **已是輸出身分**（此前的 link）：要求已有 phase 1，驗位元組、同步目錄，補 phase 2。
   - **其他物件**：phase 3、拒絕條目，物件不動。
-- link 後若目錄同步或核對失敗，`rollbackNFOCreate` 只在身分與位元組都相符時移除目標名稱（`ErrRolledBack`）；被改過或被換掉的物件原樣保留（`ErrChanged`，與改寫的人工處置同一條路）。
-- **abort**（取消）：沒有 ready 不寫、沒有 phase 1 直接寫 phase 3 不碰檔案；有 phase 1 時持鎖觀察——不存在就寫 phase 3、身分與位元組皆相符就移除目標名稱、同步目錄後寫 phase 3、其他（原地改過或被換掉）回 `ErrChanged` 並保留。
+- link 後若目錄同步或核對失敗，`rollbackNFOCreate` 只在身分與位元組都相符時拿走目標名稱（Linux 先移到 `-rollback` 再核對、unlink，見不變式 3；`ErrRolledBack`）；被改過或被換掉的物件原樣保留（`ErrChanged`，與改寫的人工處置同一條路）。
+- **abort**（取消）：沒有 ready 不寫、沒有 phase 1 直接寫 phase 3 不碰檔案；有 phase 1 時持鎖觀察——不存在就寫 phase 3、身分與位元組皆相符就拿走目標名稱（同上）、同步目錄後寫 phase 3、其他（原地改過或被換掉）回 `ErrChanged` 並保留。
+- **回滾中斷**：回滾把目標移到 `-rollback` 之後、unlink 之前當機，`-rollback` 就是輸出：有 phase 1 的 settle 與 abort 先在 native 鎖下移除它（身分與位元組都相符才移除；輸出仍由 `-output`／`-output-pin` 連結），再照目標不存在處理（settle 重新 link 並寫 phase 2，abort 寫 phase 3）。`-rollback` 上是其他物件（被移開、還沒移回的外來物件）或被原地改寫的輸出時一律保留，回 indeterminate＋`ErrChanged` 交人工，操作者到 `-rollback` 找回；cleanup 對 create 計畫本來就不刪 `-rollback`。沒有 phase 1 就不可能有回滾，`-rollback` 存在時照舊拒絕。
 - **恢復**（租約過期或當機）：`CommitNFOWriteEntry` 依持久狀態續作——階段從未完成就重做階段（有 checkpoint 就續用同一 attempt，名稱存在但沒有 checkpoint 就配置下一個 attempt 命名空間，既有名稱不收養）；結算依觀察到的目標決定如上。所以最後只有兩種狀態：目標以準備好的位元組只建立一次，或根本沒有目標，從未碰過外來物件。
 
 清理：`CleanNFOWriteCommitFiles` 結果不變。create 的計畫版本為 2、目標身分為零，所以 `-original-pin` 與回滾名稱從不被視為 token 擁有（若有物件則保留並計數）；`-output` 與 `-output-pin` 身分相符才刪除。**目標與 `-output` 是同一個 inode，cleanup 只 unlink token 的名稱，目標名稱讓該物件繼續存活。**
@@ -84,12 +85,13 @@ Linux 真 PG 16、race：
 - cleanup 保留建立的目標（package 層與 PG 層）；非 token 擁有的名稱保留並計數。
 - 遷移：往返（含往返後再 create）、有資料拒絕降級且不寫入；schema 契約測試證明改寫列維持嚴格（空原文、create 旗標對改寫列都被拒），create 列不能用改寫形狀，ready／checkpoint／claim 的偽造被拒，`nfo_absent` 鍵與實體身分不相交。
 - **反向驗證**：把原生 link 暫時換成 rename 覆蓋，「link 呼叫內才出現」與其餘 link 測試立即失敗（外來檔被覆蓋或被回滾移除）；還原後通過。
+- 回滾競態（S15-4 審查後補）：`TestNFOCreateRollbackNeverRemovesAnObjectRenamedOntoTheTarget`（Windows 也跑）以測試掛勾 `beforeUnlink` 在核對之後、拿走名稱之前以暫存檔＋rename 把外來檔案放到目標，settle 與 abort、Linux 與退回路徑都回 indeterminate＋`ErrChanged`，外來物件原樣留在目標（修正前：phase 3、回報已回滾，外來檔案被刪）；`TestNFOCreateRollbackMovesTheTargetAside`（linux）涵蓋移動那一刻才出現的外來檔案與符號連結被移回、目標又被占用時留在 `-rollback`（`ErrRollback`）、原地改寫（含大小與修改時間不變）被移回、四種不支援 `RENAME_NOREPLACE` 的錯誤退回刪除、移動未生效但目標已變時拒絕、回報錯誤但已移動時依觀察到的名稱判定；`TestNFOCreateResumesARollbackInterruptedAfterTheMove` 與真子程序的 `TestNFOCreateRollbackAbruptAfterTheMove`（移開後立刻 `os.Exit`，新程序 settle 重新建立、abort 收尾，cleanup 後只剩該留的名稱）涵蓋中斷的回滾。
 
 ## 還沒做
 
 - 批次「只匯出缺失」任務（3c-ii）：把資料庫欄位轉成新建請求、分批、取消與續跑。
 - 準備階段不檢查未解決的實體 claim（與改寫相同）：「未解決期間不能開始改寫剛建立的檔案」落在 journal 開啟（`BeginNFOWriteCommit`）而不是準備，準備只讀。
 - 大小寫不敏感的檔案系統：`nfo_absent` 鍵用確切檔名；`Movie.nfo` 與 `movie.nfo` 在 Windows 是同一個名稱，兩個 token 可各自計畫，但第二個 link 會因名稱存在而被拒絕（`ErrTargetAppeared`），不會覆蓋。
-- 移除目標名稱（abort 與回滾）在核對與 `Remove` 之間仍有 TOCTOU 窗口：native 鎖只約束合作的 Jelee 程序，檔案系統沒有「身分相同才 unlink」的原語；窗口內被外來程序換掉的物件會被移除。核對失敗時一律保留。
+- 拿走目標名稱（abort 與回滾）：Linux 以 `RENAME_NOREPLACE` 移到私有名稱後才核對與 unlink，消除了核對與 unlink 之間的窗口；Windows、BSD、macOS 與不支援的檔案系統（NFS 等）仍在 `Remove` 前一刻重核身分與位元組，native 鎖只約束合作的 Jelee 程序，檔案系統沒有「身分相同才 unlink」的原語，窗口縮到幾個系統呼叫但不能消除，窗口內被外來程序換掉的物件會被移除。核對失敗時一律保留。Linux 移開外來物件到移回之間，讀者會短暫看不到目標名稱。
 - 外來目標（phase 1 之後被換成不明物件）的取消回收仍只能人工處理，與改寫相同。
 - Windows 真 PG、完整分片回歸與 Windows 目錄落盤。
