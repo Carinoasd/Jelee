@@ -63,7 +63,8 @@ ORDER BY lower(l.name) COLLATE "C",l.id LIMIT @limit`, pgx.NamedArgs{"user": use
 // and season and date added (catalog_shows.go), or one visible library.
 // The item and the season and series above it are checked for the
 // principal together (the chain and visible CTEs), so the statement expands
-// itemVisibleSQL once, as before it named them.
+// itemVisibleSQL once, as before it named them; the date added of a series
+// or season checks its episodes with one walkedItemVisibleSQL (addedSQL).
 func (s *Store) GetBrowseItem(ctx context.Context, userID, id string) (domain.BrowseItem, error) {
 	var item domain.BrowseItem
 	var show browseShow
@@ -80,8 +81,8 @@ func (s *Store) GetBrowseItem(ctx context.Context, userID, id string) (domain.Br
  WHERE `+itemVisibleSQL("@rq", "v.library_id", "v.id")+`
 )
 SELECT i.id::text,i.library_id::text,COALESCE(p.parent_id,i.library_id)::text,i.kind,i.title,COALESCE(fs.value,''),COALESCE(fo.value,''),COALESCE(NULLIF(fd.value,''),''),COALESCE(`+browseYearSQL+`,0),'{}'::text[],
- `+browseShowColumns+`,`+addedSQL("i.id", "i.kind")+`
- FROM visible vi JOIN items i ON i.id=vi.id`+browseMetadataSQL+browseShowJoinsSQL("i.id", "i.kind", "p.parent_id", "p.parent_kind", "visible")+`
+ `+browseShowColumns+`,`+addedSQL("@rq", "i.id", "i.kind")+`
+ FROM visible vi CROSS JOIN principal u JOIN items i ON i.id=vi.id`+browseMetadataSQL+browseShowJoinsSQL("i.id", "i.kind", "p.parent_id", "p.parent_kind", "visible")+`
  WHERE vi.id=@id::uuid
 UNION ALL
 SELECT l.id::text,l.id::text,'',@library,l.name,'','','',0,`+libraryKindsSQL("@rq", "l.id")+`,
@@ -249,15 +250,15 @@ LIMIT 1`, args).Scan(&kind)
   CASE WHEN @overview::boolean THEN fo.value END AS overview,NULLIF(fd.value,'') AS premiere,` + browseYearSQL + ` AS production_year,
   CASE WHEN i.kind IN ('Season','Episode') THEN COALESCE(` + seasonNumberSQL("i.id") + `,CASE WHEN i.kind='Episode' AND p.parent_kind='Season' THEN ` + seasonNumberSQL("p.parent_id") + ` END) END AS number_season,
   CASE WHEN i.kind='Episode' THEN ` + episodeNumberSQL("i.id") + ` END AS number_episode,
-  ` + addedSQL("i.id", "i.kind") + ` AS added
- FROM matched i` + browseMetadataSQL + `
+  ` + addedSQL("@rq", "i.id", "i.kind") + ` AS added
+ FROM matched i CROSS JOIN principal u` + browseMetadataSQL + `
 ), page AS MATERIALIZED (
  SELECT id,library_id,parent,link_parent,parent_kind,kind,title,sort_title,overview,premiere,production_year,
   count(*) OVER() AS total,row_number() OVER(ORDER BY ` + browseOrderSQL(q.Sort) + `) AS rn
  FROM described ORDER BY rn LIMIT @limit OFFSET @offset
 )
 SELECT i.id::text,i.library_id::text,i.parent::text,i.kind,i.title,COALESCE(i.sort_title,''),COALESCE(i.overview,''),COALESCE(i.premiere,''),COALESCE(i.production_year,0),i.total,
- ` + browseShowColumns + `,` + addedSQL("i.id", "i.kind") + `
+ ` + browseShowColumns + `,` + addedSQL("@rq", "i.id", "i.kind") + `
  FROM page i CROSS JOIN principal u` + browseShowJoinsSQL("i.id", "i.kind", "i.link_parent", "i.parent_kind", "") + `
  ORDER BY i.rn`
 	return readBrowsePage(ctx, tx, query, matched+` SELECT count(*) FROM matched`, args, q.Offset, q.Limit)

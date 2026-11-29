@@ -154,7 +154,7 @@ G05仍部分完成：舊C#的直播與Channel控制器已刪除並提供[明確�
 | 無 `ParentId` | 非遞迴：上游列使用者根資料夾的子項，即媒體庫資料夾（依名稱排序，可用 `SearchTerm` 過濾）；遞迴：所有可見條目 |
 | `Recursive` | `true`／`false`（大小寫不敏感），其他值 400。未指定且 `ParentId` 是媒體庫並有 `IncludeItemTypes` 時，比照上游預設遞迴 |
 | `IncludeItemTypes`、`ExcludeItemTypes` | `Movie`、`Series`、`Season`、`Episode`、`Video`（Jelee 的 HomeVideo）、`CollectionFolder`；合集服務接上時另有 `BoxSet`（合集）與 `Playlist`（播放清單），只在類型篩選**只有**這兩者時列出（見「合集與播放清單模組」），與其他類型混用時忽略；其他合法名稱（`Audio`、`Folder`…）不匹配任何條目；非英數字 400 |
-| `SortBy` | `SortName`、`IndexNumber`、`ParentIndexNumber`：季依季號、單集依季號再集號（上游季與集的 SortName 就是編號），其他條目與沒有編號者在後、依排序標題（否則標題；不分大小寫）；`Name`：只依排序標題；`PremiereDate`；`ProductionYear`（年份事實，否則上映日期的年）；`DateCreated`：加入時間（NFO `dateadded`，否則同步記錄的檔案修改時間；都沒有者升冪在前、降冪在後）。可多個，ID 為最後的穩定排序。`Random` 等其他鍵忽略。未指定時同 `SortName` 升冪 |
+| `SortBy` | `SortName`、`IndexNumber`、`ParentIndexNumber`：季依季號、單集依季號再集號（上游季與集的 SortName 就是編號），其他條目與沒有編號者在後、依排序標題（否則標題；不分大小寫）；`Name`：只依排序標題；`PremiereDate`；`ProductionYear`（年份事實，否則上映日期的年）；`DateCreated`：加入時間（NFO `dateadded`，否則同步記錄的檔案修改時間，影集與季取讀取身分看得到的單集中最早者；都沒有者升冪在前、降冪在後）。可多個，ID 為最後的穩定排序。`Random` 等其他鍵忽略。未指定時同 `SortName` 升冪 |
 | `SortOrder` | `Ascending`／`Descending`，逐鍵對應；不足者沿用第一個（上游 `GetOrderBy` 規則）。升冪時無值者在前、降冪時在後 |
 | `StartIndex` | ≥0，上限 1,000,000；超出結尾回空 `Items` 但保留 `TotalRecordCount` |
 | `Limit` | 未指定或大於 500 一律以 500 計（上游無上限）；`0` 只回 `TotalRecordCount` |

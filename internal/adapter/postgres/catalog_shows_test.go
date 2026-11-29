@@ -291,6 +291,46 @@ func TestBrowseShowNumbersPostgres(t *testing.T) {
 			t.Fatalf("%s date added: %v, want %v", get(id).Title, got, at)
 		}
 	}
+	// Only the episodes the reader can see date a series or season
+	// (G48.3): the viewer's hidden S01E06 gets the earliest file stamp of
+	// all, which neither the viewer's Show and Season 1 nor their order
+	// may reveal; the second user, who sees S01E06, gets its date.
+	f.source(t, f.otherE01, time.Date(2022, 6, 1, 0, 0, 0, 0, time.UTC))
+	hiddenStamp := time.Date(2021, 3, 4, 5, 6, 7, 0, time.UTC)
+	f.source(t, f.e06, hiddenStamp)
+	if _, err := f.s.GetBrowseItem(f.ctx, f.viewer, f.e06); err != domain.ErrNotFound {
+		t.Fatalf("hidden episode: %v", err)
+	}
+	latestSeries := func(user string) []string {
+		t.Helper()
+		page, err := f.s.BrowseItems(f.ctx, user, domain.BrowseQuery{Kinds: []string{"Series"}, Sort: []domain.BrowseSort{{Key: domain.BrowseSortDateAdded, Descending: true}}, Limit: 10})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := make([]string, 0, len(page.Items))
+		for _, item := range page.Items {
+			out = append(out, item.Title+" "+item.AddedAt.Format(time.RFC3339))
+		}
+		return out
+	}
+	for _, c := range []struct {
+		user   string
+		dated  time.Time
+		series []string
+	}{
+		{f.viewer, firstEpisode, []string{"Show 2023-11-14T22:13:20Z", "Another Show 2022-06-01T00:00:00Z"}},
+		{f.second, hiddenStamp, []string{"Another Show 2022-06-01T00:00:00Z", "Show 2021-03-04T05:06:07Z"}},
+	} {
+		for _, id := range []string{f.series, f.season1} {
+			item, err := f.s.GetBrowseItem(f.ctx, c.user, id)
+			if err != nil || !item.AddedAt.Equal(c.dated) {
+				t.Fatalf("%s date added for %s: %v %v, want %v", item.Title, c.user, item.AddedAt, err, c.dated)
+			}
+		}
+		if got := latestSeries(c.user); !slices.Equal(got, c.series) {
+			t.Fatalf("series by date added for %s: %v, want %v", c.user, got, c.series)
+		}
+	}
 
 	// The played filter keeps the user's own state.
 	f.watch(t, f.viewer, f.movieNew, true, 0, time.Now())

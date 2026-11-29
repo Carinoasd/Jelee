@@ -103,21 +103,28 @@ func (s browseShow) apply(item *domain.BrowseItem) {
 // addedSQL is when the item in column item of kind kind entered the
 // catalog: its dateAdded fact (an NFO <dateadded> or an administrator's
 // value; a value without a zone is UTC), else the earliest file stamp
-// synchronisation recorded for its sources, for a series or season the
-// sources of its episodes. NULL when neither exists (an explicit import
-// without NFO). The fact is checked by valid_item_metadata_added_date, so
-// the casts cannot fail. Each stamp is its own scalar subquery on
+// synchronisation recorded for its sources; for a series or season, for
+// the sources of its episodes the principal u can see, so an episode
+// hidden from the reader never dates or orders its series or season
+// (G48.3). NULL when neither exists (an explicit import without NFO). The
+// caller has checked the item itself for u, and item_parent_links keeps
+// its episodes in its library, so they are checked with
+// walkedItemVisibleSQL (the unified predicate without the library grant),
+// expanded once for the children and grandchildren; rq names the request
+// parameter. The fact is checked by valid_item_metadata_added_date, so the
+// casts cannot fail. Each stamp is a scalar subquery on
 // catalog_scan_sources_item_idx and item_parent_links_parent_idx.
-func addedSQL(item, kind string) string {
+func addedSQL(rq, item, kind string) string {
 	stamp := func(from string) string {
 		return `(SELECT to_timestamp(min(ad_s.modified_unix_nano)/1e9) FROM ` + from + `)`
 	}
+	episodes := `(SELECT ad_l.item_id,ad_l.library_id FROM item_parent_links ad_l WHERE ad_l.parent_id=` + item + `
+   UNION ALL SELECT ad_l2.item_id,ad_l2.library_id FROM item_parent_links ad_l1 JOIN item_parent_links ad_l2 ON ad_l2.parent_id=ad_l1.item_id
+    WHERE ad_l1.parent_id=` + item + ` AND ` + kind + `='Series') ad_e`
 	return `COALESCE((SELECT CASE WHEN ad_f.value#>>'{}' LIKE '%T%' THEN (ad_f.value#>>'{}')::timestamptz ELSE (ad_f.value#>>'{}')::timestamp AT TIME ZONE 'UTC' END
    FROM item_metadata_facts ad_f WHERE ad_f.item_id=` + item + ` AND ad_f.field='dateAdded' AND jsonb_typeof(ad_f.value)='string'),
-  CASE WHEN ` + kind + ` IN ('Series','Season') THEN LEAST(` +
-		stamp(`item_parent_links ad_l JOIN catalog_scan_sources ad_s ON ad_s.item_id=ad_l.item_id WHERE ad_l.parent_id=`+item) + `,
-   CASE WHEN ` + kind + `='Series' THEN ` +
-		stamp(`item_parent_links ad_l1 JOIN item_parent_links ad_l2 ON ad_l2.parent_id=ad_l1.item_id JOIN catalog_scan_sources ad_s ON ad_s.item_id=ad_l2.item_id WHERE ad_l1.parent_id=`+item) + ` END)
+  CASE WHEN ` + kind + ` IN ('Series','Season') THEN ` +
+		stamp(episodes+` JOIN catalog_scan_sources ad_s ON ad_s.item_id=ad_e.item_id WHERE `+walkedItemVisibleSQL(rq, "ad_e.library_id", "ad_e.item_id")) + `
   ELSE ` + stamp(`catalog_scan_sources ad_s WHERE ad_s.item_id=`+item) + ` END)`
 }
 
@@ -227,7 +234,7 @@ var listEpisodesSQL = browsePrincipalSQL + `, scope AS (
 // in the page's order.
 func listShowRowsSQL(order string) string {
 	return `
-SELECT ` + browseItemColumnsSQL + `,g.total,` + browseShowColumns + `,` + addedSQL("i.id", "i.kind") + `
+SELECT ` + browseItemColumnsSQL + `,g.total,` + browseShowColumns + `,` + addedSQL("@rq", "i.id", "i.kind") + `
  FROM page g CROSS JOIN principal u JOIN items i ON i.id=g.id` + browseMetadataSQL + browseShowJoinsSQL("i.id", "i.kind", "p.parent_id", "p.parent_kind", "") + `
  ORDER BY ` + order
 }
