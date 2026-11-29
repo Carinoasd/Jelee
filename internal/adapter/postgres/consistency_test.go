@@ -576,7 +576,7 @@ func TestConsistencyJobLifecyclePostgres(t *testing.T) {
 	if err != nil || lease.Job.ID != job.ID {
 		t.Fatalf("claim: %+v %v", lease, err)
 	}
-	report, err := w.checker(logging.PathRedact).Run(w.ctx, app.ConsistencyOptions{Origin: domain.ConsistencyOriginJob, JobID: job.ID, Library: w.library})
+	report, err := w.checker(logging.PathRedact).Run(w.ctx, app.ConsistencyOptions{Origin: domain.ConsistencyOriginJob, JobID: job.ID, Owner: lease.Owner, Generation: lease.Generation, Library: w.library})
 	if err != nil || report.JobID != job.ID || report.Totals.Findings != 20 {
 		t.Fatalf("job run: %+v %v", report.Totals, err)
 	}
@@ -609,7 +609,7 @@ func TestConsistencyJobLifecyclePostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, err := w.s.StartConsistencyRun(w.ctx, domain.ConsistencyRun{JobID: job.ID, LibraryID: w.library, Origin: domain.ConsistencyOriginJob, Mode: domain.ConsistencyModeReport})
+	run, err := w.s.StartConsistencyRun(w.ctx, domain.ConsistencyRun{JobID: job.ID, LibraryID: w.library, Origin: domain.ConsistencyOriginJob, Mode: domain.ConsistencyModeReport, Owner: lease.Owner, Generation: lease.Generation})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -661,7 +661,7 @@ func TestConsistencyRunRetentionKeepsJournaledRunsPostgres(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		err = f.s.FinishConsistencyRun(f.ctx, domain.ConsistencyReport{Schema: domain.ConsistencyReportSchema, RunID: run.ID, State: domain.ConsistencyRunCompleted, Libraries: []domain.ConsistencyLibraryReport{}, Global: []domain.ConsistencyCheckResult{}})
+		err = f.s.FinishConsistencyRun(f.ctx, run, domain.ConsistencyReport{Schema: domain.ConsistencyReportSchema, RunID: run.ID, State: domain.ConsistencyRunCompleted, Libraries: []domain.ConsistencyLibraryReport{}, Global: []domain.ConsistencyCheckResult{}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -694,7 +694,7 @@ func TestConsistencyRunRetentionKeepsJournaledRunsPostgres(t *testing.T) {
 	if err = f.s.Pool.QueryRow(f.ctx, `SELECT state FROM consistency_runs WHERE id=$1::uuid`, stale.ID).Scan(&state); err != nil || state != domain.ConsistencyRunFailed {
 		t.Fatalf("abandoned run state %s %v", state, err)
 	}
-	if err = f.s.FinishConsistencyRun(f.ctx, domain.ConsistencyReport{Schema: domain.ConsistencyReportSchema, RunID: stale.ID, State: domain.ConsistencyRunCompleted}); !errors.Is(err, domain.ErrConflict) {
+	if err = f.s.FinishConsistencyRun(f.ctx, stale, domain.ConsistencyReport{Schema: domain.ConsistencyReportSchema, RunID: stale.ID, State: domain.ConsistencyRunCompleted}); !errors.Is(err, domain.ErrConflict) {
 		t.Fatal("finished an abandoned run", err)
 	}
 }
@@ -853,4 +853,118 @@ func readMem(m *runtimeMem) {
 	var s runtime.MemStats
 	runtime.ReadMemStats(&s)
 	m.heap = s.HeapAlloc
+}
+
+// P2-1: a consistency_check job reruns under one run row, so the row is
+// written only under the job's current lease. A worker whose lease was
+// taken over can neither finish (overwrite) nor restart (reset) the new
+// owner's attempt, and an expired lease nobody took over writes nothing.
+func TestConsistencyRunIsFencedByTheJobLeasePostgres(t *testing.T) {
+	f := newJobFixture(t)
+	library := f.registration.Library.ID
+	job, err := f.s.EnqueueConsistencyCheck(f.ctx, library, domain.JobPriorityManual, f.policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	capabilities := domain.ScanCapabilities{ConsistencyCheck: true}
+	expire := func() {
+		t.Helper()
+		if _, err := f.s.Pool.Exec(f.ctx, `UPDATE jobs SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1::uuid`, job.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runOf := func(l domain.JobLease) domain.ConsistencyRun {
+		return domain.ConsistencyRun{JobID: job.ID, LibraryID: library, Origin: domain.ConsistencyOriginJob, Mode: domain.ConsistencyModeReport, Owner: l.Owner, Generation: l.Generation}
+	}
+	report := func(run domain.ConsistencyRun, state string, findings int64) domain.ConsistencyReport {
+		return domain.ConsistencyReport{Schema: domain.ConsistencyReportSchema, RunID: run.ID, Origin: run.Origin, JobID: run.JobID, LibraryID: run.LibraryID, Mode: run.Mode, State: state,
+			Libraries: []domain.ConsistencyLibraryReport{{LibraryID: library, Checks: []domain.ConsistencyCheckResult{{Check: domain.ConsistencyOrphanItem, Status: domain.ConsistencyStatusOK, Examined: findings, Samples: []domain.ConsistencyFinding{}}}}},
+			Global:    []domain.ConsistencyCheckResult{}, Totals: domain.ConsistencyTotals{Findings: findings}}
+	}
+	stored := func() (state string, findings int64, started time.Time, checks int) {
+		t.Helper()
+		if err := f.s.Pool.QueryRow(f.ctx, `SELECT state,findings,started_at,(SELECT count(*) FROM consistency_run_checks c WHERE c.run_id=r.id) FROM consistency_runs r WHERE job_id=$1::uuid`, job.ID).Scan(&state, &findings, &started, &checks); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+
+	a, err := f.s.ClaimJobWithCapabilities(f.ctx, "worker-a", false, time.Minute, capabilities)
+	if err != nil || a.Job.ID != job.ID {
+		t.Fatal("claim a", err)
+	}
+	// A run without its lease, a command-line run with one and a job run
+	// naming another library are refused before anything is written.
+	if _, err = f.s.StartConsistencyRun(f.ctx, runOf(domain.JobLease{})); !errors.Is(err, domain.ErrInvalid) {
+		t.Fatal("job run without a lease", err)
+	}
+	if _, err = f.s.StartConsistencyRun(f.ctx, domain.ConsistencyRun{Origin: domain.ConsistencyOriginCLI, Mode: domain.ConsistencyModeReport, Owner: a.Owner, Generation: a.Generation}); !errors.Is(err, domain.ErrInvalid) {
+		t.Fatal("command-line run with a lease", err)
+	}
+	other := runOf(a)
+	other.LibraryID = "00000000-0000-4000-8000-000000000001"
+	if _, err = f.s.StartConsistencyRun(f.ctx, other); !errors.Is(err, domain.ErrInvalid) {
+		t.Fatal("job run of another library", err)
+	}
+	runA, err := f.s.StartConsistencyRun(f.ctx, runOf(a))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = f.s.FinishConsistencyRun(f.ctx, runOf(a), report(runA, domain.ConsistencyRunCompleted, 1)); !errors.Is(err, domain.ErrInvalid) {
+		t.Fatal("finish without the started run's ID", err)
+	}
+
+	// A's lease expires and B takes the job over: B reruns under the row.
+	expire()
+	b, err := f.s.ClaimJobWithCapabilities(f.ctx, "worker-b", false, time.Minute, capabilities)
+	if err != nil || b.Job.ID != job.ID || b.Generation != a.Generation+1 {
+		t.Fatal("claim b", err, b.Generation)
+	}
+	runB, err := f.s.StartConsistencyRun(f.ctx, runOf(b))
+	if err != nil || runB.ID != runA.ID {
+		t.Fatal("rerun under the same row", err)
+	}
+	_, _, startedB, _ := stored()
+
+	// A, cancelled by its lost lease, tries to persist its partial report,
+	// then to restart: both are refused and leave B's attempt alone.
+	if err = f.s.FinishConsistencyRun(f.ctx, runA, report(runA, domain.ConsistencyRunCancelled, 7)); !errors.Is(err, domain.ErrJobLeaseLost) {
+		t.Error("stale owner finished the run", err)
+	}
+	if _, err = f.s.StartConsistencyRun(f.ctx, runOf(a)); !errors.Is(err, domain.ErrJobLeaseLost) {
+		t.Error("stale owner restarted the run", err)
+	}
+	if state, findings, started, checks := stored(); state != "running" || findings != 0 || !started.Equal(startedB) || checks != 0 {
+		t.Error("stale owner changed the current attempt", state, findings, started.Sub(startedB), checks)
+	}
+	if err = f.s.FinishConsistencyRun(f.ctx, runB, report(runB, domain.ConsistencyRunCompleted, 3)); err != nil {
+		t.Error("current owner finish", err)
+	}
+	if state, findings, _, checks := stored(); state != domain.ConsistencyRunCompleted || findings != 3 || checks != 1 {
+		t.Error("current owner's report", state, findings, checks)
+	}
+
+	// An expired lease that nobody took over writes nothing either.
+	if err = f.s.FinishConsistencyCheck(f.ctx, b, domain.JobSucceeded, ""); err != nil {
+		t.Fatal(err)
+	}
+	job, err = f.s.EnqueueConsistencyCheck(f.ctx, library, domain.JobPriorityManual, f.policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := f.s.ClaimJobWithCapabilities(f.ctx, "worker-c", false, time.Minute, capabilities)
+	if err != nil || c.Job.ID != job.ID {
+		t.Fatal("claim c", err)
+	}
+	runC, err := f.s.StartConsistencyRun(f.ctx, runOf(c))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expire()
+	if err = f.s.FinishConsistencyRun(f.ctx, runC, report(runC, domain.ConsistencyRunCompleted, 2)); !errors.Is(err, domain.ErrJobLeaseLost) {
+		t.Error("expired lease finished the run", err)
+	}
+	if state, _, _, _ := stored(); state != "running" {
+		t.Error("expired lease wrote the run", state)
+	}
 }

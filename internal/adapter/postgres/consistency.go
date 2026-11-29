@@ -80,18 +80,72 @@ func (s *Store) ConsistencyBaselineCurrent(ctx context.Context, library domain.C
 	return current, storageError(err)
 }
 
+// validConsistencyRun checks the identity of a run: a job run carries its
+// job, library and lease, a command-line run none of them.
+func validConsistencyRun(run domain.ConsistencyRun) bool {
+	switch {
+	case run.Mode != domain.ConsistencyModeReport && run.Mode != domain.ConsistencyModeFix,
+		run.LibraryID != "" && !domain.ValidID(run.LibraryID):
+		return false
+	case run.Origin == domain.ConsistencyOriginJob:
+		return domain.ValidID(run.JobID) && run.LibraryID != "" && validText(run.Owner, 128, false) && run.Generation > 0
+	case run.Origin == domain.ConsistencyOriginCLI:
+		return run.JobID == "" && run.Owner == "" && run.Generation == 0
+	}
+	return false
+}
+
+// consistencyRunLease is the job lease a job run is written under.
+func consistencyRunLease(run domain.ConsistencyRun) domain.JobLease {
+	return domain.JobLease{Job: domain.Job{ID: run.JobID}, Owner: run.Owner, Generation: run.Generation}
+}
+
+// beginConsistencyRun opens the transaction of one run row write. A job run
+// holds its job row under the lease fence first: the row is shared by every
+// attempt of the job, so a worker whose lease was lost, expired or taken
+// over must neither reset nor finish the attempt of the current owner.
+func (s *Store) beginConsistencyRun(ctx context.Context, run domain.ConsistencyRun) (pgx.Tx, error) {
+	if run.Origin != domain.ConsistencyOriginJob {
+		tx, err := s.Pool.Begin(ctx)
+		return tx, storageError(err)
+	}
+	tx, err := s.jobTransaction(ctx)
+	if err != nil {
+		return nil, err
+	}
+	current, err := fencedJob(ctx, tx, consistencyRunLease(run))
+	if err == nil && (current.Job.Kind != domain.JobConsistencyCheck || current.Job.LibraryID != run.LibraryID) {
+		err = domain.ErrInvalid
+	}
+	if err != nil {
+		_ = tx.Rollback(ctx)
+		return nil, err
+	}
+	return tx, nil
+}
+
+// commitConsistencyRun rechecks a job run's lease in the final statement,
+// like every fenced job write, and commits.
+func commitConsistencyRun(ctx context.Context, tx pgx.Tx, run domain.ConsistencyRun) error {
+	if run.Origin == domain.ConsistencyOriginJob {
+		if err := guardedJobUpdate(ctx, tx, consistencyRunLease(run), `UPDATE jobs SET generation=generation WHERE id=$1::uuid`, run.JobID); err != nil {
+			return err
+		}
+	}
+	return storageError(tx.Commit(ctx))
+}
+
 // StartConsistencyRun records a running run. A job reruns under the same row
-// after a lost lease. Runs that a dead process left running are closed as
-// failed first, so the table never keeps a run open forever.
+// after a lost lease, and only the current lease holder may (re)start it.
+// Runs that a dead process left running are closed as failed first, so the
+// table never keeps a run open forever.
 func (s *Store) StartConsistencyRun(ctx context.Context, run domain.ConsistencyRun) (domain.ConsistencyRun, error) {
-	if ctx == nil || run.Origin != domain.ConsistencyOriginCLI && run.Origin != domain.ConsistencyOriginJob ||
-		run.Mode != domain.ConsistencyModeReport && run.Mode != domain.ConsistencyModeFix ||
-		run.LibraryID != "" && !domain.ValidID(run.LibraryID) || (run.Origin == domain.ConsistencyOriginJob) != domain.ValidID(run.JobID) {
+	if ctx == nil || !validConsistencyRun(run) {
 		return domain.ConsistencyRun{}, domain.ErrInvalid
 	}
-	tx, err := s.Pool.Begin(ctx)
+	tx, err := s.beginConsistencyRun(ctx, run)
 	if err != nil {
-		return domain.ConsistencyRun{}, storageError(err)
+		return domain.ConsistencyRun{}, err
 	}
 	defer tx.Rollback(ctx)
 	if _, err = tx.Exec(ctx, `UPDATE consistency_runs r SET state='failed',finished_at=clock_timestamp(),
@@ -117,13 +171,14 @@ func (s *Store) StartConsistencyRun(ctx context.Context, run domain.ConsistencyR
 	if _, err = tx.Exec(ctx, `DELETE FROM consistency_run_checks WHERE run_id=$1::uuid`, run.ID); err != nil {
 		return domain.ConsistencyRun{}, storageError(err)
 	}
-	return run, storageError(tx.Commit(ctx))
+	return run, commitConsistencyRun(ctx, tx, run)
 }
 
-// FinishConsistencyRun stores the report, its per-check counts and trims
-// old runs. Runs with a repair journal are kept so they can be reverted.
-func (s *Store) FinishConsistencyRun(ctx context.Context, report domain.ConsistencyReport) error {
-	if ctx == nil || !domain.ValidID(report.RunID) || report.Schema != domain.ConsistencyReportSchema {
+// FinishConsistencyRun stores the report of run, its per-check counts and
+// trims old runs. Runs with a repair journal are kept so they can be
+// reverted. A job run is finished only under the lease it was started with.
+func (s *Store) FinishConsistencyRun(ctx context.Context, run domain.ConsistencyRun, report domain.ConsistencyReport) error {
+	if ctx == nil || !validConsistencyRun(run) || !domain.ValidID(run.ID) || report.RunID != run.ID || report.JobID != run.JobID || report.Schema != domain.ConsistencyReportSchema {
 		return domain.ErrInvalid
 	}
 	switch report.State {
@@ -149,13 +204,17 @@ func (s *Store) FinishConsistencyRun(ctx context.Context, report domain.Consiste
 	for _, r := range report.Global {
 		add("", r)
 	}
-	tx, err := s.Pool.Begin(ctx)
+	tx, err := s.beginConsistencyRun(ctx, run)
 	if err != nil {
-		return storageError(err)
+		return err
 	}
 	defer tx.Rollback(ctx)
-	tag, err := tx.Exec(ctx, `UPDATE consistency_runs SET state=$2,finished_at=clock_timestamp(),findings=$3,fixed=$4,report=$5::jsonb WHERE id=$1::uuid AND state='running'`,
-		report.RunID, report.State, report.Totals.Findings, report.Totals.Fixed, document)
+	var job *string
+	if run.JobID != "" {
+		job = &run.JobID
+	}
+	tag, err := tx.Exec(ctx, `UPDATE consistency_runs SET state=$2,finished_at=clock_timestamp(),findings=$3,fixed=$4,report=$5::jsonb WHERE id=$1::uuid AND state='running' AND origin=$6 AND job_id IS NOT DISTINCT FROM $7::uuid`,
+		report.RunID, report.State, report.Totals.Findings, report.Totals.Fixed, document, run.Origin, job)
 	if err != nil {
 		return storageError(err)
 	}
@@ -175,7 +234,7 @@ func (s *Store) FinishConsistencyRun(ctx context.Context, report domain.Consiste
  AND NOT EXISTS(SELECT 1 FROM consistency_fix_journal f WHERE f.run_id=r.id) ORDER BY r.finished_at DESC,r.id DESC OFFSET $1)`, domain.ConsistencyRunRetention); err != nil {
 		return storageError(err)
 	}
-	return storageError(tx.Commit(ctx))
+	return commitConsistencyRun(ctx, tx, run)
 }
 
 // consistencyDocument encodes a report within the stored size bound. An

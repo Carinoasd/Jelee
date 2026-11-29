@@ -28,6 +28,7 @@ func (r *Runner) executeConsistency(ctx context.Context, lease domain.JobLease) 
 	}
 	run := options.Template
 	run.Origin, run.JobID, run.Library, run.Fix = domain.ConsistencyOriginJob, lease.Job.ID, lease.Job.LibraryID, false
+	run.Owner, run.Generation = lease.Owner, lease.Generation
 	if _, err = options.Checker.Run(ctx, run); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return false, ctxErr

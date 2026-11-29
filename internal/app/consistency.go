@@ -21,8 +21,14 @@ type ConsistencyRepository interface {
 	// ConsistencyBaselineCurrent reports whether the baseline the library was
 	// read with is still the active one.
 	ConsistencyBaselineCurrent(ctx context.Context, library domain.ConsistencyLibrary) (bool, error)
+	// StartConsistencyRun records a running run. A job run is written
+	// under its lease (run.Owner, run.Generation): once that lease is lost,
+	// expired or taken over it is domain.ErrJobLeaseLost and nothing
+	// changes.
 	StartConsistencyRun(ctx context.Context, run domain.ConsistencyRun) (domain.ConsistencyRun, error)
-	FinishConsistencyRun(ctx context.Context, report domain.ConsistencyReport) error
+	// FinishConsistencyRun stores the report of run, the run as started,
+	// under the same lease rule.
+	FinishConsistencyRun(ctx context.Context, run domain.ConsistencyRun, report domain.ConsistencyReport) error
 }
 
 // ConsistencyFixer applies the safe repairs of fixable findings: it
@@ -56,6 +62,10 @@ type ConsistencyPathRenderer interface {
 type ConsistencyOptions struct {
 	Origin string
 	JobID  string
+	// Owner and Generation are the lease of a job run; the run row is
+	// written only under it. A command-line run leaves them empty.
+	Owner      string
+	Generation int64
 	// Library limits the run to one library; empty checks every library.
 	Library string
 	Fix     bool
@@ -96,8 +106,8 @@ func NewConsistencyChecker(repository ConsistencyRepository, files ConsistencyFi
 func validConsistencyOptions(o ConsistencyOptions) bool {
 	switch {
 	case o.Origin != domain.ConsistencyOriginCLI && o.Origin != domain.ConsistencyOriginJob,
-		o.Origin == domain.ConsistencyOriginJob && (!domain.ValidID(o.JobID) || o.Library == "" || o.Fix),
-		o.Origin == domain.ConsistencyOriginCLI && o.JobID != "",
+		o.Origin == domain.ConsistencyOriginJob && (!domain.ValidID(o.JobID) || o.Library == "" || o.Fix || o.Owner == "" || o.Generation <= 0),
+		o.Origin == domain.ConsistencyOriginCLI && (o.JobID != "" || o.Owner != "" || o.Generation != 0),
 		o.Library != "" && !domain.ValidID(o.Library),
 		o.StatBudget < 0 || o.StatBudget > domain.ConsistencyMaxStatBudget,
 		o.WatchSample < 0 || o.WatchSample > domain.ConsistencyMaxWatchSample,
@@ -150,10 +160,10 @@ func (c *ConsistencyChecker) Run(ctx context.Context, options ConsistencyOptions
 	if options.Fix {
 		mode = domain.ConsistencyModeFix
 	}
-	var run domain.ConsistencyRun
+	run := domain.ConsistencyRun{JobID: options.JobID, LibraryID: options.Library, Origin: options.Origin, Mode: mode, Owner: options.Owner, Generation: options.Generation}
 	if err := c.call(ctx, options, func(call context.Context) error {
-		var err error
-		run, err = c.repository.StartConsistencyRun(call, domain.ConsistencyRun{JobID: options.JobID, LibraryID: options.Library, Origin: options.Origin, Mode: mode})
+		started, err := c.repository.StartConsistencyRun(call, run)
+		run.ID, run.StartedAt = started.ID, started.StartedAt
 		return err
 	}); err != nil {
 		return domain.ConsistencyReport{}, err
@@ -201,7 +211,7 @@ func (c *ConsistencyChecker) Run(ctx context.Context, options ConsistencyOptions
 		persist, cancel = context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
 	}
-	if err := c.call(persist, options, func(call context.Context) error { return c.repository.FinishConsistencyRun(call, report) }); err != nil {
+	if err := c.call(persist, options, func(call context.Context) error { return c.repository.FinishConsistencyRun(call, run, report) }); err != nil {
 		return report, errors.Join(runErr, err)
 	}
 	return report, runErr

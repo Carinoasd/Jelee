@@ -28,6 +28,7 @@ type consistencyRepositoryFake struct {
 	startErr     error
 	finishErr    error
 	started      []domain.ConsistencyRun
+	finishedRuns []domain.ConsistencyRun
 	finished     []domain.ConsistencyReport
 	finishCtx    error
 	onPage       func(string)
@@ -78,8 +79,9 @@ func (f *consistencyRepositoryFake) StartConsistencyRun(_ context.Context, run d
 	return run, f.startErr
 }
 
-func (f *consistencyRepositoryFake) FinishConsistencyRun(ctx context.Context, report domain.ConsistencyReport) error {
+func (f *consistencyRepositoryFake) FinishConsistencyRun(ctx context.Context, run domain.ConsistencyRun, report domain.ConsistencyReport) error {
 	f.finishCtx = ctx.Err()
+	f.finishedRuns = append(f.finishedRuns, run)
 	f.finished = append(f.finished, report)
 	return f.finishErr
 }
@@ -168,8 +170,11 @@ func TestConsistencyCheckerValidation(t *testing.T) {
 		"origin":            {Origin: "web"},
 		"job without id":    {Origin: domain.ConsistencyOriginJob, Library: consistencyTestLibrary},
 		"job without scope": {Origin: domain.ConsistencyOriginJob, JobID: consistencyTestJob},
-		"job fix":           {Origin: domain.ConsistencyOriginJob, JobID: consistencyTestJob, Library: consistencyTestLibrary, Fix: true},
+		"job fix":           {Origin: domain.ConsistencyOriginJob, JobID: consistencyTestJob, Library: consistencyTestLibrary, Owner: "worker", Generation: 1, Fix: true},
+		"job without lease": {Origin: domain.ConsistencyOriginJob, JobID: consistencyTestJob, Library: consistencyTestLibrary},
+		"job without gen":   {Origin: domain.ConsistencyOriginJob, JobID: consistencyTestJob, Library: consistencyTestLibrary, Owner: "worker"},
 		"cli job id":        {Origin: domain.ConsistencyOriginCLI, JobID: consistencyTestJob},
+		"cli lease":         {Origin: domain.ConsistencyOriginCLI, Owner: "worker", Generation: 1},
 		"library":           {Origin: domain.ConsistencyOriginCLI, Library: "nope"},
 		"stat budget":       {Origin: domain.ConsistencyOriginCLI, StatBudget: domain.ConsistencyMaxStatBudget + 1},
 		"watch sample":      {Origin: domain.ConsistencyOriginCLI, WatchSample: -1},
@@ -383,7 +388,7 @@ func TestConsistencyCheckerBaselineHandling(t *testing.T) {
 func TestConsistencyCheckerScopeCarriesBoundsAndCutoffs(t *testing.T) {
 	repo, _ := consistencyTestFixture()
 	c := consistencyTestChecker(t, repo, consistencyFilesFake{}, nil, nil)
-	if _, err := c.Run(context.Background(), ConsistencyOptions{Origin: domain.ConsistencyOriginJob, JobID: consistencyTestJob, Library: consistencyTestLibrary, WatchSample: 7, SessionRetention: 30 * 24 * time.Hour, DailyRetention: 10 * 24 * time.Hour, CallTimeout: time.Second}); err != nil {
+	if _, err := c.Run(context.Background(), ConsistencyOptions{Origin: domain.ConsistencyOriginJob, JobID: consistencyTestJob, Owner: "worker", Generation: 3, Library: consistencyTestLibrary, WatchSample: 7, SessionRetention: 30 * 24 * time.Hour, DailyRetention: 10 * 24 * time.Hour, CallTimeout: time.Second}); err != nil {
 		t.Fatal(err)
 	}
 	scope := repo.scopes[domain.ConsistencyWatchStats]
@@ -398,6 +403,10 @@ func TestConsistencyCheckerScopeCarriesBoundsAndCutoffs(t *testing.T) {
 	}
 	if repo.started[0].JobID != consistencyTestJob || repo.finished[0].JobID != consistencyTestJob || repo.finished[0].Origin != domain.ConsistencyOriginJob {
 		t.Fatal("job identity not carried")
+	}
+	// P2-1: the run is finished under the lease it was started with.
+	if s, f := repo.started[0], repo.finishedRuns[0]; s.Owner != "worker" || s.Generation != 3 || f.ID != consistencyTestRun || f.Owner != s.Owner || f.Generation != s.Generation || f.JobID != s.JobID || f.LibraryID != s.LibraryID || f.Mode != s.Mode || f.Origin != s.Origin {
+		t.Fatalf("lease not carried: started %+v finished %+v", s, f)
 	}
 	repo.scopes = nil
 	if _, err := c.Run(context.Background(), ConsistencyOptions{Origin: domain.ConsistencyOriginCLI}); err != nil {
