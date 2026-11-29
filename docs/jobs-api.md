@@ -73,7 +73,7 @@ ETA = 剩余工作量 ÷ 近期吞吐量。吞吐量是检查点之间「新完�
 
 状态为 queued → running → succeeded/failed/cancelled。计数 files/directories/skipped/bytes 是已经保存的实际观测，directories 包括根 `.`。总数、百分比与 ETA 见下一节；未知时返回 null，不返回猜测值。
 
-每个 run 保存配置快照；worker 租约使用数据库时钟和 generation，过期 owner 不能续约、提交或结束任务。恢复保留已完成目录，清掉未完成目录的局部结果后从头读取，防止重复计数及保留消失的局部文件。清除分批进行：每个交易最多删除 20000 行先前的观察（盘点、未访问的子目录、忽略排除），一次调用最多 8 个交易；还没清完时存储层提交已完成的部分并返回 `ErrScanRestartPending`，worker 立即再调用，不算失败，所以巨大目录在恢复时也不会超过任务交易的 2 秒上限。恢复达到尝试上限会失败；主动 retry 建立新 run。
+每个 run 保存配置快照；worker 租约使用数据库时钟和 generation，过期 owner 不能续约、提交或结束任务。恢复保留已完成目录，清掉未完成目录的局部结果后从头读取，防止重复计数及保留消失的局部文件。清除分批进行：每次取目录的调用只有一个交易，最多删除 20000 行先前的观察（盘点、未访问的子目录、忽略排除）；还没清完时存储层提交这一批并返回 `ErrScanRestartPending`，worker 立即再调用，不算失败，每次调用各有 worker 的数据库操作期限（`DBOperationTimeout`，默认 2 秒）。一次调用的工作量不随目录大小增长，所以巨大目录在恢复时分成多次短调用完成，不会因为一次调用超过期限而以 `scan_unavailable` 失败。恢复达到尝试上限会失败；主动 retry 建立新 run。
 
 只有完整成功、零 skipped 的扫描能比较上一份完整基准。skipped>0 时 missing=0 且 reviewRequired=true，并保留基准。缺失数或比例达到阈值时同样保留基准，连续重扫仍会显示缺失警告。管理员可用 `POST /api/v1/jobs/{id}/accept-missing` 明确接受缺失并发布该次观测为新基准，详见[目录同步](catalog-sync.md)。未触阈值的完整观测可替换基准。失败、取消、根失联和半次扫描不会产生删除依据；本段完全不删除原文件或 catalog。
 

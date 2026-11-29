@@ -10,12 +10,9 @@ import (
 
 // NextFamilyIgnoreScanDirectory restarts only the incomplete directory's inventory
 // and exclusion observations. Previously accepted source proofs remain pinned.
-// A large restart commits in bounded rounds (domain.ErrScanRestartPending).
+// A large restart removes one bounded batch per call, which it commits, and
+// returns domain.ErrScanRestartPending until nothing is left.
 func (s *Store) NextFamilyIgnoreScanDirectory(ctx context.Context, l domain.JobLease) (domain.ScanDirectory, error) {
-	return restartRounds(ctx, func() (domain.ScanDirectory, error) { return s.nextFamilyIgnoreScanDirectoryRound(ctx, l) })
-}
-
-func (s *Store) nextFamilyIgnoreScanDirectoryRound(ctx context.Context, l domain.JobLease) (domain.ScanDirectory, error) {
 	tx, err := s.jobTransaction(ctx)
 	if err != nil {
 		return domain.ScanDirectory{}, err
@@ -29,7 +26,7 @@ func (s *Store) nextFamilyIgnoreScanDirectoryRound(ctx context.Context, l domain
 		return domain.ScanDirectory{}, err
 	}
 	d, err := claimScanDirectory(ctx, tx, current, false, s.restartBatch(), restartExclusions("job_ignore_family_exclusions"))
-	if err != nil && !errors.Is(err, errScanRestartPending) {
+	if err != nil && !errors.Is(err, domain.ErrScanRestartPending) {
 		return domain.ScanDirectory{}, err
 	}
 	if e := commitIgnoreManifest(ctx, tx, current, epoch); e != nil {

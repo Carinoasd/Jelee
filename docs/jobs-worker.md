@@ -102,14 +102,15 @@ An expired or replaced owner cannot checkpoint, complete or release the job.
 The repository resumes completed directory checkpoints. An interrupted directory
 is restarted with its partial rows cleared, so a file that disappeared before
 recovery is not retained merely because an earlier partial batch saw it.
-Clearing is bounded: one transaction removes at most 20000 rows of the earlier
-observation (inventory, then unvisited child directories, then ignore
-exclusions) and one call commits at most 8 such transactions. While rows
-remain, the repository commits the progress and returns
-`domain.ErrScanRestartPending`; the sequential loop, the concurrent slots and
-the ignore and family-ignore loops ask again at once. A huge directory
-therefore resumes within the job transaction bound instead of failing the
-scan with `scan_unavailable`.
+Clearing is bounded: one directory request is one transaction that removes at
+most 20000 rows of the earlier observation (inventory, then unvisited child
+directories, then ignore exclusions). While rows remain, the repository commits
+that batch and returns `domain.ErrScanRestartPending`; the sequential loop, the
+concurrent slots and the ignore and family-ignore loops ask again at once, each
+request under its own `DBOperationTimeout`. The work of one request does not
+grow with the directory, so a huge directory resumes in as many short requests
+as it has batches, instead of in one request that outlasts its bound and fails
+the scan with `scan_unavailable`.
 Recovery is bounded by the attempt policy. Persistence errors during completion
 or release are logged safely and left to lease recovery. A job that lease
 recovery or a generic release ends instead of its kind's own finish

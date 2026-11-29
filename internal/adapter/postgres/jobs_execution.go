@@ -192,17 +192,14 @@ func (s *Store) releaseJob(ctx context.Context, l domain.JobLease, planned bool)
 }
 
 // scanRestartRows bounds the earlier-observation rows (inventory, then
-// unvisited child directories, then ignore exclusions) one transaction
-// removes while it restarts a directory; scanRestartRounds bounds the restart
-// transactions of one call.
-const (
-	scanRestartRows   = 20000
-	scanRestartRounds = 8
-)
-
-// errScanRestartPending reports a restart transaction that used its whole row
-// budget: the caller commits it and goes round again.
-var errScanRestartPending = errors.New("scan restart pending")
+// unvisited child directories, then ignore exclusions) that one directory
+// request removes while it restarts an interrupted directory. Every request
+// is one transaction: a restart that needs more commits this batch and
+// returns domain.ErrScanRestartPending, and the worker asks again at once.
+// A request costs one batch however many rows the directory holds, so a huge
+// directory takes more requests rather than a longer one that outlasts the
+// worker's per-request database bound.
+const scanRestartRows = 20000
 
 // restartExtra removes at most limit rows of another per-directory
 // observation of d (the ignore exclusions) and reports how many it removed.
@@ -216,29 +213,14 @@ func (s *Store) restartBatch() int64 {
 	return scanRestartRows
 }
 
-// restartRounds runs round, which commits its own transaction, until it
-// hands out a directory or fails, at most scanRestartRounds times. A restart
-// still pending after them returns domain.ErrScanRestartPending; the
-// committed progress stays and the caller asks again at once.
-func restartRounds(ctx context.Context, round func() (domain.ScanDirectory, error)) (domain.ScanDirectory, error) {
-	for n := 1; ; n++ {
-		d, err := round()
-		if !errors.Is(err, errScanRestartPending) {
-			return d, err
-		}
-		if n == scanRestartRounds || ctx.Err() != nil {
-			return domain.ScanDirectory{}, domain.ErrScanRestartPending
-		}
-	}
-}
-
 func (s *Store) NextScanDirectory(ctx context.Context, l domain.JobLease) (domain.ScanDirectory, error) {
-	return restartRounds(ctx, func() (domain.ScanDirectory, error) { return s.scanDirectoryRound(ctx, l, false) })
+	return s.restartScanDirectory(ctx, l, false)
 }
 
-// scanDirectoryRound is one transaction of NextScanDirectory (exclusive
-// false) or ClaimScanDirectory (exclusive true).
-func (s *Store) scanDirectoryRound(ctx context.Context, l domain.JobLease, exclusive bool) (domain.ScanDirectory, error) {
+// restartScanDirectory is the transaction of NextScanDirectory (exclusive
+// false) and ClaimScanDirectory (exclusive true). It commits a pending
+// restart's batch too.
+func (s *Store) restartScanDirectory(ctx context.Context, l domain.JobLease, exclusive bool) (domain.ScanDirectory, error) {
 	tx, err := s.jobTransaction(ctx)
 	if err != nil {
 		return domain.ScanDirectory{}, err
@@ -255,12 +237,12 @@ func (s *Store) scanDirectoryRound(ctx context.Context, l domain.JobLease, exclu
 		return domain.ScanDirectory{}, err
 	}
 	d, err := claimScanDirectory(ctx, tx, current, exclusive, s.restartBatch(), nil)
-	if err != nil && !errors.Is(err, errScanRestartPending) {
+	if err != nil && !errors.Is(err, domain.ErrScanRestartPending) {
 		return d, err
 	}
 	// A pending restart keeps the rows it removed.
 	if e := tx.Commit(ctx); e != nil {
-		return d, storageError(e)
+		return domain.ScanDirectory{}, storageError(e)
 	}
 	return d, err
 }
@@ -271,7 +253,7 @@ func (s *Store) scanDirectoryRound(ctx context.Context, l domain.JobLease, exclu
 // generation are void: such a directory restarts from its beginning. NotFound
 // means no directory is ready now; unfinished claims may still add children.
 func (s *Store) ClaimScanDirectory(ctx context.Context, l domain.JobLease) (domain.ScanDirectory, error) {
-	return restartRounds(ctx, func() (domain.ScanDirectory, error) { return s.scanDirectoryRound(ctx, l, true) })
+	return s.restartScanDirectory(ctx, l, true)
 }
 
 // directoryClaimsAvailable reports whether the catalog-sync migration's claim
@@ -285,9 +267,9 @@ func directoryClaimsAvailable(ctx context.Context, tx pgx.Tx) (bool, error) {
 
 // claimScanDirectory selects the next ready directory and restarts it: it
 // removes at most limit rows of its earlier observation and, when that leaves
-// nothing, claims it. errScanRestartPending means the budget ran out first;
-// the removed rows and the matching counters are written, nothing is
-// claimed, and the caller commits and asks again.
+// nothing, claims it. domain.ErrScanRestartPending means the budget ran out
+// first: the removed rows and the matching counters are written, nothing is
+// claimed, and the caller commits them and returns the error.
 func claimScanDirectory(ctx context.Context, tx pgx.Tx, current domain.JobLease, exclusive bool, limit int64, extra restartExtra) (domain.ScanDirectory, error) {
 	l := current
 	var d domain.ScanDirectory
@@ -344,7 +326,7 @@ func claimScanDirectory(ctx context.Context, tx pgx.Tx, current domain.JobLease,
 		return d, err
 	}
 	if pending {
-		return d, errScanRestartPending
+		return domain.ScanDirectory{}, domain.ErrScanRestartPending
 	}
 	return d, nil
 }
