@@ -300,7 +300,7 @@ func insertConsistencyJob(ctx context.Context, tx pgx.Tx, library, priority stri
 	if err = auditAccount(ctx, tx, domain.Actor{}, "consistency.submitted", job.ID, nil, map[string]any{"libraryId": library, "priority": priority}); err != nil {
 		return domain.Job{}, err
 	}
-	return job, trimJobs(ctx, tx, policy.HistoryLimit)
+	return job, sweepJobProbeLeases(ctx, tx)
 }
 
 // EnqueueConsistencyCheck queues a consistency_check job for one library. It
@@ -412,7 +412,7 @@ func (s *Store) FinishConsistencyCheck(ctx context.Context, l domain.JobLease, s
 	if err = auditAccount(ctx, tx, domain.Actor{}, "consistency.finished", l.Job.ID, nil, after); err != nil {
 		return err
 	}
-	if err = trimJobs(ctx, tx, current.Policy.HistoryLimit); err != nil {
+	if err = sweepJobProbeLeases(ctx, tx); err != nil {
 		return err
 	}
 	return storageError(tx.Commit(ctx))

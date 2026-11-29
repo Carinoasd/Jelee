@@ -61,7 +61,7 @@ func (s *Store) SubmitNFOApplyJob(ctx context.Context, actor domain.Actor, libra
 	if _, err = tx.Exec(ctx, `INSERT INTO nfo_apply_job_state(job_id,library_id,updated_at) VALUES($1::uuid,$2::uuid,clock_timestamp())`, job.ID, library); err != nil {
 		return domain.Job{}, false, storageError(err)
 	}
-	if err = trimJobs(ctx, tx, policy.HistoryLimit); err != nil {
+	if err = sweepJobProbeLeases(ctx, tx); err != nil {
 		return domain.Job{}, false, err
 	}
 	if err = auditAccount(ctx, tx, actor, "nfo.apply_submitted", job.ID, nil, map[string]any{"libraryId": library, "priority": priority}); err != nil {
@@ -213,7 +213,7 @@ func (s *Store) FinishNFOApply(ctx context.Context, l domain.JobLease, state, co
 	if err = guardedJobUpdate(ctx, tx, current, `UPDATE jobs SET state=$2,error_code=$3,finished_at=clock_timestamp(),owner=NULL,lease_until=NULL WHERE id=$1::uuid`, l.Job.ID, state, code); err != nil {
 		return err
 	}
-	if err = trimJobs(ctx, tx, current.Policy.HistoryLimit); err != nil {
+	if err = sweepJobProbeLeases(ctx, tx); err != nil {
 		return err
 	}
 	return storageError(tx.Commit(ctx))

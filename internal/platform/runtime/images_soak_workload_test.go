@@ -121,7 +121,8 @@ func readImagesSoakResources(ctx context.Context, store *postgres.Store, applica
 }
 
 func imagesSoakResourcesValid(value imagesSoakResources) bool {
-	// History is trimmed on submission, so a completed new job may be the 21st.
+	// History is trimmed by the job_history_trim background job, so a
+	// completed new job may be the 21st until its next run.
 	return value.RuntimeConnections >= 0 && value.RuntimeConnections <= 8 &&
 		value.ObserverConnections >= 1 && value.ObserverConnections <= 4 &&
 		value.ActiveJobs == 0 && value.ActiveLeases == 0 &&

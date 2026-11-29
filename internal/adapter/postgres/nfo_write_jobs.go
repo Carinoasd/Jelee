@@ -200,7 +200,7 @@ func (s *Store) SubmitNFOWriteJob(ctx context.Context, actor domain.Actor, libra
 		}
 		return domain.Job{}, false, err
 	}
-	if err = trimJobs(ctx, tx, policy.HistoryLimit); err != nil {
+	if err = sweepJobProbeLeases(ctx, tx); err != nil {
 		return domain.Job{}, false, err
 	}
 	if err = auditAccount(ctx, tx, actor, "nfo.write_submitted", job.ID, nil, map[string]any{"total": len(preparations)}); err != nil {

@@ -421,7 +421,7 @@ func (s *Store) admitScheduledJob(ctx context.Context, tx pgx.Tx, v domain.JobSc
 	if err != nil {
 		return domain.Job{}, err
 	}
-	if err = trimJobs(ctx, tx, p.HistoryLimit); err != nil {
+	if err = sweepJobProbeLeases(ctx, tx); err != nil {
 		return domain.Job{}, err
 	}
 	return job, markSystemJob(ctx, tx, job.ID, actor)

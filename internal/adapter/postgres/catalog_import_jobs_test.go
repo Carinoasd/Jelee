@@ -240,6 +240,7 @@ func TestCatalogImportPinsActiveSource(t *testing.T) {
 	otherFixture.registration = other
 	otherFixture.policy = policy
 	otherFixture.complete(t, "other-scan", []string{"other.mkv"}, 0)
+	otherFixture.trimHistory(t)
 	if _, err := f.s.GetJob(f.ctx, f.a, source.ID); err != nil {
 		t.Fatal("history cleanup removed active source", err)
 	}

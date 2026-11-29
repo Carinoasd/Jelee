@@ -392,7 +392,7 @@ func finishNFOWriteJob(ctx context.Context, tx pgx.Tx, webhooks bool, lease, cur
 			return false, err
 		}
 	}
-	if err := trimJobs(ctx, tx, current.Policy.HistoryLimit); err != nil {
+	if err := sweepJobProbeLeases(ctx, tx); err != nil {
 		return false, err
 	}
 	return resolved || !f.journaled, nil

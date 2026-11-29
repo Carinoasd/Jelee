@@ -75,7 +75,7 @@ func (s *Store) SubmitNFOExportModeJob(ctx context.Context, actor domain.Actor, 
 	if _, err = tx.Exec(ctx, `INSERT INTO nfo_export_job_state(job_id,library_id,mode,updated_at) VALUES($1::uuid,$2::uuid,$3,clock_timestamp())`, job.ID, library, mode); err != nil {
 		return domain.Job{}, false, storageError(err)
 	}
-	if err = trimJobs(ctx, tx, policy.HistoryLimit); err != nil {
+	if err = sweepJobProbeLeases(ctx, tx); err != nil {
 		return domain.Job{}, false, err
 	}
 	if err = auditAccount(ctx, tx, actor, "nfo.export_submitted", job.ID, nil, map[string]any{"libraryId": library, "priority": priority, "mode": mode}); err != nil {
@@ -517,7 +517,7 @@ func (s *Store) SubmitNFOExportChunk(ctx context.Context, lease domain.JobLease,
 	if err = nfoExportProgress(ctx, tx, lease); err != nil {
 		return err
 	}
-	if err = trimJobs(ctx, tx, current.Policy.HistoryLimit); err != nil {
+	if err = sweepJobProbeLeases(ctx, tx); err != nil {
 		return err
 	}
 	if err = auditAccount(ctx, tx, actor, "nfo.write_submitted", child.ID, nil, map[string]any{"total": len(preparations), "exportJobId": lease.Job.ID, "chunk": chunk}); err != nil {
@@ -588,7 +588,7 @@ func (s *Store) FinishNFOExport(ctx context.Context, l domain.JobLease, state, c
 	if err = guardedJobUpdate(ctx, tx, current, `UPDATE jobs SET state=$2,error_code=$3,finished_at=clock_timestamp(),owner=NULL,lease_until=NULL WHERE id=$1::uuid`, l.Job.ID, state, code); err != nil {
 		return err
 	}
-	if err = trimJobs(ctx, tx, current.Policy.HistoryLimit); err != nil {
+	if err = sweepJobProbeLeases(ctx, tx); err != nil {
 		return err
 	}
 	return storageError(tx.Commit(ctx))

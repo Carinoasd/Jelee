@@ -292,6 +292,7 @@ func TestIgnoreMigrationHistoryTrimAllowsDowngrade(t *testing.T) {
 	denyIgnoreDowngrade(t, f)
 	f.policy.HistoryLimit = 1
 	f.complete(t, "newer-off-history", []string{"retained.mkv"}, 0)
+	f.trimHistory(t)
 	var count int
 	if err := f.s.Pool.QueryRow(f.ctx, `SELECT (SELECT count(*) FROM jobs WHERE ignore_requested)+(SELECT count(*) FROM job_ignore_requests)`).Scan(&count); err != nil || count != 0 {
 		t.Fatal("ordinary terminal history trim did not remove request with parent")

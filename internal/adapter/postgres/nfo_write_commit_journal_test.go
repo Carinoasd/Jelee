@@ -257,16 +257,9 @@ func TestNFOWriteCommitJournalRetainsHistoryAndRejectsTransitions(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
-	tx, err := f.s.jobTransaction(f.ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(f.ctx)
-	if err := trimJobs(f.ctx, tx, 1); err != nil {
-		t.Fatal("history trim blocked ordinary jobs", err)
-	}
-	if err := tx.Commit(f.ctx); err != nil {
-		t.Fatal(err)
+	f.policy.HistoryLimit = 1
+	if n := f.trimHistory(t); n < 2 {
+		t.Fatal("history trim blocked ordinary jobs", n)
 	}
 	var journals, ordinary int
 	var original, replacement []byte
@@ -347,8 +340,13 @@ func TestNFOWriteCommitJournalSQLGuardAndMissingTable(t *testing.T) {
 		if _, err := tx.Exec(f.ctx, `DROP TABLE nfo_write_commit_journal CASCADE`); err != nil {
 			t.Fatal(err)
 		}
-		if err := trimJobs(f.ctx, tx, 0); err == nil {
-			t.Fatal("current schema fell back without journal")
+		rank, restrict, err := jobHistoryGuards(f.ctx, tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var candidate string
+		if err := tx.QueryRow(f.ctx, jobHistoryCandidateSQL(rank, restrict), 0, []string{}, nil).Scan(&candidate); err == nil {
+			t.Fatal("current schema fell back without journal", candidate)
 		}
 		_ = tx.Rollback(f.ctx)
 		var count int

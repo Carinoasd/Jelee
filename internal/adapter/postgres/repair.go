@@ -424,7 +424,7 @@ func (s *Store) EnqueueRepairCatalogSync(ctx context.Context, run domain.RepairR
 	if err = auditAccount(ctx, tx, run.Actor, "catalog_sync.submitted", job.ID, nil, map[string]any{"libraryId": library, "baselineRevision": baseline.revision, "repairRunId": run.ID}); err != nil {
 		return domain.RepairJob{}, err
 	}
-	if err = trimJobs(ctx, tx, policy.HistoryLimit); err != nil {
+	if err = sweepJobProbeLeases(ctx, tx); err != nil {
 		return domain.RepairJob{}, err
 	}
 	return domain.RepairJob{LibraryID: library, JobID: job.ID}, storageError(tx.Commit(ctx))

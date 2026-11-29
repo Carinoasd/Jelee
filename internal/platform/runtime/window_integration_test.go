@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -73,6 +74,9 @@ func TestJobWindowProductionRuntimeConfiguration(t *testing.T) {
 		t.Cleanup(stop)
 		if life.worker == nil {
 			t.Fatal("production runtime did not create worker")
+		}
+		if life.background == nil || !slices.Contains(life.background.Kinds(), domain.JobHistoryTrim) {
+			t.Fatal("production runtime did not register the job history trim")
 		}
 		return stop
 	}

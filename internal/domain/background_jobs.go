@@ -29,6 +29,11 @@ const (
 	// instance's image store that no store-backed item_images row references
 	// (G40.5). Per instance: every instance owns its store directory.
 	JobImageOriginalSweep = "image_original_sweep"
+	// JobHistoryTrim deletes terminal jobs beyond the history limit, one job
+	// per transaction (G13, G41.1). Per instance: a trim confirms each job
+	// under the queue lock and skips rows another trim holds, so instances
+	// never delete the same job and need no cluster lock.
+	JobHistoryTrim = "job_history_trim"
 )
 
 // BackgroundJobPriority is the priority dimension of every background job.
@@ -44,12 +49,12 @@ const (
 )
 
 // BackgroundJobKindCount is the number of background kinds.
-const BackgroundJobKindCount = 5
+const BackgroundJobKindCount = 6
 
 // BackgroundJobKinds lists the background kinds in a stable, sorted order;
 // metric snapshots keep this order.
 func BackgroundJobKinds() [BackgroundJobKindCount]string {
-	return [BackgroundJobKindCount]string{JobImageOriginalSweep, JobPlaybackProgressFlush, JobSubtitleOCR, JobWatchStatsAggregation, JobWebhookDelivery}
+	return [BackgroundJobKindCount]string{JobImageOriginalSweep, JobHistoryTrim, JobPlaybackProgressFlush, JobSubtitleOCR, JobWatchStatsAggregation, JobWebhookDelivery}
 }
 
 // BackgroundRunOutcomes lists the run outcomes in a stable order.

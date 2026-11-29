@@ -119,37 +119,6 @@ func (s *Store) authorizedJobs(ctx context.Context, a domain.Actor) (pgx.Tx, err
 	}
 	return tx, nil
 }
-func trimJobs(ctx context.Context, tx pgx.Tx, limit int) error {
-	if _, err := releaseExpiredProbeLeases(ctx, tx, domain.ProbeSweepMax); err != nil {
-		return err
-	}
-	var version int
-	var dirty bool
-	if err := tx.QueryRow(ctx, `SELECT version,dirty FROM schema_migrations`).Scan(&version, &dirty); err != nil {
-		return storageError(err)
-	}
-	// Historical migration fixtures exercise older clean schemas. A current or
-	// dirty schema never falls back if its journal table is missing.
-	journal := ""
-	if version >= 49 || dirty {
-		journal = ` AND NOT EXISTS(SELECT 1 FROM nfo_write_commit_journal c WHERE c.job_id=jobs.id)`
-	}
-	// An active catalog synchronisation still reads its accepted source scan.
-	var syncRequests bool
-	if err := tx.QueryRow(ctx, `SELECT to_regclass('catalog_sync_requests') IS NOT NULL`).Scan(&syncRequests); err != nil {
-		return storageError(err)
-	}
-	if syncRequests {
-		journal += ` AND NOT EXISTS(SELECT 1 FROM catalog_sync_requests r JOIN jobs active ON active.id=r.job_id WHERE r.source_job_id=jobs.id AND active.state IN ('queued','running'))`
-	}
-	// An export job whose child write job is still active stays: deleting it
-	// would clear the child's pointer, which the active-job index reads.
-	if version >= 93 || dirty {
-		journal += ` AND NOT EXISTS(SELECT 1 FROM jobs child WHERE child.export_job_id=jobs.id AND child.state IN ('queued','running'))`
-	}
-	_, err := tx.Exec(ctx, `DELETE FROM jobs WHERE id IN (SELECT id FROM jobs WHERE state IN ('succeeded','failed','cancelled')`+journal+` AND NOT EXISTS(SELECT 1 FROM catalog_import_requests r JOIN jobs active ON active.id=r.job_id WHERE r.source_job_id=jobs.id AND active.state IN ('queued','running')) ORDER BY finished_at DESC,id DESC OFFSET $1)`, limit)
-	return storageError(err)
-}
 
 func (s *Store) SubmitJob(ctx context.Context, a domain.Actor, libraryID, key, priority string, p domain.JobPolicy) (domain.Job, bool, error) {
 	return s.SubmitScanJob(ctx, a, libraryID, key, priority, domain.ProbeIntent{}, p, nil)
@@ -212,11 +181,7 @@ func (s *Store) CancelJob(ctx context.Context, a domain.Actor, id string) (domai
 	if err = auditAccount(ctx, tx, a, "job.cancel_requested", id, before, j); err != nil {
 		return j, err
 	}
-	var history int
-	if err = tx.QueryRow(ctx, `SELECT history_limit FROM jobs WHERE id=$1::uuid`, id).Scan(&history); err != nil {
-		return j, storageError(err)
-	}
-	if err = trimJobs(ctx, tx, history); err != nil {
+	if err = sweepJobProbeLeases(ctx, tx); err != nil {
 		return j, err
 	}
 	return j, storageError(tx.Commit(ctx))

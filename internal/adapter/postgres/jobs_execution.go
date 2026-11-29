@@ -76,13 +76,6 @@ func (s *Store) ClaimJobWithCapabilities(ctx context.Context, owner string, pref
 	if _, err = sweepExpiredJobs(ctx, tx, s.webhooksOn(), "", jobExpirySweepMax); err != nil {
 		return domain.JobLease{}, err
 	}
-	var retention int
-	if err = tx.QueryRow(ctx, `SELECT COALESCE(min(history_limit),1) FROM jobs`).Scan(&retention); err != nil {
-		return domain.JobLease{}, storageError(err)
-	}
-	if err = trimJobs(ctx, tx, retention); err != nil {
-		return domain.JobLease{}, err
-	}
 	priority := domain.JobPriorityManual
 	if preferBackground {
 		priority = domain.JobPriorityBackground
@@ -112,9 +105,6 @@ func (s *Store) ClaimJobWithCapabilities(ctx context.Context, owner string, pref
 			map[string]any{"jobId": l.Job.ID, "priority": l.Job.Priority}); err != nil {
 			return domain.JobLease{}, err
 		}
-	}
-	if err = trimJobs(ctx, tx, l.Policy.HistoryLimit); err != nil {
-		return l, err
 	}
 	return l, storageError(tx.Commit(ctx))
 }
@@ -195,7 +185,7 @@ func (s *Store) releaseJob(ctx context.Context, l domain.JobLease, planned bool)
 			return err
 		}
 	}
-	if err = trimJobs(ctx, tx, current.Policy.HistoryLimit); err != nil {
+	if err = sweepJobProbeLeases(ctx, tx); err != nil {
 		return err
 	}
 	return storageError(tx.Commit(ctx))
@@ -656,7 +646,7 @@ func (s *Store) FinishJob(ctx context.Context, l domain.JobLease, state, code st
 			return err
 		}
 	}
-	if err = trimJobs(ctx, tx, current.Policy.HistoryLimit); err != nil {
+	if err = sweepJobProbeLeases(ctx, tx); err != nil {
 		return err
 	}
 	if err = guardInventoryFinish(ctx, tx, current, epoch, state == domain.JobSucceeded); err != nil {
