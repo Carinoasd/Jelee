@@ -100,10 +100,50 @@ var browseSortSQL = map[domain.BrowseSortKey]string{
 	domain.BrowseSortProductionYear: `production_year`,
 }
 
+// txBeginner opens transactions: the store's pool, or one connection of it.
+type txBeginner interface {
+	BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error)
+}
+
+// readWithoutJIT runs read in a read-only transaction with JIT compilation
+// switched off (SET LOCAL jit=off), and commits it. The browse listings
+// bind every row to the principal with correlated subqueries, which push
+// the estimated cost of the statement past the JIT thresholds of a default
+// PostgreSQL while the statement itself runs in milliseconds: compiling it
+// costs far more than running it (the JIT note in docs/access-control.md;
+// 20,000 movies: latest additions 9.3 s with JIT, 0.2 s without, the name
+// order 293 ms against 101 ms). The setting ends with the transaction.
+// read returns storage errors (storageError) or domain errors as they are.
+func readWithoutJIT[T any](ctx context.Context, db txBeginner, read func(pgx.Tx) (T, error)) (T, error) {
+	var zero T
+	tx, err := db.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return zero, storageError(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, `SET LOCAL jit=off`); err != nil {
+		return zero, storageError(err)
+	}
+	out, err := read(tx)
+	if err != nil {
+		return zero, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return zero, storageError(err)
+	}
+	return out, nil
+}
+
+// BrowseItems reads one page of a listing in one read-only transaction
+// without JIT (readWithoutJIT).
 func (s *Store) BrowseItems(ctx context.Context, userID string, q domain.BrowseQuery) (domain.BrowsePage, error) {
 	if !domain.ValidBrowseQuery(q) {
 		return domain.BrowsePage{}, domain.ErrInvalid
 	}
+	return readWithoutJIT(ctx, s.Pool, func(tx pgx.Tx) (domain.BrowsePage, error) { return browseItems(ctx, tx, userID, q) })
+}
+
+func browseItems(ctx context.Context, tx pgx.Tx, userID string, q domain.BrowseQuery) (domain.BrowsePage, error) {
 	args := pgx.NamedArgs{"user": userID, "rq": requestScopeArg(ctx), "parent": q.ParentID, "library": q.LibraryID, "kinds": append([]string{}, q.Kinds...), "search": "",
 		"overview": q.WithOverview, "limit": q.Limit, "offset": q.Offset, "favorite": ""}
 	if q.Favorite != nil {
@@ -118,7 +158,7 @@ func (s *Store) BrowseItems(ctx context.Context, userID string, q domain.BrowseQ
 	scope := browseScopeAll
 	if q.Scope != domain.BrowseAll {
 		var kind string
-		err := s.Pool.QueryRow(ctx, browsePrincipalSQL+`
+		err := tx.QueryRow(ctx, browsePrincipalSQL+`
 SELECT 'library' FROM principal u JOIN libraries l ON l.id=@parent::uuid WHERE `+libraryVisibleSQL("@rq", "l.id")+`
 UNION ALL
 SELECT 'item' FROM principal u JOIN items i ON i.id=@parent::uuid WHERE `+itemVisibleSQL("@rq", "i.library_id", "i.id")+`
@@ -164,7 +204,7 @@ LIMIT 1`, args).Scan(&kind)
 		}
 	}
 	order.WriteString("id")
-	rows, err := s.Pool.Query(ctx, matched+`, described AS (
+	rows, err := tx.Query(ctx, matched+`, described AS (
  SELECT i.id,i.library_id,COALESCE(p.parent_id,i.library_id) AS parent,i.kind,i.title,fs.value AS sort_title,
   CASE WHEN @overview::boolean THEN fo.value END AS overview,NULLIF(fd.value,'') AS premiere,`+browseYearSQL+` AS production_year
  FROM matched i`+browseMetadataSQL+`
@@ -190,7 +230,7 @@ SELECT id::text,library_id::text,parent::text,kind,title,COALESCE(sort_title,'')
 	if len(page.Items) == 0 && q.Offset > 0 {
 		// The window count is only seen with at least one row; a page past
 		// the end still reports the total.
-		if err = s.Pool.QueryRow(ctx, matched+` SELECT count(*) FROM matched`, args).Scan(&page.Total); err != nil {
+		if err = tx.QueryRow(ctx, matched+` SELECT count(*) FROM matched`, args).Scan(&page.Total); err != nil {
 			return domain.BrowsePage{}, storageError(err)
 		}
 	}

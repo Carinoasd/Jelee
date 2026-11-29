@@ -400,13 +400,18 @@ func (s *Store) ListResume(ctx context.Context, userID string, q domain.ResumeQu
 		}
 	}
 	args := pgx.NamedArgs{"user": userID, "kinds": kinds, "limit": q.Limit, "offset": q.Offset, "rq": requestScopeArg(ctx)}
+	// One read-only transaction without JIT, like the browse listings.
+	return readWithoutJIT(ctx, s.Pool, func(tx pgx.Tx) (domain.ResumePage, error) { return listResume(ctx, tx, args, q) })
+}
+
+func listResume(ctx context.Context, tx pgx.Tx, args pgx.NamedArgs, q domain.ResumeQuery) (domain.ResumePage, error) {
 	matched := browsePrincipalSQL + `, matched AS (
  SELECT i.id,i.library_id,i.kind,i.title,d.resume_ticks,d.play_count,d.last_played_at,` + favoriteSQL("i.id") + ` AS favorite FROM principal u
  JOIN user_item_data d ON d.user_id=u.id AND d.resume_ticks>0 AND NOT d.played
  JOIN items i ON i.id=d.item_id
  WHERE ` + itemVisibleSQL("@rq", "i.library_id", "i.id") + ` AND i.kind=ANY(@kinds::text[])
 )`
-	rows, err := s.Pool.Query(ctx, matched+`
+	rows, err := tx.Query(ctx, matched+`
 SELECT i.id::text,i.library_id::text,COALESCE(p.parent_id,i.library_id)::text,i.kind,i.title,COALESCE(fs.value,''),COALESCE(fo.value,''),COALESCE(NULLIF(fd.value,''),''),COALESCE(`+browseYearSQL+`,0),
  i.resume_ticks,i.play_count,i.last_played_at,i.favorite,COALESCE(r.runtime_ticks,0),count(*) OVER()
  FROM matched i`+browseMetadataSQL+`
@@ -433,7 +438,7 @@ SELECT i.id::text,i.library_id::text,COALESCE(p.parent_id,i.library_id)::text,i.
 	}
 	rows.Close()
 	if len(page.Items) == 0 && q.Offset > 0 {
-		if err = s.Pool.QueryRow(ctx, matched+` SELECT count(*) FROM matched`, args).Scan(&page.Total); err != nil {
+		if err = tx.QueryRow(ctx, matched+` SELECT count(*) FROM matched`, args).Scan(&page.Total); err != nil {
 			return domain.ResumePage{}, storageError(err)
 		}
 	}
