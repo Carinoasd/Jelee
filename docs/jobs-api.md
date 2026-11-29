@@ -116,7 +116,7 @@ Webhook 投遞、觀看統計彙總、播放進度 flush（G41.1、G41.3、G41.8
 | `watch_stats_aggregation` | 叢集單例 | 固定節奏 `stats.aggregateSeconds`（60 秒），第一次在一個間隔後 | 每批 200 個會話、每次最多 50 批；每小時一次保留期清理 | 每次執行一個 I/O | 會話結束後延遲 5 秒，期間的喚醒合併 |
 | `playback_progress_flush` | 每個實例 | 固定節奏 `playback.flushSeconds`（10 秒）；每 6 次成功 flush 做一次維護（關閉遺留會話、保留期清理） | `playback.maxBatch`（500） | 每次執行一個 I/O | dirty 會話達 `maxBatch` 時立刻 |
 | `subtitle_ocr` | 叢集單例 | 一次執行結束後閒置 5 秒（`subtitleocr.DispatchPoll`，只用來重試被跳過的執行）；啟動時立刻一次；佇列還有來源就立刻下一次 | 每次一個來源（佇列 `subtitleOcr.queueSize`，預設 16；每個工作最長 4 小時） | 執行本身不持有；每張圖一個 CPU（沿用原本的逐圖准入） | 有來源排入佇列時立刻 |
-| `image_original_sweep` | 每個實例 | 固定節奏 6 小時（常數），第一次在啟動 6 小時後，避免啟動時多一波 I/O | 一次走完 `originals/` 與 `released/`；每批 128 個檔案、每批一句引用查詢 | 每次執行一個 I/O | 無 |
+| `image_original_sweep` | 每個實例 | 固定節奏 6 小時（常數），第一次在啟動 6 小時後，避免啟動時多一波 I/O | 一次走完 `originals/` 與 `released/`；每批 128 個檔案、每批一句引用查詢，有到期待刪的再加一句刪除前的確認查詢；移動後的目錄同步每批一次 | 每次執行一個 I/O | 無 |
 
 沒有新增設定，也沒有遷移：五者都不寫 `jobs` 表（原圖回收的間隔、24 小時與 7 天都是常數，見[圖片資產](image-assets.md#清理与修复g4011g363g504)）。字幕 OCR 原有設定（佇列大小、並發、每分鐘圖片數、快取上限）語意不變。
 

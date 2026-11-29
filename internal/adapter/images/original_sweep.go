@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/MoYuanCN/Jelee/internal/app"
@@ -28,11 +30,19 @@ import (
 //
 // Every put, move and deletion of one original holds the digest's key lock,
 // and every put refreshes the mtime under it. Each move and deletion
-// re-checks its condition under that lock, and a deletion asks the database
-// once more, for that digest alone. So a put whose row is not committed yet
-// never loses its original, and a database restored from a dump taken less
-// than originalReclaimAge ago finds every original it references, provided
-// the store directory itself was kept.
+// re-checks its condition under that lock, and the deletions of a batch ask
+// the database once more, for the batch's candidates alone, right before
+// they run. So a put whose row is not committed yet never loses its
+// original, and a database restored from a dump taken less than
+// originalReclaimAge ago finds every original it references, provided the
+// store directory itself was kept.
+//
+// Moves are not flushed one by one: a crash leaves an original under one of
+// its two names, where a read or the next pass finds it. A pass flushes the
+// directories that each batch moved originals into or out of once after the
+// batch, so a mass release or restore costs a few directory flushes per
+// batch, not two per original. Deletions are not flushed at all: one that a
+// crash undoes is repeated by the next pass.
 const (
 	// originalReleaseAge is how long an unreferenced original must have been
 	// neither written nor claimed before phase one releases it.
@@ -77,10 +87,12 @@ func (p *Processor) OriginalSweepTask(refs app.ImageOriginalReferences, report f
 // originals that no store-backed row references and that nothing wrote or
 // claimed for releaseAge to released/; phase two moves back every released
 // original that is referenced again and deletes those still unreferenced
-// after reclaimAge in released/. Each move or deletion re-checks its
-// condition under the digest's key lock. A failed reference query or a
-// cancelled ctx ends the pass; a move or deletion the platform refuses is
-// counted in RemoveErrors and left to a later pass.
+// after reclaimAge in released/, once a second query for the batch's
+// candidates confirms it. Each move or deletion re-checks its condition under
+// the digest's key lock, and the directories a batch touched are flushed
+// once after it. A failed reference query or a cancelled ctx ends the pass;
+// a move or deletion the platform refuses is counted in RemoveErrors and left
+// to a later pass.
 func SweepOriginals(ctx context.Context, store *Store, refs app.ImageOriginalReferences, releaseAge, reclaimAge time.Duration) (OriginalSweep, error) {
 	var result OriginalSweep
 	if ctx == nil || store == nil || refs == nil || releaseAge <= 0 || reclaimAge <= 0 {
@@ -95,7 +107,9 @@ func SweepOriginals(ctx context.Context, store *Store, refs app.ImageOriginalRef
 	defer store.leave()
 	now := store.now()
 	releaseCutoff, reclaimCutoff := now.Add(-releaseAge), now.Add(-reclaimAge)
+	touched := make(storeTouched)
 	err := store.eachOriginalBatch(ctx, storeOriginalsDir, releaseCutoff, func(batch []storeOriginalFile) error {
+		defer store.flushTouched(touched)
 		result.Examined += len(batch)
 		unreferenced, err := originalReferences(ctx, refs, batch)
 		if err != nil {
@@ -105,7 +119,7 @@ func SweepOriginals(ctx context.Context, store *Store, refs app.ImageOriginalRef
 			if !unreferenced[file.digest] {
 				continue
 			}
-			released, err := store.releaseOriginal(ctx, file.digest, releaseCutoff)
+			released, err := store.releaseOriginal(ctx, file.digest, releaseCutoff, touched)
 			if err != nil {
 				return err
 			}
@@ -119,19 +133,40 @@ func SweepOriginals(ctx context.Context, store *Store, refs app.ImageOriginalRef
 		return result, err
 	}
 	err = store.eachOriginalBatch(ctx, storeReleasedDir, time.Time{}, func(batch []storeOriginalFile) error {
+		defer store.flushTouched(touched)
 		result.Examined += len(batch)
 		unreferenced, err := originalReferences(ctx, refs, batch)
 		if err != nil {
 			return err
 		}
+		var due []storeOriginalFile
 		for _, file := range batch {
-			var restored, reclaimed bool
 			switch {
 			case !unreferenced[file.digest]:
-				restored, err = store.restore(ctx, file.digest)
+				restored, err := store.restore(ctx, file.digest, touched)
+				if err != nil {
+					return err
+				}
+				if restored {
+					result.Restored++
+				}
 			case !file.modified.After(reclaimCutoff):
-				reclaimed, restored, err = store.reclaimReleased(ctx, refs, file.digest, reclaimCutoff)
+				due = append(due, file)
 			}
+		}
+		if len(due) == 0 {
+			return nil
+		}
+		// The deletion is the only irreversible step: its candidates are
+		// asked about once more, right before it, so a row committed since
+		// the batch query (a database restore or import writes rows without
+		// a put) moves its original back instead.
+		unreferenced, err = originalReferences(ctx, refs, due)
+		if err != nil {
+			return err
+		}
+		for _, file := range due {
+			reclaimed, restored, err := store.reclaimReleased(ctx, file.digest, reclaimCutoff, unreferenced[file.digest], touched)
 			if err != nil {
 				return err
 			}
@@ -145,6 +180,27 @@ func SweepOriginals(ctx context.Context, store *Store, refs app.ImageOriginalRef
 		return nil
 	})
 	return result, err
+}
+
+// storeTouched collects the directories that one batch of moves changed, for
+// one best-effort flush each after the batch.
+type storeTouched map[string]struct{}
+
+func (t storeTouched) add(names ...string) {
+	for _, name := range names {
+		t[name] = struct{}{}
+	}
+}
+
+// flushTouched flushes every directory in touched once, buckets before the
+// area that holds them, ignoring failures, and empties touched.
+func (s *Store) flushTouched(touched storeTouched) {
+	names := slices.Sorted(maps.Keys(touched))
+	slices.Reverse(names)
+	for _, name := range names {
+		_ = s.syncDir(name)
+	}
+	clear(touched)
 }
 
 // originalReferences asks refs which originals of one batch no store-backed
@@ -224,7 +280,7 @@ func (s *Store) eachOriginalBatch(ctx context.Context, area string, cutoff time.
 // platform refuses (Windows: a file pinned by another process) keeps the
 // original with its old mtime, so the next pass retries it. A copy already
 // in released/ is replaced only by a copy that matches the digest.
-func (s *Store) releaseOriginal(ctx context.Context, digest [32]byte, cutoff time.Time) (bool, error) {
+func (s *Store) releaseOriginal(ctx context.Context, digest [32]byte, cutoff time.Time, touched storeTouched) (bool, error) {
 	unlock, err := s.lockKey(ctx, storeKey{class: storeOriginals, source: digest})
 	if err != nil {
 		return false, err
@@ -286,9 +342,7 @@ func (s *Store) releaseOriginal(ctx context.Context, digest [32]byte, cutoff tim
 		s.originalEntries.Add(-1)
 		s.originalBytes.Add(-replaced.Size())
 	}
-	// Best effort: after a crash the original is under one of the two names,
-	// and a read or the next pass finds it under either.
-	_ = s.syncOriginalName(bucket)
+	touched.add(bucket, storeReleasedDir)
 	s.released.Add(1)
 	return true, nil
 }
@@ -316,13 +370,14 @@ func (s *Store) releaseOverDamaged(digest [32]byte, name, target string, info fs
 
 // reclaimReleased deletes one released original that has been in released/
 // since cutoff or earlier: the only irreversible step of the reclamation.
-// Under the key lock it first asks refs once more, for this digest alone,
-// whether a store-backed row references it: a row written without a put
-// since the batch query (a database restore or import) is seen here, and the
-// original moves back instead. A deletion the platform refuses keeps the
-// file for the next pass. It reports whether it deleted the original and
-// whether it moved it back.
-func (s *Store) reclaimReleased(ctx context.Context, refs app.ImageOriginalReferences, digest [32]byte, cutoff time.Time) (bool, bool, error) {
+// unreferenced is the answer refs gave for this digest in the check of its
+// batch's candidates, right before the deletions: a row written without a
+// put since the batch query (a database restore or import) is seen there,
+// and the original moves back instead. Under the key lock the file is looked
+// up again, so a put or a read that claimed it since keeps it. A deletion the
+// platform refuses keeps the file for the next pass. It reports whether it
+// deleted the original and whether it moved it back.
+func (s *Store) reclaimReleased(ctx context.Context, digest [32]byte, cutoff time.Time, unreferenced bool, touched storeTouched) (bool, bool, error) {
 	unlock, err := s.lockKey(ctx, storeKey{class: storeOriginals, source: digest})
 	if err != nil {
 		return false, false, err
@@ -333,12 +388,12 @@ func (s *Store) reclaimReleased(ctx context.Context, refs app.ImageOriginalRefer
 	if err != nil || !info.Mode().IsRegular() || info.ModTime().After(cutoff) {
 		return false, false, nil
 	}
-	unreferenced, err := refs.UnreferencedImageOriginals(ctx, [][32]byte{digest})
-	if err != nil {
-		return false, false, err
-	}
-	if len(unreferenced) != 1 || unreferenced[0] != digest {
-		return false, s.restoreLocked(ctx, digest), nil
+	if !unreferenced {
+		restored := s.restoreLocked(ctx, digest)
+		if restored {
+			touched.add(filepath.Dir(storeOriginalName(storeOriginalsDir, digest)), storeOriginalsDir, filepath.Dir(name))
+		}
+		return false, restored, nil
 	}
 	err = s.removeName(name)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -357,16 +412,21 @@ func (s *Store) reclaimReleased(ctx context.Context, refs app.ImageOriginalRefer
 
 // restore moves one released original that a store-backed row references
 // again back below originals/.
-func (s *Store) restore(ctx context.Context, digest [32]byte) (bool, error) {
+func (s *Store) restore(ctx context.Context, digest [32]byte, touched storeTouched) (bool, error) {
 	unlock, err := s.lockKey(ctx, storeKey{class: storeOriginals, source: digest})
 	if err != nil {
 		return false, err
 	}
 	defer unlock()
-	if info, err := s.root.Lstat(storeOriginalName(storeReleasedDir, digest)); err != nil || !info.Mode().IsRegular() {
+	released := storeOriginalName(storeReleasedDir, digest)
+	if info, err := s.root.Lstat(released); err != nil || !info.Mode().IsRegular() {
 		return false, nil
 	}
-	return s.restoreLocked(ctx, digest), nil
+	if !s.restoreLocked(ctx, digest) {
+		return false, nil
+	}
+	touched.add(filepath.Dir(storeOriginalName(storeOriginalsDir, digest)), storeOriginalsDir, filepath.Dir(released))
+	return true, nil
 }
 
 // restoreLocked moves the released copy of an original back below originals/
@@ -410,9 +470,9 @@ func (s *Store) restoreLocked(ctx context.Context, digest [32]byte) bool {
 		s.removeErrors.Add(1)
 		return false
 	}
-	// Best effort: after a crash the original is under one of the two names,
-	// and a read or the next pass finds it under either.
-	_ = s.syncOriginalName(bucket)
+	// Not flushed here: after a crash the original is under one of the two
+	// names, and a read or the next pass finds it under either. A pass
+	// flushes the directories of its batch; a put flushes its name.
 	s.restored.Add(1)
 	return true
 }

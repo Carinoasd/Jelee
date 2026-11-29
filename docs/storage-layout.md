@@ -150,7 +150,7 @@ NFO 写回在开启 `JELEE_ENABLE_NFO_WRITE`（`enableNFOWrite`）时由任务 r
     - 以固定批次统计 `originals/` 与 `released/` 的文件数与字节数（只读名称与大小，不读内容），空文件或超过 64 MiB 的计为损坏但保留，绝不删除原图；超过软上限或有损坏原图时 runtime 在启动日志记 WARN（`image_store_originals_over_limit`／`image_store_originals_damaged`，只有数字，不含路径或摘要）；
     - 从文件 metadata 重建**变体**索引，LRU 顺序就是文件 mtime，删除损坏或超出变体上限的变体；
     - 删除旧世代里自己命名的文件，删不掉的（例如在 Windows 上被其他程序以不共享删除的方式开着）留到下次清除或启动再试。
-  - 引用回收（`internal/adapter/images/original_sweep.go`）是后台工作 `image_original_sweep`，每 6 小时一次：以 128 个一批列出文件，每批一句 SQL 查询有没有“由存放区供图”的 `item_images` 行引用（指向媒体库文件的 `local`／`nfo` 行不算），每次移动或删除都在该摘要的锁内重新检查，删除前再单独查一次数据库。细节见[图片资产](image-assets.md#清理与修复g4011g363g504)。
+  - 引用回收（`internal/adapter/images/original_sweep.go`）是后台工作 `image_original_sweep`，每 6 小时一次：以 128 个一批列出文件，每批一句 SQL 查询有没有“由存放区供图”的 `item_images` 行引用（指向媒体库文件的 `local`／`nfo` 行不算），每次移动或删除都在该摘要的锁内重新检查，删除前对该批待删的原图再查一次数据库；移动后的目录同步每批只做一次（尽力而为），删除不同步。细节见[图片资产](image-assets.md#清理与修复g4011g363g504)。
   - 写入原图时，新建的 bucket 目录先同步进 `originals/`，改名后再同步 bucket 与 `originals/`；同步失败时写入返回错误，完整文件保留，重试会去重并再次同步。变体改名后同步 bucket，失败时删掉这个变体。读取原图时只有内容与摘要不符才移到 `tmp/corrupt-*`；读取错误只让本次请求失败，文件原样保留。Windows 上无法同步目录句柄，目录同步是空操作。
   - `ClearVariants` 不改名目录：先建立下一个世代目录作为持久提交点，再同时切换现役世代、清空索引，最后逐文件删除旧世代。Windows 不允许改名里面有开启中文件的目录，所以旧做法（整个 `variants` 改名到 `tmp/trash-*`）在有变体正被读取时会失败。
   - 其他名称一律视为外来文件，只计数、不碰。停机时可以删除 `variants/` 与 `tmp/`（只损失缓存）；`originals/` 与 `released/` 是唯一副本，不能删除，备份方式见[备份与还原](backup-restore.md)。

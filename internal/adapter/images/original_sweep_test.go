@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -322,6 +323,61 @@ func TestStoreSweepRechecksReferencesBeforeReclaiming(t *testing.T) {
 	sweepAccounting(t, fixture.root, store)
 }
 
+// The check before the deletions runs before their key locks are taken, so
+// each deletion looks the file up again under its lock: a read or a put that
+// claims a candidate after the check, while the database still answers that
+// nothing references it, keeps the original below originals/.
+func TestStoreSweepClaimAfterTheRecheckKeepsTheOriginal(t *testing.T) {
+	for name, claim := range map[string]func(*Store, [32]byte, string) error{
+		"read": func(store *Store, digest [32]byte, _ string) error {
+			object, err := store.OpenOriginal(context.Background(), digest, true)
+			if err == nil {
+				err = object.Close()
+			}
+			return err
+		},
+		"put": func(store *Store, _ [32]byte, content string) error {
+			_, _, err := store.PutOriginal(context.Background(), strings.NewReader(content), 1<<20)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newStoreFixture(t)
+			clock := newSweepClock()
+			store := sweepStore(t, fixture, clock)
+			content := "an original claimed between the check and the deletion"
+			digest := sweepPut(t, store, content)
+			refs := newSweepRefs()
+			clock.add(25 * time.Hour)
+			if got := sweepPass(t, store, refs); got.Released != 1 {
+				t.Fatalf("release %+v", got)
+			}
+			clock.add(8 * 24 * time.Hour)
+			claimed := 0
+			refs.setHook(func(call int, candidates [][32]byte) {
+				// Nothing below originals/ is old: call 1 is the batch of
+				// released/, call 2 the check of its candidates.
+				if call == 2 && slices.Equal(candidates, [][32]byte{digest}) {
+					claimed++
+					if err := claim(store, digest, content); err != nil {
+						t.Error("claim after the check", err)
+					}
+				}
+			})
+			if got := sweepPass(t, store, refs); got.Reclaimed != 0 || claimed != 1 {
+				t.Errorf("pass with a claim after the check %+v (claimed %d)", got, claimed)
+			}
+			if got := sweepArea(t, fixture.root, digest); got != "originals" {
+				t.Errorf("the original claimed after the check is in %q", got)
+			}
+			if stats := store.Stats(); stats.Reclaimed != 0 || stats.OriginalEntries != 1 {
+				t.Errorf("store after the claim %+v", stats)
+			}
+			sweepAccounting(t, fixture.root, store)
+		})
+	}
+}
+
 // A put claims an original under the same key lock the release takes: a put
 // between the reference query and the move refreshes the mtime, so the
 // original stays below originals/ although the query found no row (its row is
@@ -380,6 +436,81 @@ func TestStoreSweepNeverReleasesAConcurrentlyClaimedOriginal(t *testing.T) {
 		}
 	}
 	refs.setHook(nil)
+	sweepAccounting(t, fixture.root, store)
+}
+
+// queries reports how many reference queries refs answered since the last
+// setHook.
+func (r *sweepRefs) queries() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls
+}
+
+// A mass release, restore or reclaim costs per batch, not per original: the
+// flushes after moves are best effort, so a pass flushes each directory a
+// batch moved originals into or out of once after the batch, deletions are
+// not flushed, and the check before the irreversible deletion is one query
+// for the batch's candidates. Creating a bucket still flushes its parent at
+// once. Every original here shares one bucket, so 300 of them are three
+// batches.
+func TestStoreSweepCostsPerBatchNotPerOriginal(t *testing.T) {
+	fixture := newStoreFixture(t)
+	clock := newSweepClock()
+	var digests [][32]byte
+	for index := 0; len(digests) < 2*storeBatch+44; index++ {
+		content := []byte("an original of a mass release " + strconv.Itoa(index))
+		if digest := sha256.Sum256(content); digest[0] == 0 {
+			sweepWrite(t, fixture.root, storeOriginalsDir, digest, content, clock.get())
+			digests = append(digests, digest)
+		}
+	}
+	batches := (len(digests) + storeBatch - 1) / storeBatch
+	recorder := &storeSyncRecorder{}
+	store := sweepStore(t, fixture, clock, recorder.install)
+	refs := newSweepRefs()
+	pass := func(when string) OriginalSweep {
+		t.Helper()
+		recorder.reset("")
+		refs.setHook(nil)
+		got := sweepPass(t, store, refs)
+		// A batch flushes the buckets it changed and the area of a bucket it
+		// moved originals into (a restore changes both areas); creating a
+		// bucket flushes its area once more.
+		if synced := recorder.recorded(); len(synced) > 3*batches+1 {
+			t.Errorf("%s: %d directory flushes for %d originals in %d batches: %v", when, len(synced), len(digests), batches, synced[:min(len(synced), 8)])
+		}
+		return got
+	}
+	clock.add(48 * time.Hour)
+	if got := pass("release"); got.Released != len(digests) {
+		t.Errorf("mass release %+v", got)
+	}
+	for _, digest := range digests {
+		refs.set(digest, true)
+	}
+	if got := pass("restore"); got.Restored != len(digests) {
+		t.Errorf("mass restore %+v", got)
+	}
+	for _, digest := range digests {
+		refs.set(digest, false)
+	}
+	clock.add(25 * time.Hour)
+	if got := pass("second release"); got.Released != len(digests) {
+		t.Errorf("second mass release %+v", got)
+	}
+	clock.add(8 * 24 * time.Hour)
+	if got := pass("reclaim"); got.Reclaimed != len(digests) {
+		t.Errorf("mass reclaim %+v", got)
+	}
+	// Phase one finds nothing below originals/; phase two asks once per
+	// batch of released/ and once more for its candidates.
+	if queries := refs.queries(); queries != 2*batches {
+		t.Errorf("the reclaim pass made %d reference queries for %d originals in %d batches", queries, len(digests), batches)
+	}
+	if stats := store.Stats(); stats.OriginalEntries != 0 || stats.RemoveErrors != 0 {
+		t.Errorf("store after the mass reclaim %+v", stats)
+	}
 	sweepAccounting(t, fixture.root, store)
 }
 
