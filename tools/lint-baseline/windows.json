@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "goos": "windows",
-  "total": 1746,
+  "total": 1744,
   "entries": [
     {
       "linter": "errcheck",
@@ -2556,20 +2556,6 @@
       "file": "internal/adapter/postgres/accounts_integration_test.go",
       "text": "context-as-argument: context.Context should be the first parameter of a function",
       "source": "76d842f9bde9",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/adapter/postgres/catalog_browse.go",
-      "text": "exported: exported method Store.BrowseItems should have comment or be unexported",
-      "source": "09dd369ec384",
-      "count": 1
-    },
-    {
-      "linter": "revive",
-      "file": "internal/adapter/postgres/catalog_browse.go",
-      "text": "exported: exported method Store.GetBrowseItem should have comment or be unexported",
-      "source": "382f2191c742",
       "count": 1
     },
     {
