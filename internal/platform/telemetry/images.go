@@ -93,7 +93,12 @@ func imageStoreMetrics() []imageMetric {
 		{name: "jelee.images.store.usage", unit: "By", description: "Bytes held in the persistent image store by class.", values: func(s imageSnapshot) []int64 {
 			return []int64{s.store.OriginalBytes, s.store.VariantBytes}
 		}},
-		{name: "jelee.images.store.evictions", description: "Objects evicted from the persistent image store since process start.", counter: true, values: imageCounter(func(s imageSnapshot) uint64 { return s.store.Evictions })},
+		// Originals are never evicted; only the reference-driven reclamation
+		// below releases, restores and deletes them.
+		{name: "jelee.images.store.evictions", description: "Variants evicted from the persistent image store by its capacity bounds since process start.", counter: true, values: imageCounter(func(s imageSnapshot) uint64 { return s.store.Evictions })},
+		{name: "jelee.images.store.released", description: "Unreferenced originals moved to the release area since process start.", counter: true, values: imageCounter(func(s imageSnapshot) uint64 { return s.store.Released })},
+		{name: "jelee.images.store.restored", description: "Released originals moved back because they were used or referenced again since process start.", counter: true, values: imageCounter(func(s imageSnapshot) uint64 { return s.store.Restored })},
+		{name: "jelee.images.store.reclaimed", description: "Released originals deleted after the grace period since process start.", counter: true, values: imageCounter(func(s imageSnapshot) uint64 { return s.store.Reclaimed })},
 		{name: "jelee.images.store.corrupt", description: "Corrupt persistent image store objects detected since process start.", counter: true, values: imageCounter(func(s imageSnapshot) uint64 { return s.store.Corrupt })},
 		{name: "jelee.images.store.deduplicated", description: "Persistent image store writes satisfied by existing content since process start.", counter: true, values: imageCounter(func(s imageSnapshot) uint64 { return s.store.Deduplicated })},
 		{name: "jelee.images.store.cleared", description: "Variant clear operations on the persistent image store since process start.", counter: true, values: imageCounter(func(s imageSnapshot) uint64 { return s.store.Cleared })},

@@ -67,7 +67,7 @@ func imageTestStats(scale uint64) (imageadapter.Stats, imageadapter.StoreStats) 
 		OriginalEntries: int(n(18)), VariantEntries: int(n(19)), OriginalBytes: i(20), VariantBytes: i(21),
 		OriginalHits: n(22), OriginalMisses: n(23), VariantHits: n(24), VariantMisses: n(25),
 		Evictions: n(26), Corrupt: n(27), Deduplicated: n(28), Cleared: n(29),
-		RemoveErrors: n(30), Foreign: n(31),
+		RemoveErrors: n(30), Foreign: n(31), Released: n(33), Restored: n(34), Reclaimed: n(35),
 	}
 }
 
@@ -118,6 +118,9 @@ func imageStoreExpectations() []imageExpectation {
 		{"jelee_images_store_cleared_total", "jelee.images.store.cleared", true, func(_ p, b s) []float64 { return one(float64(b.Cleared)) }},
 		{"jelee_images_store_remove_errors_total", "jelee.images.store.remove_errors", true, func(_ p, b s) []float64 { return one(float64(b.RemoveErrors)) }},
 		{"jelee_images_store_foreign_total", "jelee.images.store.foreign", true, func(_ p, b s) []float64 { return one(float64(b.Foreign)) }},
+		{"jelee_images_store_released_total", "jelee.images.store.released", true, func(_ p, b s) []float64 { return one(float64(b.Released)) }},
+		{"jelee_images_store_restored_total", "jelee.images.store.restored", true, func(_ p, b s) []float64 { return one(float64(b.Restored)) }},
+		{"jelee_images_store_reclaimed_total", "jelee.images.store.reclaimed", true, func(_ p, b s) []float64 { return one(float64(b.Reclaimed)) }},
 		{"jelee_images_store_served_total", "jelee.images.store.served", true, func(a p, _ s) []float64 { return one(float64(a.VariantHits)) }},
 		{"jelee_images_store_failures_total", "jelee.images.store.failures", true, func(a p, _ s) []float64 { return one(float64(a.StoreFailures)) }},
 		{"jelee_images_index_failures_total", "jelee.images.index.failures", true, func(a p, _ s) []float64 { return one(float64(a.IndexFailures)) }},
@@ -233,6 +236,10 @@ func TestImageMetricsFollowProcessorAndStoreStats(t *testing.T) {
 			t.Fatalf("metric families: %d, want %d", len(families), 35+len(expectations))
 		}
 		assertImageFamilies(t, families, expectations, processor, store)
+		// Originals are never evicted; the counter is about variants only.
+		if help := families["jelee_images_store_evictions_total"].GetHelp(); !strings.HasPrefix(help, "Variants evicted") {
+			t.Fatalf("evictions help %q", help)
+		}
 	}
 }
 
