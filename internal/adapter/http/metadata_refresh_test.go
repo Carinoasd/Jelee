@@ -67,11 +67,6 @@ func (r *httpRefreshRepo) RejectMetadataRefreshReview(context.Context, domain.Ac
 	return v, r.err
 }
 
-func (r *httpRefreshRepo) ResolveMetadataRefreshReview(context.Context, domain.Actor, string, int32, int64) error {
-	r.calls = append(r.calls, "resolve")
-	return nil
-}
-
 type httpRefreshProvider struct{ app.MetadataProvider }
 
 type httpRefreshItems struct{ app.ItemMetadataRepository }
@@ -220,10 +215,5 @@ func TestMetadataRefreshReviewRoutes(t *testing.T) {
 	}
 	if w := jobRequest(h, "POST", reject, `{}`, "u"); w.Code != 403 {
 		t.Fatalf("user reject: %d", w.Code)
-	}
-	for _, call := range repo.calls {
-		if call == "resolve" {
-			t.Fatal("a refused accept resolved the review")
-		}
 	}
 }

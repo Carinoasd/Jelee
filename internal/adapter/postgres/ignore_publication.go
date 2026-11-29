@@ -186,7 +186,7 @@ func (s *Store) finishIgnoreJob(ctx context.Context, l domain.JobLease, family b
 	if err = appendScanFinished(ctx, tx, s.webhooksOn(), current.Job, domain.JobSucceeded, "", result.Missing, result.ReviewRequired); err != nil {
 		return err
 	}
-	if err = trimJobs(ctx, tx, current.Policy.HistoryLimit); err != nil {
+	if err = sweepJobProbeLeases(ctx, tx); err != nil {
 		return err
 	}
 	if err = guardInventoryFinish(ctx, tx, current, &epoch, true); err != nil {

@@ -470,6 +470,7 @@ func TestJobsBatchLimitsRollbackAndSafeMissingBaseline(t *testing.T) {
 		if second.Missing != 0 || !second.ReviewRequired {
 			t.Fatal("partial traversal reported missing files")
 		}
+		f.trimHistory(t)
 		if _, err := f.s.GetJob(f.ctx, f.a, first.ID); !errors.Is(err, domain.ErrNotFound) {
 			t.Fatal("history retained expired terminal")
 		}
@@ -493,6 +494,7 @@ func TestJobsBatchLimitsRollbackAndSafeMissingBaseline(t *testing.T) {
 		if again.ID == first.ID || again.Missing != 2 || !again.ReviewRequired {
 			t.Fatal("expired idempotency retention or baseline incorrect")
 		}
+		f.trimHistory(t)
 		var history, baseline int
 		if err := f.s.Pool.QueryRow(f.ctx, `SELECT count(*) FROM jobs WHERE state IN ('succeeded','failed','cancelled')`).Scan(&history); err != nil || history != 1 {
 			t.Fatal("terminal history unbounded")

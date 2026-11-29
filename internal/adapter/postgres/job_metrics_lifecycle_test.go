@@ -295,6 +295,7 @@ func TestJobMetricsHistoryTrimDoesNotResetTotals(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		before := lifecycleMetrics(t, f)
 		f.complete(t, fmt.Sprintf("metrics-history-%d", i), []string{"kept.mkv"}, 0)
+		f.trimHistory(t)
 		assertLifecycleMetricDelta(t, before, lifecycleMetrics(t, f), "inventory_scan", domain.JobPriorityManual, lifecycleMetricDelta{succeeded: 1, wait: 1, duration: 1})
 		var retained int
 		if err := f.s.Pool.QueryRow(f.ctx, `SELECT count(*) FROM jobs`).Scan(&retained); err != nil || retained != 1 {

@@ -129,7 +129,7 @@
 取样只读解码后的位图，不另外复制原图，成本与图片大小无关。颜色在**读到内容的地方**计算并写入：
 
 - 管理员上传：上传本来就完整解码一次，颜色随同写入 `upload` 行。
-- 内嵌封面（`JELEE_ENABLE_EMBEDDED_COVERS`）：存入存放区后以 `DescribeStoredImage` 再检查一次并取色；处理槽满或失败只是不记颜色，不影响封面本身。
+- 内嵌封面（`JELEE_ENABLE_EMBEDDED_COVERS`）：存入存放区后以 `DescribeStoredImage` 再检查一次并取色；处理槽满或失败只是不记颜色，不影响封面本身。取色在提取与写入用的 I/O 配额释放之后进行，由处理器另取 CPU 配额，两者不嵌套（见[共用配额](shared-work-budget.md#內嵌封面取色)）。
 - 图片刷新（`image_refresh`）抓到远程图片后，与上传相同地完整解码一次并取色。
 - 本地与 NFO 图片（G40.7 背景补填）：扫描入库不读文件（只写路径与文件属性），由 `image_refresh` 任务在原处读取没有内容的 `local`／`nfo` 行（受限打开、不跟随符号链接；先比对文件属性，不是扫描记录的大小与 mtime 时不读文件、计为跳过），用同一个解码与取样函数写入全部内容栏；不复制到存放区，也不需要远程抓取或存放区，默认的“仅本地图片”模式下同样可用。读不到或不是图片的文件逐行记录稳定原因（`not_found`、`unsupported`、`too_large`、`busy`、`timeout`、`unavailable`）并延后重试，不中断任务。可用[任务排程](job-schedules.md)定期执行。细节见[图片刷新任务](image-refresh-jobs.md#本地與-nfo-圖片的內容補填g407)。
 

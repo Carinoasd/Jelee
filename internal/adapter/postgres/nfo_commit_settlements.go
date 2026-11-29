@@ -278,17 +278,100 @@ func (s *Store) FinishNFOWriteJob(ctx context.Context, lease domain.JobLease, st
 	if current.Job.Kind != domain.JobNFOWrite {
 		return false, domain.ErrInvalid
 	}
-	var journaled, pending, complete bool
-	err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM nfo_write_commit_journal WHERE job_id=$1::uuid),
- EXISTS(SELECT 1 FROM nfo_write_commit_journal w JOIN nfo_write_commit_settlements s ON s.token=w.token AND s.phase=1 WHERE w.job_id=$1::uuid AND NOT EXISTS(SELECT 1 FROM nfo_write_commit_settlements t WHERE t.token=w.token AND t.phase>1)),
- NOT EXISTS(SELECT 1 FROM nfo_write_entries e WHERE e.job_id=$1::uuid AND NOT EXISTS(SELECT 1 FROM nfo_write_commit_journal w JOIN nfo_write_commit_settlements s ON s.token=w.token AND s.phase=2 WHERE w.job_id=e.job_id AND w.sequence=e.sequence AND w.generation=$2))`, lease.Job.ID, current.Generation).Scan(&journaled, &pending, &complete)
+	facts, err := readNFOWriteFinishFacts(ctx, tx, lease.Job.ID, current.Generation)
 	if err != nil {
+		return false, err
+	}
+	resolved, err := finishNFOWriteJob(ctx, tx, s.webhooksOn(), lease, facts, state, code, "")
+	if err != nil {
+		return false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return false, storageError(err)
 	}
-	if state == domain.JobSucceeded && (!journaled || pending || !complete) {
+	return resolved, nil
+}
+
+// StopNFOWriteJob ends the claim of a run that the work window (planned) or a
+// shutdown interrupted; the generic PauseJob and ReleaseJob refuse the kind.
+// A job without a commit journal touched no file: it returns to the queue as
+// PauseJob (the claim is refunded) or ReleaseJob (the claim counts) would
+// return it, ending cancelled when cancellation was requested and failed with
+// job_attempts_exhausted when an unplanned stop used the last attempt. A
+// journaled job cannot be requeued or reassigned (schema49): it stops as
+// failed with job_timeout, or cancelled, exactly as the expired-lease sweep
+// would stop it, and the recovery lease continues its started tokens; one
+// whose every entry is already replaced, with nothing pending, succeeds. It
+// returns the job's new state and whether the job needs no recovery.
+func (s *Store) StopNFOWriteJob(ctx context.Context, lease domain.JobLease, planned bool) (string, bool, error) {
+	if ctx == nil {
+		return "", false, domain.ErrInvalid
+	}
+	tx, err := s.jobTransaction(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	defer tx.Rollback(ctx)
+	current, err := fencedJob(ctx, tx, lease)
+	if err != nil {
+		return "", false, err
+	}
+	if current.Job.Kind != domain.JobNFOWrite {
+		return "", false, domain.ErrInvalid
+	}
+	facts, err := readNFOWriteFinishFacts(ctx, tx, lease.Job.ID, current.Generation)
+	if err != nil {
+		return "", false, err
+	}
+	state, code := endedJobOutcome(current, planned)
+	if facts.journaled {
+		state, code = domain.JobFailed, "job_timeout"
+		switch {
+		case current.Job.CancelRequested:
+			state, code = domain.JobCancelled, ""
+		case facts.complete && !facts.pending:
+			state, code = domain.JobSucceeded, ""
+		}
+	}
+	resolved := true
+	if state == domain.JobQueued {
+		// Nothing touched the filesystem, so the job is retried as any other.
+		if err = guardedJobUpdate(ctx, tx, lease, `UPDATE jobs SET state='queued',error_code='',finished_at=NULL,attempts=CASE WHEN $2 THEN GREATEST(attempts-1,0) ELSE attempts END,owner=NULL,lease_until=NULL WHERE id=$1::uuid`, lease.Job.ID, planned); err != nil {
+			return "", false, err
+		}
+	} else if resolved, err = finishNFOWriteJob(ctx, tx, s.webhooksOn(), lease, facts, state, code, endedJobReason(planned)); err != nil {
+		return "", false, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", false, storageError(err)
+	}
+	return state, resolved, nil
+}
+
+// nfoWriteFinishFacts are the journal facts the end of an nfo_write claim
+// depends on: whether the job holds a journal, whether a token is between
+// backup and a terminal phase, and whether every entry has a replaced token of
+// the current generation.
+type nfoWriteFinishFacts struct{ journaled, pending, complete bool }
+
+func readNFOWriteFinishFacts(ctx context.Context, tx pgx.Tx, job string, generation int64) (nfoWriteFinishFacts, error) {
+	var f nfoWriteFinishFacts
+	err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM nfo_write_commit_journal WHERE job_id=$1::uuid),
+ EXISTS(SELECT 1 FROM nfo_write_commit_journal w JOIN nfo_write_commit_settlements s ON s.token=w.token AND s.phase=1 WHERE w.job_id=$1::uuid AND NOT EXISTS(SELECT 1 FROM nfo_write_commit_settlements t WHERE t.token=w.token AND t.phase>1)),
+ NOT EXISTS(SELECT 1 FROM nfo_write_entries e WHERE e.job_id=$1::uuid AND NOT EXISTS(SELECT 1 FROM nfo_write_commit_journal w JOIN nfo_write_commit_settlements s ON s.token=w.token AND s.phase=2 WHERE w.job_id=e.job_id AND w.sequence=e.sequence AND w.generation=$2))`, job, generation).Scan(&f.journaled, &f.pending, &f.complete)
+	return f, storageError(err)
+}
+
+// finishNFOWriteJob makes the fenced, running nfo_write job terminal under its
+// original lease. Without a pending token the journal is resolved in the same
+// transaction. reason, when not empty, names in the job.finished audit the
+// interruption that ended the run (see endedJobReason). It reports whether
+// the job needs no recovery.
+func finishNFOWriteJob(ctx context.Context, tx pgx.Tx, webhooks bool, lease domain.JobLease, f nfoWriteFinishFacts, state, code, reason string) (bool, error) {
+	if state == domain.JobSucceeded && (!f.journaled || f.pending || !f.complete) {
 		return false, domain.ErrConflict
 	}
-	resolved := journaled && !pending
+	resolved := f.journaled && !f.pending
 	if resolved {
 		if _, err := tx.Exec(ctx, `INSERT INTO nfo_write_commit_resolutions(job_id,owner,epoch,recorded_at) VALUES($1::uuid,$2,0,clock_timestamp())`, lease.Job.ID, lease.Owner); err != nil {
 			return false, storageError(err)
@@ -297,21 +380,22 @@ func (s *Store) FinishNFOWriteJob(ctx context.Context, lease domain.JobLease, st
 	if err := guardedJobUpdate(ctx, tx, lease, `UPDATE jobs SET state=$2,error_code=$3,cancel_requested=cancel_requested OR $2='cancelled',finished_at=clock_timestamp(),owner=NULL,lease_until=NULL WHERE id=$1::uuid`, lease.Job.ID, state, code); err != nil {
 		return false, err
 	}
-	if err := auditAccount(ctx, tx, domain.Actor{}, "job.finished", lease.Job.ID, nil, map[string]any{"state": state, "errorCode": code, "resolved": resolved}); err != nil {
+	details := map[string]any{"state": state, "errorCode": code, "resolved": resolved}
+	if reason != "" {
+		details["reason"] = reason
+	}
+	if err := auditAccount(ctx, tx, domain.Actor{}, "job.finished", lease.Job.ID, nil, details); err != nil {
 		return false, err
 	}
 	if state == domain.JobSucceeded {
-		if err := appendNFOWritten(ctx, tx, s.webhooksOn(), lease.Job.ID); err != nil {
+		if err := appendNFOWritten(ctx, tx, webhooks, lease.Job.ID); err != nil {
 			return false, err
 		}
 	}
-	if err := trimJobs(ctx, tx, current.Policy.HistoryLimit); err != nil {
+	if err := sweepJobProbeLeases(ctx, tx); err != nil {
 		return false, err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, storageError(err)
-	}
-	return resolved || !journaled, nil
+	return resolved || !f.journaled, nil
 }
 
 // ListNFOWriteCommitRecoveries returns stopped, unresolved journaled jobs whose

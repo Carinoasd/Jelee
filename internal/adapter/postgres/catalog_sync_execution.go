@@ -1094,7 +1094,7 @@ func (s *Store) FinishCatalogSync(ctx context.Context, l domain.JobLease, state,
 			return err
 		}
 	}
-	if err = trimJobs(ctx, tx, current.Policy.HistoryLimit); err != nil {
+	if err = sweepJobProbeLeases(ctx, tx); err != nil {
 		return err
 	}
 	return storageError(tx.Commit(ctx))

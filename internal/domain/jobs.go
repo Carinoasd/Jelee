@@ -12,6 +12,11 @@ var (
 	ErrScanUnavailable = errors.New("scan root is unavailable")
 	ErrScanLimit       = errors.New("scan resource limit reached")
 	ErrScanIO          = errors.New("scan could not read directory")
+	// ErrScanRestartPending reports that restarting an interrupted directory
+	// removed part of its earlier observation and committed that progress;
+	// the caller asks for the next directory again at once. It never reaches
+	// an HTTP response.
+	ErrScanRestartPending = errors.New("scan directory restart pending")
 )
 
 const (

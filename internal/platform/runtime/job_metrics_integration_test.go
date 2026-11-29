@@ -373,6 +373,16 @@ func TestJobMetricsRuntimePostgresLifecycleAndInstances(t *testing.T) {
 	}
 	submit("shared-metrics-second", domain.JobPriorityManual)
 	finish(claim("shared-metrics-second-owner"))
+	// The job_history_trim background job keeps history at its limit.
+	for {
+		id, err := store.TrimOldestTerminalJob(ctx, policy.HistoryLimit, nil)
+		if err != nil {
+			t.Fatal("trim shared metrics job history")
+		}
+		if id == "" {
+			break
+		}
+	}
 	var retained, old int
 	if err := store.Pool.QueryRow(ctx, `SELECT count(*),count(*) FILTER (WHERE id=$1::uuid) FROM jobs`, first.ID).Scan(&retained, &old); err != nil || retained != 1 || old != 0 {
 		t.Fatal("fixture did not exercise real history trimming")

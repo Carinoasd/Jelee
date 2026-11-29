@@ -59,7 +59,7 @@ webhook 停用時（或主鑰未設定時），產生端完全不寫 outbox，�
 | `media.deleted` | item | `libraryId` | 接受缺失檔案後的目錄同步刪除掃描建立的條目時 |
 | `scan.started` | library | `jobId`、`priority`（manual／background） | 庫存掃描（`inventory_scan`）**第一次**被領取時，與領取同一個交易。以工作的 `generation`（每次領取 +1、永不倒退）判定，所以暫停後續跑、租約逾時後重試都不再發 |
 | `scan.completed` | library | `jobId`、`missing`、`reviewRequired` | 庫存掃描在 `FinishJob` 成功結束、以及 ignore 發布路徑結束時 |
-| `scan.failed` | library | `jobId`、`errorCode` | `FinishJob` 以失敗結束時。租約逾時後因嘗試次數用盡而失敗的路徑**未接** |
+| `scan.failed` | library | `jobId`、`errorCode` | `FinishJob` 以失敗結束時；租約逾時後的過期回收、或服務關閉時的通用釋放（`ReleaseJob`）因嘗試次數用盡而失敗時（`errorCode` 為 `job_attempts_exhausted`），與狀態變更同一個交易。被取消的掃描不發 |
 | `playback.started` | session | `userId`、`itemId`、`sourceId`（有時）、`positionTicks`、`paused` | 開始回報**新建**播放會話時（接回既有會話不發），與 INSERT 同一個語句 |
 | `playback.paused` | session | `userId`、`itemId`、`positionTicks`（暫停時的位置） | 回報從播放轉為暫停（自有 API 與相容層共用同一個進度緩衝）。在下一次批次 flush 與會話狀態同一個語句寫入；同一個 flush 週期內多次暫停合併為一個事件，取最後一次暫停的時間與位置。flush 失敗時保留到下一次 flush |
 | `playback.progress` | session | `userId`、`itemId`、`positionTicks`、`paused`（一定是 false） | **節流**：播放中（未暫停）的會話每 60 秒最多一個（`ProgressOptions.ProgressEventInterval`，預設 `app.DefaultProgressEventInterval`＝1 分鐘），在間隔到期後的第一次 flush（預設每 10 秒）寫入，`occurredAt` 是該 flush 帶的最後回報時間。間隔從會話開啟時起算；暫停中不發；結束的那次 flush 不發（位置由 `playback.stopped` 帶）。flush 失敗時下一次 flush 立刻補發 |

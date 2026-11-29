@@ -106,7 +106,7 @@ func (s *Store) submitScanInTransaction(ctx context.Context, tx pgx.Tx, a domain
 		return domain.Job{}, false, domain.ErrInvalid
 	}
 	var err error
-	if err = trimJobs(ctx, tx, p.HistoryLimit); err != nil {
+	if err = sweepJobProbeLeases(ctx, tx); err != nil {
 		return domain.Job{}, false, err
 	}
 	if parent == "" && intent.Scope == domain.ProbeScopeItemRebuild {

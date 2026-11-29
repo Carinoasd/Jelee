@@ -11,7 +11,8 @@ type ExecutionIgnoreRequestReader interface {
 }
 
 // FamilyIgnoreExecutionRepository keeps all three verification streams under
-// the same lease and final publication seal.
+// the same lease and final publication seal. NextFamilyIgnoreScanDirectory
+// may return domain.ErrScanRestartPending, as NextScanDirectory does.
 type FamilyIgnoreExecutionRepository interface {
 	ExecutionIgnoreRequestReader
 	ReadFamilyIgnoreProgress(context.Context, domain.JobLease) (domain.IgnoreExecutionProgress, error)

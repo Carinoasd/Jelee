@@ -23,11 +23,16 @@ type Store struct {
 	// deployment without webhooks never accumulates events and statements
 	// keep working against schemas without the outbox.
 	webhookEvents atomic.Bool
+	// trimConfirmed, when set by a test, runs in a history trim after the
+	// job is confirmed under the queue lock and before it is deleted.
+	trimConfirmed func(context.Context, pgx.Tx)
+	// restartRows, when a test sets it, replaces scanRestartRows.
+	restartRows int64
 }
 
 // SchemaVersion is the only clean schema accepted by this binary. Adjacent
 // releases cannot serve against different cache and job lifecycle contracts.
-const SchemaVersion = 116
+const SchemaVersion = 117
 
 func Open(ctx context.Context, dsn string, maxConnections int32) (*Store, error) {
 	return open(ctx, dsn, maxConnections, nil)

@@ -12,10 +12,10 @@ var _ jobworker.BackgroundLocker = (*postgres.Store)(nil)
 
 // backgroundJobs returns the job executor's background lane (G41.1),
 // building it on first use: webhook delivery, the watch statistics roll-up,
-// the playback progress flush, subtitle OCR and the image store's original
-// sweep run there with the store's cluster-wide locks and the shared budget,
-// instead of goroutines of their own. The lane starts with the workers; its
-// metrics are exported with the job metrics.
+// the playback progress flush, subtitle OCR, the image store's original
+// sweep and the job history trim run there with the store's cluster-wide
+// locks and the shared budget, instead of goroutines of their own. The lane
+// starts with the workers; its metrics are exported with the job metrics.
 func (l *lifetime) backgroundJobs(store *postgres.Store, budget *resources.Budget) (*jobworker.Background, error) {
 	if l.background != nil {
 		return l.background, nil
@@ -48,6 +48,16 @@ func (l *lifetime) registerBackground(store *postgres.Store, budget *resources.B
 		}
 	}
 	return nil
+}
+
+// registerHistoryTrim adds the job_history_trim background job, which keeps
+// terminal job history at limit outside the job transactions.
+func (l *lifetime) registerHistoryTrim(store *postgres.Store, budget *resources.Budget, limit int) error {
+	trim, err := app.NewJobHistoryTrim(store, limit, l.logger)
+	if err != nil {
+		return err
+	}
+	return l.registerBackground(store, budget, trim.Task())
 }
 
 // joinProgressFlush waits for the progress flush job, which stops with the

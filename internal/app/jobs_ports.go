@@ -20,6 +20,8 @@ type JobRepository interface {
 
 // JobExecutionRepository uses fenced leases. Stale owners cannot checkpoint,
 // complete, renew or release a job. Methods use short transactions only.
+// NextScanDirectory may return domain.ErrScanRestartPending: restarting an
+// interrupted directory committed part of its cleanup, ask again at once.
 type JobExecutionRepository interface {
 	ClaimJob(context.Context, string, bool, time.Duration) (domain.JobLease, error)
 	HeartbeatJob(context.Context, domain.JobLease, time.Duration) (bool, error)
@@ -66,7 +68,8 @@ type JobPauseRepository interface {
 // scan slots of one live lease. A claim belongs to that lease generation;
 // batches for a directory claimed by another slot are rejected. NotFound
 // means nothing is ready now while other claimed directories may still add
-// children; callers wait for an outstanding slot before asking again.
+// children; callers wait for an outstanding slot before asking again. Like
+// NextScanDirectory it may return domain.ErrScanRestartPending.
 type ScanDirectoryClaimer interface {
 	ClaimScanDirectory(context.Context, domain.JobLease) (domain.ScanDirectory, error)
 }

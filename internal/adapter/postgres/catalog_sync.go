@@ -149,7 +149,7 @@ func (s *Store) AcceptInventoryMissing(ctx context.Context, actor domain.Actor, 
 	if err = auditAccount(ctx, tx, actor, "job.missing_accepted", id, map[string]any{"missing": missing, "baselineEntries": total, "baselineRevision": baseline.revision}, map[string]any{"catalogSyncJobId": sync.ID}); err != nil {
 		return domain.Job{}, err
 	}
-	if err = trimJobs(ctx, tx, policy.HistoryLimit); err != nil {
+	if err = sweepJobProbeLeases(ctx, tx); err != nil {
 		return domain.Job{}, err
 	}
 	return sync, storageError(tx.Commit(ctx))
@@ -193,7 +193,7 @@ func (s *Store) SubmitCatalogSync(ctx context.Context, actor domain.Actor, libra
 	if err = auditAccount(ctx, tx, actor, "catalog_sync.submitted", job.ID, nil, map[string]any{"libraryId": library, "baselineRevision": baseline.revision}); err != nil {
 		return domain.Job{}, false, err
 	}
-	if err = trimJobs(ctx, tx, policy.HistoryLimit); err != nil {
+	if err = sweepJobProbeLeases(ctx, tx); err != nil {
 		return domain.Job{}, false, err
 	}
 	return job, false, storageError(tx.Commit(ctx))

@@ -665,3 +665,184 @@ func TestMetadataRefreshMigrationRoundTrip(t *testing.T) {
 	}
 	submitMetadataRefresh(t, f, "after-round-trip")
 }
+
+// hookedRefreshTMDB runs before once, synchronously, on the next movie
+// lookup: inside an accept, after the review was read and before the apply
+// transaction starts.
+type hookedRefreshTMDB struct {
+	*refreshTMDB
+	before func()
+}
+
+func (p *hookedRefreshTMDB) Movie(ctx context.Context, id int32, language string) (domain.MovieCandidate, error) {
+	if before := p.before; before != nil {
+		p.before = nil
+		before()
+	}
+	return p.refreshTMDB.Movie(ctx, id, language)
+}
+
+// pendingRefreshReview stores (or replaces) the pending review of item
+// listing providers and returns its version.
+func pendingRefreshReview(t *testing.T, f jobFixture, item string, providers ...int32) time.Time {
+	t.Helper()
+	candidates := make([]domain.MetadataRefreshCandidate, len(providers))
+	for i, p := range providers {
+		candidates[i] = domain.MetadataRefreshCandidate{ProviderID: p, Title: fmt.Sprint("Candidate ", p), OriginalTitle: fmt.Sprint("Candidate ", p), Similarity: 95}
+	}
+	data, err := json.Marshal(candidates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var updated time.Time
+	if err = f.s.Pool.QueryRow(f.ctx, `INSERT INTO metadata_refresh_reviews(item_id,library_id,state,resource,confidence,reason,query_title,candidates)
+ SELECT id,library_id,'pending','movie','medium','title_year_unique',title,$2::jsonb FROM items WHERE id=$1::uuid
+ ON CONFLICT(item_id) DO UPDATE SET state='pending',candidates=EXCLUDED.candidates,rejected_at=NULL,rejected_by=NULL,updated_at=clock_timestamp() RETURNING updated_at`, item, string(data)).Scan(&updated); err != nil {
+		t.Fatal(err)
+	}
+	return updated
+}
+
+func refreshAuditCount(t *testing.T, f jobFixture, item, event string) int {
+	t.Helper()
+	var n int
+	if err := f.s.Pool.QueryRow(f.ctx, `SELECT count(*) FROM audit_logs WHERE target_id=$1::uuid AND event=$2`, item, event).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// P2-5: an accept applies the candidate and removes the review in one
+// transaction that requires the review it read: one rejected, replaced,
+// re-recorded or removed while the provider was asked fails the accept
+// with ErrConflict and leaves the item's metadata as it was.
+func TestMetadataRefreshAcceptSettlesTheReviewItReadPostgres(t *testing.T) {
+	f := newJobFixtureWithin(t, 2*time.Minute)
+	provider := &hookedRefreshTMDB{refreshTMDB: newRefreshTMDB()}
+	provider.add(155, "The Dark Knight", "2008-07-16")
+	metadata := refreshTestMetadata(t, f, provider)
+	base, err := app.NewJobs(f.s, f.policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := app.NewJobsWithMetadataRefresh(base, f.s, metadata)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name   string
+		during func(t *testing.T, item string)
+		// state and provider are the review left behind: its state and
+		// its only candidate; "" when there is none. bumped tells whether
+		// the interference gave it a new version.
+		state    string
+		provider int32
+		bumped   bool
+	}{
+		{"rejected", func(t *testing.T, item string) {
+			if _, err := service.RejectMetadataRefreshReview(f.ctx, f.a, item); err != nil {
+				t.Error("concurrent reject", err)
+			}
+		}, domain.MetadataReviewRejected, 155, true},
+		{"replaced", func(t *testing.T, item string) { pendingRefreshReview(t, f, item, 999) }, domain.MetadataReviewPending, 999, true},
+		{"re-recorded", func(t *testing.T, item string) { pendingRefreshReview(t, f, item, 155) }, domain.MetadataReviewPending, 155, true},
+		{"removed", func(t *testing.T, item string) {
+			if _, err := f.s.Pool.Exec(f.ctx, `DELETE FROM metadata_refresh_reviews WHERE item_id=$1::uuid`, item); err != nil {
+				t.Error(err)
+			}
+		}, "", 0, false},
+		// Every writer gives a review a new version; these change it in
+		// place, so the state, resource and candidate conditions hold on
+		// their own (TMDB movie and series IDs are separate namespaces).
+		{"rejected in place", func(t *testing.T, item string) {
+			if _, err := f.s.Pool.Exec(f.ctx, `UPDATE metadata_refresh_reviews SET state='rejected',rejected_at=clock_timestamp() WHERE item_id=$1::uuid`, item); err != nil {
+				t.Error(err)
+			}
+		}, domain.MetadataReviewRejected, 155, false},
+		{"candidates changed in place", func(t *testing.T, item string) {
+			if _, err := f.s.Pool.Exec(f.ctx, `UPDATE metadata_refresh_reviews SET candidates='[{"providerId":999,"title":"Other","originalTitle":"Other","similarity":95}]' WHERE item_id=$1::uuid`, item); err != nil {
+				t.Error(err)
+			}
+		}, domain.MetadataReviewPending, 999, false},
+		{"resource changed in place", func(t *testing.T, item string) {
+			if _, err := f.s.Pool.Exec(f.ctx, `UPDATE metadata_refresh_reviews SET resource='series' WHERE item_id=$1::uuid`, item); err != nil {
+				t.Error(err)
+			}
+		}, domain.MetadataReviewPending, 155, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			item := refreshTestItem(t, f, "Movie", "The Dark Knight "+c.name, 2008, "")
+			read := pendingRefreshReview(t, f, item, 155)
+			revision := refreshTestRevision(t, f, item)
+			provider.before = func() { c.during(t, item) }
+			if _, err := service.AcceptMetadataRefreshReview(f.ctx, f.a, item, domain.MetadataRefreshAcceptance{ProviderID: 155, ExpectedRevision: revision}); !errors.Is(err, domain.ErrConflict) {
+				t.Error("accept committed", err)
+			}
+			if provider.before != nil {
+				t.Fatal("the accept never asked the provider")
+			}
+			if got := refreshTestRevision(t, f, item); got != revision || refreshTestField(t, f, item, "title").Source == "tmdb" {
+				t.Error("refused accept wrote metadata", revision, got)
+			}
+			if applied, accepted := refreshAuditCount(t, f, item, "item.tmdb_metadata_applied"), refreshAuditCount(t, f, item, "metadata_refresh.review_accepted"); applied != 0 || accepted != 0 {
+				t.Error("refused accept wrote audits", applied, accepted)
+			}
+			review, err := f.s.GetMetadataRefreshReview(f.ctx, f.a, item)
+			switch {
+			case c.state == "" && !errors.Is(err, domain.ErrNotFound):
+				t.Error("removed review came back", err)
+			case c.state != "" && (err != nil || review.State != c.state || review.UpdatedAt.After(read) != c.bumped || review.UpdatedAt.Before(read) || len(review.Candidates) != 1 || review.Candidates[0].ProviderID != c.provider):
+				t.Error("the review left behind changed", err, review.State, review.Resource, review.Candidates)
+			}
+		})
+	}
+
+	// Without interference the apply, the removal and both audits commit
+	// together in one transaction.
+	item := refreshTestItem(t, f, "Movie", "The Dark Knight", 2008, "")
+	pendingRefreshReview(t, f, item, 155)
+	revision := refreshTestRevision(t, f, item)
+	result, err := service.AcceptMetadataRefreshReview(f.ctx, f.a, item, domain.MetadataRefreshAcceptance{ProviderID: 155, ExpectedRevision: revision})
+	if err != nil || result.Metadata.Revision != revision+1 {
+		t.Fatal("accept", err, result.Metadata.Revision)
+	}
+	if _, err = f.s.GetMetadataRefreshReview(f.ctx, f.a, item); !errors.Is(err, domain.ErrNotFound) {
+		t.Fatal("accepted review kept", err)
+	}
+	var transactions, accepted int
+	var after map[string]any
+	if err = f.s.Pool.QueryRow(f.ctx, `SELECT count(DISTINCT xmin::text),count(*) FILTER (WHERE event='metadata_refresh.review_accepted'),(array_agg(after_state) FILTER (WHERE event='metadata_refresh.review_accepted'))[1]
+ FROM audit_logs WHERE target_id=$1::uuid AND event IN ('item.tmdb_metadata_applied','metadata_refresh.review_accepted')`, item).Scan(&transactions, &accepted, &after); err != nil {
+		t.Fatal(err)
+	}
+	if transactions != 1 || accepted != 1 || after["providerId"] != float64(155) || after["revision"] != float64(revision+1) {
+		t.Fatal("accept audits", transactions, accepted, after)
+	}
+}
+
+// P2-5: the read-only NFO apply path settles an accepted review the same
+// way: a claim on another version of the review writes nothing, the claim
+// on the current version applies and removes it in the same transaction.
+func TestNFOFusionSettlesAnAcceptedReviewPostgres(t *testing.T) {
+	f, scope, nfo := nfoItemApplyFixture(t)
+	updated := pendingRefreshReview(t, f, scope.ItemID, 12)
+	update := tmdbMetadataUpdate(12, true)
+	update.Review = &domain.MetadataReviewClaim{UpdatedAt: updated.Add(-time.Microsecond)}
+	if _, err := f.s.ApplyTMDBWithNFO(f.ctx, f.a, scope, nfo, update); !errors.Is(err, domain.ErrConflict) {
+		t.Fatal("stale review version applied", err)
+	}
+	if md, err := f.s.ItemMetadata(f.ctx, f.a, scope.ItemID); err != nil || md.Revision != scope.Revision || refreshAuditCount(t, f, scope.ItemID, "item.tmdb_metadata_applied") != 0 {
+		t.Fatal("refused fusion wrote metadata", err)
+	}
+	if review, err := f.s.GetMetadataRefreshReview(f.ctx, f.a, scope.ItemID); err != nil || review.State != domain.MetadataReviewPending {
+		t.Fatal("refused fusion removed the review", err)
+	}
+	update.Review = &domain.MetadataReviewClaim{UpdatedAt: updated}
+	result, err := f.s.ApplyTMDBWithNFO(f.ctx, f.a, scope, nfo, update)
+	if err != nil || result.Metadata.Revision != scope.Revision+1 {
+		t.Fatal("fusion accept", err)
+	}
+	if _, err = f.s.GetMetadataRefreshReview(f.ctx, f.a, scope.ItemID); !errors.Is(err, domain.ErrNotFound) || refreshAuditCount(t, f, scope.ItemID, "metadata_refresh.review_accepted") != 1 {
+		t.Fatal("fusion accept kept the review", err)
+	}
+}

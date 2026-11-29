@@ -91,12 +91,68 @@ func (r *Runner) finishNFOWrite(ctx context.Context, lease domain.JobLease, stat
 	return err
 }
 
+// nfoWriteInterruption reports whether an nfo_write run that the work window
+// or a shutdown interrupted ends its claim through StopNFOWriteJob, and
+// whether that stop is planned: the window closed and the run stopped for it,
+// which refunds the claim of a job without a journal, as PauseJob would. A
+// run that ended (nil, or ErrNFOWritePartial after every entry concluded) is
+// finished as such, and a real failure that raced a window closure is still a
+// failure, as for every other kind; a shutdown stops the run whatever ended it.
+func nfoWriteInterruption(err error, windowClosed, stopping bool) (stop, planned bool) {
+	if err == nil || errors.Is(err, app.ErrNFOWritePartial) {
+		return false, false
+	}
+	planned = windowClosed && errors.Is(err, context.Canceled)
+	return planned || stopping, planned
+}
+
+// stopNFOWrite ends the claim of an interrupted nfo_write run with a fresh
+// bounded context. A stop that cannot be saved is left to lease expiry: the
+// recovery loop's sweep stops the job even while the work window is closed.
+// It returns the span outcome.
+func (r *Runner) stopNFOWrite(ctx context.Context, lease domain.JobLease, planned bool) string {
+	options := r.options.NFOWrite
+	if options == nil {
+		r.logPersistenceFailure(ctx, lease)
+		return "released"
+	}
+	dbCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.options.DBOperationTimeout)
+	defer cancel()
+	state, resolved, err := options.Repository.StopNFOWriteJob(dbCtx, lease, planned)
+	if err != nil {
+		r.logPersistenceFailure(ctx, lease)
+		return "released"
+	}
+	if !resolved {
+		r.logger.InfoContext(ctx, "nfo write job awaits recovery", "component", "jobs", "taskId", lease.Job.ID, "state", state)
+	}
+	if state == domain.JobQueued {
+		return "released"
+	}
+	return state
+}
+
 // recoverNFOWrites is a service-lifetime loop. Recovery restores safety for
 // stopped writes, so it ignores the work window. Cleanup of resolved tokens
 // follows each pass.
 func (r *Runner) recoverNFOWrites(ctx context.Context) {
 	options := r.options.NFOWrite
 	for r.wait(ctx, options.RecoveryInterval) {
+		// A dead worker, or an interrupted run whose stop could not be saved,
+		// leaves its job running until the lease expires. A claim sweeps such
+		// jobs, but no claim runs while the work window is closed, so each
+		// pass stops them first; recovery can then take their leases.
+		dbCtx, cancel := context.WithTimeout(ctx, r.options.DBOperationTimeout)
+		stopped, err := options.Repository.StopExpiredNFOWriteJobs(dbCtx, options.RecoveryBatch)
+		cancel()
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			r.logger.Warn("nfo write recovery incomplete", "component", "jobs", "code", "nfo_write_recovery")
+		} else if stopped > 0 {
+			r.logger.Info("expired nfo write jobs stopped", "component", "jobs", "count", stopped)
+		}
 		resolved, err := options.worker.RecoverPending(ctx, options.RecoveryBatch)
 		if ctx.Err() != nil {
 			return

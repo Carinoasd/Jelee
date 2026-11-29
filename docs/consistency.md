@@ -85,7 +85,7 @@ jelee-cli consistency enqueue --library ID|名稱 [--priority manual|background]
 - 每項檢查以主鍵或既有索引分頁，每頁 500 筆、每次資料庫呼叫最多 15 秒；記憶體只保留目前頁與每項檢查最多 50 筆樣本（全部檢查合計最多 2000 筆，媒體庫多時每項自動減少）。發現數本身完整計數。
 - 檔案系統只做 stat（不開檔、不讀內容），只針對基準顯示「不在」的候選，總數受 `--stat-budget` 限制；每次 stat 經由固定在媒體庫根目錄的 `os.Root`，不會沿符號連結離開根目錄。孤兒檔案完全依基準判斷，不遍歷媒體庫。
 - 統計重算與變體索引為抽樣：從隨機鍵開始讀取，每個抽樣最多掃描 20 倍抽樣數的列。
-- 排程任務受 worker 的租約、心跳、取消與 `JELEE_JOB_MAX_RUNTIME_SECONDS` 約束；取消時已完成的檢查照樣寫入報告（狀態 `cancelled`）。
+- 排程任務受 worker 的租約、心跳、取消與 `JELEE_JOB_MAX_RUNTIME_SECONDS` 約束；取消時已完成的檢查照樣寫入報告（狀態 `cancelled`）；因租約遺失而停止的執行不寫報告，由接手的 worker 在同一列重跑。
 
 實測（`TestConsistencyScale100000Postgres`，`JELEE_CONSISTENCY_SCALE=1`，本機 WSL2、PostgreSQL 測試庫）：10 萬條目、10 萬來源、10 萬基準列，其中 1000 個檔案不在基準中，一次完整檢查 14.0 秒，峰值 heap 3 MiB（較執行前增加 2.6 MiB），1000 次 stat 全部用於確認，得到 1000 筆 `source_missing`。
 
@@ -193,7 +193,7 @@ jelee-cli consistency enqueue --library ID|名稱 [--priority manual|background]
 
 ## 資料表（遷移 000074）
 
-- `consistency_runs`：每次執行一列（來源 `cli`／`job`、模式、狀態、發現與修正數、報告 jsonb，上限 4 MiB；超過時捨棄樣本保留計數）。`job_id` 對任務唯一，任務因租約遺失重跑時沿用同一列。
+- `consistency_runs`：每次執行一列（來源 `cli`／`job`、模式、狀態、發現與修正數、報告 jsonb，上限 4 MiB；超過時捨棄樣本保留計數）。`job_id` 對任務唯一，任務因租約遺失重跑時沿用同一列；這一列的開始（重設）與結束（寫入報告與各檢查計數）都在該任務目前的租約圍欄內進行，與其他任務種類相同：交易開頭以 `fencedJob` 鎖住任務列並核對 owner、generation 與租約期限，最後以 `guardedJobUpdate` 複核。租約已遺失、過期或被新的 worker 接手時，舊 worker 的開始與結束都被拒絕（`domain.ErrJobLeaseLost`，worker 記錄 `job_lease_lost` 後放手）、不改動任何東西，報告只會來自目前持有租約的那次嘗試（`TestConsistencyRunIsFencedByTheJobLeasePostgres`）。命令列執行沒有租約，照舊以一般交易寫入。
 - `consistency_run_checks`：每次執行 × 媒體庫 × 檢查的狀態與計數，供指標讀取各媒體庫最新結果。
 - `consistency_fix_journal`：修正日誌，有日誌的執行不被清理。
 - `jobs` 新增種類 `consistency_check` 與錯誤碼 `consistency_check_failed`；`job_metric_totals`／`job_metric_buckets` 增加對應的兩組（`jelee_jobs_shared_*` 的 `kind` 標籤因此多一個值）。

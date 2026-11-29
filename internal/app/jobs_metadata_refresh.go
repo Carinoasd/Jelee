@@ -21,9 +21,6 @@ type MetadataRefreshJobRepository interface {
 	// RejectMetadataRefreshReview marks a pending review rejected;
 	// a rejected one is domain.ErrConflict.
 	RejectMetadataRefreshReview(ctx context.Context, actor domain.Actor, item string) (domain.MetadataRefreshReview, error)
-	// ResolveMetadataRefreshReview removes the review of an item whose
-	// chosen candidate was applied and audits the decision.
-	ResolveMetadataRefreshReview(ctx context.Context, actor domain.Actor, item string, provider int32, revision int64) error
 }
 
 // NewJobsWithMetadataRefresh lets base run metadata refreshes through
@@ -135,9 +132,11 @@ func (j *Jobs) RejectMetadataRefreshReview(ctx context.Context, actor domain.Act
 
 // AcceptMetadataRefreshReview applies one candidate of a pending review
 // through the confirmed TMDB apply, so locks, manual values, trusted NFO and
-// the revision check hold exactly as for a manual apply, then removes the
-// review. A candidate the review does not list is domain.ErrInvalid; a
-// rejected review is domain.ErrConflict.
+// the revision check hold exactly as for a manual apply. The apply removes
+// the review it read and audits the decision in its own transaction, only
+// while that review is still pending and unchanged. A candidate the review
+// does not list is domain.ErrInvalid; a review rejected, replaced or
+// removed, before or during the accept, is domain.ErrConflict.
 func (j *Jobs) AcceptMetadataRefreshReview(ctx context.Context, actor domain.Actor, item string, input domain.MetadataRefreshAcceptance) (domain.MetadataApplyResult, error) {
 	if ctx == nil || j == nil || !validTarget(actor, item) || input.ProviderID <= 0 || input.ExpectedRevision < 1 || input.ExpectedRevision >= domain.ItemMetadataRevisionMax {
 		return domain.MetadataApplyResult{}, domain.ErrInvalid
@@ -159,12 +158,6 @@ func (j *Jobs) AcceptMetadataRefreshReview(ctx context.Context, actor domain.Act
 	if !j.metadataRefreshAdmitted() {
 		return domain.MetadataApplyResult{}, domain.ErrMetadataUnavailable
 	}
-	result, err := j.metadataRefresh.ApplyTMDB(ctx, actor, item, domain.TMDBMetadataApplyInput{Resource: review.Resource, ProviderID: input.ProviderID, ExpectedRevision: input.ExpectedRevision, Confirmed: true})
-	if err != nil {
-		return domain.MetadataApplyResult{}, err
-	}
-	if err = repository.ResolveMetadataRefreshReview(context.WithoutCancel(ctx), actor, item, input.ProviderID, result.Metadata.Revision); err != nil {
-		return domain.MetadataApplyResult{}, err
-	}
-	return result, nil
+	return j.metadataRefresh.applyTMDB(ctx, actor, item, domain.TMDBMetadataApplyInput{Resource: review.Resource, ProviderID: input.ProviderID, ExpectedRevision: input.ExpectedRevision, Confirmed: true},
+		&domain.MetadataReviewClaim{UpdatedAt: review.UpdatedAt})
 }

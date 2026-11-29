@@ -565,18 +565,33 @@ func (r *Runner) run(serviceCtx context.Context, lease domain.JobLease) {
 		r.logger.WarnContext(serviceCtx, "job ownership could not be retained", "component", "jobs", "taskId", lease.Job.ID, "code", "job_lease_lost")
 		return
 	}
+	// A closed work window and a stopping service interrupt a run; neither is
+	// a failure, a cancellation or a runtime limit of the job.
+	windowClosed := errors.Is(cause, errWindowClosed)
+	stopping := serviceCtx.Err() != nil && !errors.Is(cause, errCancelRequested)
 	// An export that submitted a child write job (or found one running) hands
 	// its worker back; the gate in the claim keeps it queued until the child is
-	// terminal. A cancel or runtime limit that raced the yield takes the
-	// normal finish below instead.
-	if lease.Job.Kind == domain.JobNFOExport && errors.Is(err, app.ErrNFOExportYield) && cause == nil {
+	// terminal. An interruption that raced the yield does not undo the step it
+	// persisted, so the job still yields; a cancel or runtime limit that raced
+	// it takes the normal finish below instead.
+	if lease.Job.Kind == domain.JobNFOExport && errors.Is(err, app.ErrNFOExportYield) && (cause == nil || windowClosed || stopping) {
 		outcome = "yielded"
 		r.yieldNFOExport(serviceCtx, lease)
 		return
 	}
+	// The generic refund and release below refuse an NFO write: a journaled
+	// job may not return to the queue (schema49). An interrupted run ends its
+	// claim on its own path; a run that ended and a real failure are finished.
+	nfoWrite := lease.Job.Kind == domain.JobNFOWrite
+	if nfoWrite {
+		if stop, planned := nfoWriteInterruption(err, windowClosed, stopping); stop {
+			outcome = r.stopNFOWrite(serviceCtx, lease, planned)
+			return
+		}
+	}
 	// A planned closure refunds the current claim only after work and monitor
 	// have joined. The repository rechecks persisted cancellation under its lock.
-	if errors.Is(cause, errWindowClosed) && (err == nil || errors.Is(err, context.Canceled)) {
+	if !nfoWrite && windowClosed && (err == nil || errors.Is(err, context.Canceled)) {
 		dbCtx, cancelDB := context.WithTimeout(context.WithoutCancel(serviceCtx), r.options.DBOperationTimeout)
 		defer cancelDB()
 		if err := r.repository.(app.JobPauseRepository).PauseJob(dbCtx, lease); err != nil {
@@ -585,7 +600,7 @@ func (r *Runner) run(serviceCtx context.Context, lease domain.JobLease) {
 		return
 	}
 	// Cleanup survives service cancellation but always has its own short bound.
-	if serviceCtx.Err() != nil && !errors.Is(cause, errCancelRequested) {
+	if !nfoWrite && stopping {
 		dbCtx, cancelDB := context.WithTimeout(context.WithoutCancel(serviceCtx), r.options.DBOperationTimeout)
 		defer cancelDB()
 		if err := r.repository.ReleaseJob(dbCtx, lease); err != nil {
@@ -736,6 +751,10 @@ func (r *Runner) executeInventory(ctx context.Context, lease domain.JobLease) (r
 		if errors.Is(err, domain.ErrNotFound) {
 			return nil, false
 		}
+		if errors.Is(err, domain.ErrScanRestartPending) {
+			// The restart committed part of its cleanup; ask again.
+			continue
+		}
 		if err != nil {
 			return err, true
 		}
@@ -790,6 +809,9 @@ func (r *Runner) executeInventoryConcurrent(ctx context.Context, lease domain.Jo
 				if active == 0 {
 					return nil, false
 				}
+			case errors.Is(err, domain.ErrScanRestartPending):
+				// The restart committed part of its cleanup; ask again.
+				continue
 			case ctx.Err() != nil:
 				fail(outcome{ctx.Err(), false})
 			default:

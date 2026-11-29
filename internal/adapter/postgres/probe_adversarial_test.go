@@ -311,6 +311,7 @@ func TestProbeAdversarialHistoryTrimPreservesActiveSibling(t *testing.T) {
 	f.quota(t, 1, 1)
 	l3, _ := f.begin(t, "trim-new")
 	f.finish(t, l3)
+	f.trimHistory(t)
 	if _, err = f.s.GetJob(f.ctx, f.a, l1.Job.ID); err != domain.ErrNotFound {
 		t.Fatal("terminal history did not trim the oldest parent", err)
 	}

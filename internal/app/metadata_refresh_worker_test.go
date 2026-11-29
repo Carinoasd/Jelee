@@ -103,6 +103,9 @@ func (p *refreshProvider) FindByExternalID(_ context.Context, source, id, langua
 type refreshItems struct {
 	mu    sync.Mutex
 	items map[string]domain.ItemMetadata
+	// settle stands in for the repository's settlement of an accepted
+	// review inside the apply's transaction.
+	settle func(item string, update domain.TMDBMetadataUpdate) error
 }
 
 func (r *refreshItems) ItemMetadata(_ context.Context, _ domain.Actor, item string) (domain.ItemMetadata, error) {
@@ -125,6 +128,14 @@ func (r *refreshItems) ApplyTMDBMetadata(_ context.Context, _ domain.Actor, item
 	v := r.items[item]
 	if v.Revision != expected {
 		return domain.MetadataApplyResult{}, domain.ErrConflict
+	}
+	if update.Review != nil {
+		if r.settle == nil {
+			return domain.MetadataApplyResult{}, domain.ErrInvalid
+		}
+		if err := r.settle(item, update); err != nil {
+			return domain.MetadataApplyResult{}, err
+		}
 	}
 	result := domain.MetadataApplyResult{Applied: []string{}, Skipped: []domain.MetadataFieldSkip{}}
 	for _, f := range update.Fields {
@@ -496,7 +507,15 @@ func (r *refreshReviews) RejectMetadataRefreshReview(_ context.Context, _ domain
 	r.reviews[item] = v
 	return v, nil
 }
-func (r *refreshReviews) ResolveMetadataRefreshReview(_ context.Context, _ domain.Actor, item string, _ int32, _ int64) error {
+
+// settle accepts a pending review the way the apply transaction does:
+// only the version that was read, while it still lists the candidate.
+func (r *refreshReviews) settle(item string, update domain.TMDBMetadataUpdate) error {
+	v, ok := r.reviews[item]
+	if !ok || v.State != domain.MetadataReviewPending || !v.UpdatedAt.Equal(update.Review.UpdatedAt) || v.Resource != update.Resource ||
+		!slices.ContainsFunc(v.Candidates, func(c domain.MetadataRefreshCandidate) bool { return c.ProviderID == update.ProviderID }) {
+		return domain.ErrConflict
+	}
 	r.resolved = append(r.resolved, item)
 	delete(r.reviews, item)
 	return nil
@@ -506,8 +525,10 @@ func TestJobsMetadataRefreshReviewDecisions(t *testing.T) {
 	w := newMetadataWorld(t)
 	w.provider.movie(949, "Heat", "1995-12-15")
 	item := w.add(1, "Movie", "Heat", 1995, "")
+	read := time.Date(2026, 11, 1, 8, 0, 0, 123456000, time.UTC)
 	reviews := &refreshReviews{reviews: map[string]domain.MetadataRefreshReview{item: {ItemID: item, State: domain.MetadataReviewPending, Resource: "movie",
-		Candidates: []domain.MetadataRefreshCandidate{{ProviderID: 949, Title: "Heat"}}}}}
+		Candidates: []domain.MetadataRefreshCandidate{{ProviderID: 949, Title: "Heat"}}, UpdatedAt: read}}}
+	w.items.settle = reviews.settle
 	base, err := NewJobs(jobRepositoryFake{}, jobTestPolicy())
 	if err != nil {
 		t.Fatal(err)
@@ -539,7 +560,7 @@ func TestJobsMetadataRefreshReviewDecisions(t *testing.T) {
 	if err != nil || len(result.Applied) == 0 || len(reviews.resolved) != 1 || w.field(item, "title").ProviderOrigin.ProviderID != 949 {
 		t.Fatal("accept", err, result)
 	}
-	reviews.reviews[item] = domain.MetadataRefreshReview{ItemID: item, State: domain.MetadataReviewPending, Resource: "movie", Candidates: []domain.MetadataRefreshCandidate{{ProviderID: 949}}}
+	reviews.reviews[item] = domain.MetadataRefreshReview{ItemID: item, State: domain.MetadataReviewPending, Resource: "movie", Candidates: []domain.MetadataRefreshCandidate{{ProviderID: 949}}, UpdatedAt: read}
 	if v, err := jobs.RejectMetadataRefreshReview(ctx, refreshActor, item); err != nil || v.State != domain.MetadataReviewRejected {
 		t.Fatal("reject", err)
 	}

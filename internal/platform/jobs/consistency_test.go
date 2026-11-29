@@ -21,11 +21,12 @@ const (
 // consistencyStoreFake is a checker repository with one empty library and
 // the job finish of a consistency_check lease.
 type consistencyStoreFake struct {
-	mu       sync.Mutex
-	startErr error
-	started  []domain.ConsistencyRun
-	finished []string
-	block    chan struct{}
+	mu           sync.Mutex
+	startErr     error
+	started      []domain.ConsistencyRun
+	finishedRuns []domain.ConsistencyRun
+	finished     []string
+	block        chan struct{}
 }
 
 func (f *consistencyStoreFake) ConsistencyLibraries(context.Context, string) ([]domain.ConsistencyLibrary, error) {
@@ -52,9 +53,10 @@ func (f *consistencyStoreFake) StartConsistencyRun(_ context.Context, run domain
 	return run, f.startErr
 }
 
-func (f *consistencyStoreFake) FinishConsistencyRun(_ context.Context, report domain.ConsistencyReport) error {
+func (f *consistencyStoreFake) FinishConsistencyRun(_ context.Context, run domain.ConsistencyRun, report domain.ConsistencyReport) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.finishedRuns = append(f.finishedRuns, run)
 	f.finished = append(f.finished, report.State)
 	return nil
 }
@@ -115,6 +117,11 @@ func TestConsistencyJobRunsTheCheckerUnderTheLease(t *testing.T) {
 	r.run(context.Background(), consistencyLease())
 	if len(store.started) != 1 || store.started[0].Origin != domain.ConsistencyOriginJob || store.started[0].JobID != consistencyJobID || store.started[0].LibraryID != consistencyLibraryID || store.started[0].Mode != domain.ConsistencyModeReport {
 		t.Fatalf("run identity: %+v", store.started)
+	}
+	// P2-1: start and finish carry the job's lease, the repository's fence.
+	lease := consistencyLease()
+	if s := store.started[0]; s.Owner != lease.Owner || s.Generation != lease.Generation || len(store.finishedRuns) != 1 || store.finishedRuns[0].Owner != lease.Owner || store.finishedRuns[0].Generation != lease.Generation {
+		t.Fatalf("run lease: started %+v finished %+v", store.started, store.finishedRuns)
 	}
 	if len(finish.calls) != 1 || finish.calls[0] != [2]string{domain.JobSucceeded, ""} || len(store.finished) != 1 || store.finished[0] != domain.ConsistencyRunCompleted {
 		t.Fatalf("finish: %v report %v", finish.calls, store.finished)

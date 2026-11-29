@@ -108,6 +108,7 @@ func TestNFOExportHistoryTrimKeepsJournaledChildren(t *testing.T) {
 	f.policy.HistoryLimit = 1
 	f.complete(t, "newer-1", []string{"a"}, 0)
 	f.complete(t, "newer-2", []string{"a"}, 0)
+	f.trimHistory(t)
 	if _, err := f.s.GetJob(f.ctx, f.a, job.ID); !errors.Is(err, domain.ErrNotFound) {
 		t.Fatal("history trim kept the expired export job", err)
 	}
@@ -157,6 +158,10 @@ func TestNFOExportHistoryTrimKeepsAnExportWithAnActiveChild(t *testing.T) {
 		if _, err := f.s.Pool.Exec(f.ctx, `UPDATE jobs SET state='cancelled',finished_at=clock_timestamp() WHERE id=$1::uuid`, job.ID); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// The trim passes over the export job: only the older new job goes.
+	if n := f.trimHistory(t); n != 1 {
+		t.Fatal("trimmed jobs", n)
 	}
 	if _, err := f.s.GetJob(f.ctx, f.a, export.ID); err != nil {
 		t.Fatal("the export job of an active child was trimmed", err)

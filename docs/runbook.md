@@ -98,13 +98,13 @@
 
 - **意義**：有執行中的工作持有已過期的租約超過 15 分鐘，表示持有它的 worker 停了而沒有其他 worker 接手（例如所有實例的 `enableJobs` 都關了，或 worker 卡死）。
 - **確認**：`jelee_jobs_shared_expired_running` 依 `kind` 分組看是哪一類工作；`jelee_jobs_shared_running` 與 `jelee_jobs_shared_queued` 是否也停滯；查服務日誌中的 `job_lease_lost`、`scan_unavailable`。
-- **處置**：確認至少一個實例 `JELEE_ENABLE_JOBS=true` 且正常運作；worker 卡住就重啟該實例。下一次領取時過期租約會被回收（重新排隊或依嘗試次數失敗）。`nfo_write` 帶有提交日誌的工作會轉為失敗並由恢復流程處理，見 [NFO 寫回](nfo-write-jobs.md)。
+- **處置**：確認至少一個實例 `JELEE_ENABLE_JOBS=true` 且正常運作；worker 卡住就重啟該實例。下一次領取時過期租約會被回收（重新排隊或依嘗試次數失敗）。`nfo_write` 帶有提交日誌的工作會轉為失敗並由恢復流程處理（恢復迴圈每輪也會先回收過期的 `nfo_write`，工作時段關閉時亦然），見 [NFO 寫回](nfo-write-jobs.md)。服務若是 000116 以前的版本，而每次結束、取消或領取工作都在約 2 秒後失敗、日誌持續出現 `scan_unavailable`，多半是大型工作離開歷史保留窗口造成的佇列卡死：升級到含 000117 的版本即解除，暫時不能升級時的修復 SQL 見[任務 API 的已卡死環境處置](jobs-api.md#已卡死环境的处置)。
 - **回復驗證**：`jelee_jobs_shared_expired_running` 歸 0，佇列繼續前進。
 
 ### JeleeBackgroundJobFailing
 
-- **意義**：某個背景工作（`webhook_delivery`、`watch_stats_aggregation`、`playback_progress_flush`、`subtitle_ocr`、`image_original_sweep`，見[背景工作](jobs-api.md#背景工作)）在所有實例上連續 30 分鐘只有失敗、沒有成功。Webhook 不再送出、觀看統計不再更新，播放進度只留在記憶體（實例重啟會失去），或不再被引用的圖片原圖沒有回收（只會延後回收，不會刪除任何東西）。`image_original_sweep` 每 6 小時才執行一次，一次失敗就可能短暫觸發。`subtitle_ocr` 佇列空時每 5 秒有一次成功的空執行，單一壞檔的失敗不會觸發；觸發時通常是取叢集鎖的資料庫不可用，或 Tesseract 執行環境整體失效。
-- **確認**：`jelee_jobs_background_runs_total` 依 `kind`、`outcome` 看失敗與跳過；服務日誌中該元件的警告：`webhook delivery round failed`、`watch statistics aggregation failed`、`playback progress flush failed`、`subtitle OCR job failed`（`code` 為 `subtitle_ocr_*`）、`image original sweep failed`（`code` 為 `image_original_sweep_failed`：查詢引用的資料庫失敗，或存放區的 `originals/`、`released/` 無法列出），以及 `background_lock_unavailable`（取叢集鎖時資料庫不可用）。`jelee_db_pool_connections_acquired` 是否已滿。只有 `skipped` 增加而沒有失敗時不會觸發：那是另一個實例在跑（叢集單例），或共用配額滿（`jelee_resources_waiting`）。
+- **意義**：某個背景工作（`webhook_delivery`、`watch_stats_aggregation`、`playback_progress_flush`、`subtitle_ocr`、`image_original_sweep`、`job_history_trim`，見[背景工作](jobs-api.md#背景工作)）在所有實例上連續 30 分鐘只有失敗、沒有成功。Webhook 不再送出、觀看統計不再更新，播放進度只留在記憶體（實例重啟會失去），不再被引用的圖片原圖沒有回收（只會延後回收，不會刪除任何東西），或終態工作的歷史不再清理（`jobs` 與盤點表持續長大）。`image_original_sweep` 每 6 小時才執行一次，一次失敗就可能短暫觸發。`subtitle_ocr` 佇列空時每 5 秒有一次成功的空執行，單一壞檔的失敗不會觸發；觸發時通常是取叢集鎖的資料庫不可用，或 Tesseract 執行環境整體失效。
+- **確認**：`jelee_jobs_background_runs_total` 依 `kind`、`outcome` 看失敗與跳過；服務日誌中該元件的警告：`webhook delivery round failed`、`watch statistics aggregation failed`、`playback progress flush failed`、`subtitle OCR job failed`（`code` 為 `subtitle_ocr_*`）、`image original sweep failed`（`code` 為 `image_original_sweep_failed`：查詢引用的資料庫失敗，或存放區的 `originals/`、`released/` 無法列出）、`job history trim failed`（`code=job_history_trim_failed`、`taskId`：單一工作刪除失敗並在 10 分鐘內跳過，本身不會觸發本告警），以及 `background_lock_unavailable`（取叢集鎖時資料庫不可用）。`jelee_db_pool_connections_acquired` 是否已滿。只有 `skipped` 增加而沒有失敗時不會觸發：那是另一個實例在跑（叢集單例），或共用配額滿（`jelee_resources_waiting`）。
 - **處置**：先恢復資料庫連線（池滿就調高 `JELEE_MAX_CONNECTIONS` 或降低工作並行；每個叢集單例工作執行時佔一條連線）；Webhook 的主鑰問題見 [JeleeWebhookDeadLetters](#jeleewebhookdeadletters) 與 [Webhook](webhooks.md)。進度 flush 長期失敗時不要重啟實例，修好資料庫後下一次 flush 會寫入緩衝中的位置。
 - **回復驗證**：`increase(jelee_jobs_background_runs_total{outcome="succeeded"}[15m])` 對該 `kind` 大於 0，告警解除。
 

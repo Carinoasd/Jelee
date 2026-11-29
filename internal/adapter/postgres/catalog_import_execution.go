@@ -141,7 +141,7 @@ func (s *Store) FinishCatalogImport(ctx context.Context, lease domain.JobLease, 
 	if err = auditAccount(ctx, tx, domain.Actor{}, "catalog_import.finished", lease.Job.ID, nil, map[string]any{"state": state, "completed": current.Job.Files}); err != nil {
 		return err
 	}
-	if err = trimJobs(ctx, tx, current.Policy.HistoryLimit); err != nil {
+	if err = sweepJobProbeLeases(ctx, tx); err != nil {
 		return err
 	}
 	return storageError(tx.Commit(ctx))

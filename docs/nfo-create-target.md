@@ -66,7 +66,7 @@
 
 ## 排程
 
-沒有新的排程或設定。create 條目走既有的 `nfo_write` 任務：`POST …/nfo/writes` 准入（庫須 read-only 並開啟寫回權限，否則 409 `nfo_write_disabled`；每庫同時一個活動任務；一批可混合 create 與改寫條目），`enableNFOWrite` 的 runner 依序處理條目，被拒絕的條目（目標出現、範圍改變）立刻以 phase 0 或 phase 3 收尾，其餘繼續，任務最後以 `nfo_write_failed` 失敗；服務關閉或租約到期後由 claim sweep 與恢復迴圈（預設每 5 秒、每輪 4 個任務，不受工作時段限制）續作或回滾，收尾後清理程序（每輪 8 個 token）依持久身分刪除 token 的名稱並釋放預留容量。取消只會移除 token 自己尚未改動的輸出，其餘情況交人工，見上。
+沒有新的排程或設定。create 條目走既有的 `nfo_write` 任務：`POST …/nfo/writes` 准入（庫須 read-only 並開啟寫回權限，否則 409 `nfo_write_disabled`；每庫同時一個活動任務；一批可混合 create 與改寫條目），`enableNFOWrite` 的 runner 依序處理條目，被拒絕的條目（目標出現、範圍改變）立刻以 phase 0 或 phase 3 收尾，其餘繼續，任務最後以 `nfo_write_failed` 失敗；服務關閉或關窗時由 `StopNFOWriteJob` 停止、租約到期後由 claim sweep 或恢復迴圈的過期回收停止，再由恢復迴圈（預設每 5 秒、每輪 4 個任務，不受工作時段限制）續作或回滾，收尾後清理程序（每輪 8 個 token）依持久身分刪除 token 的名稱並釋放預留容量。取消只會移除 token 自己尚未改動的輸出，其餘情況交人工，見上。
 
 ## 降級
 

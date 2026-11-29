@@ -70,31 +70,10 @@ func (s *Store) ClaimJobWithCapabilities(ctx context.Context, owner string, pref
 	if _, err = releaseExpiredProbeLeases(ctx, tx, domain.ProbeSweepMax); err != nil {
 		return domain.JobLease{}, err
 	}
-	_, err = tx.Exec(ctx, `UPDATE jobs SET state=CASE WHEN cancel_requested THEN 'cancelled' WHEN attempts>=max_attempts THEN 'failed' ELSE 'queued' END,error_code=CASE WHEN NOT cancel_requested AND attempts>=max_attempts THEN 'job_attempts_exhausted' ELSE '' END,finished_at=CASE WHEN cancel_requested OR attempts>=max_attempts THEN clock_timestamp() ELSE NULL END,owner=NULL,lease_until=NULL WHERE state='running' AND lease_until<=clock_timestamp() AND kind IN ('inventory_scan','catalog_import','catalog_sync','consistency_check','nfo_apply','nfo_export','image_refresh','metadata_refresh','subtitle_cache_cleanup','backup_reminder','external_metadata_removal')`)
-	if err != nil {
-		return domain.JobLease{}, storageError(err)
-	}
 	// An expired NFO write that holds a commit journal cannot be requeued or
-	// reassigned (schema49). Stop it so a recovery lease can settle its tokens.
-	// Historical schemas without the journal table have nothing to stop.
-	var journaled bool
-	if err = tx.QueryRow(ctx, `SELECT to_regclass('nfo_write_commit_journal') IS NOT NULL`).Scan(&journaled); err != nil {
-		return domain.JobLease{}, storageError(err)
-	}
-	if journaled {
-		if _, err = tx.Exec(ctx, `UPDATE jobs SET state=CASE WHEN cancel_requested THEN 'cancelled' ELSE 'failed' END,error_code=CASE WHEN cancel_requested THEN '' ELSE 'job_timeout' END,finished_at=clock_timestamp(),owner=NULL,lease_until=NULL WHERE state='running' AND lease_until<=clock_timestamp() AND kind='nfo_write' AND EXISTS(SELECT 1 FROM nfo_write_commit_journal w WHERE w.job_id=jobs.id)`); err != nil {
-			return domain.JobLease{}, storageError(err)
-		}
-		// Without a journal nothing touched the filesystem: retry as other kinds do.
-		if _, err = tx.Exec(ctx, `UPDATE jobs SET state=CASE WHEN cancel_requested THEN 'cancelled' WHEN attempts>=max_attempts THEN 'failed' ELSE 'queued' END,error_code=CASE WHEN NOT cancel_requested AND attempts>=max_attempts THEN 'job_attempts_exhausted' ELSE '' END,finished_at=CASE WHEN cancel_requested OR attempts>=max_attempts THEN clock_timestamp() ELSE NULL END,owner=NULL,lease_until=NULL WHERE state='running' AND lease_until<=clock_timestamp() AND kind='nfo_write' AND NOT EXISTS(SELECT 1 FROM nfo_write_commit_journal w WHERE w.job_id=jobs.id)`); err != nil {
-			return domain.JobLease{}, storageError(err)
-		}
-	}
-	var retention int
-	if err = tx.QueryRow(ctx, `SELECT COALESCE(min(history_limit),1) FROM jobs`).Scan(&retention); err != nil {
-		return domain.JobLease{}, storageError(err)
-	}
-	if err = trimJobs(ctx, tx, retention); err != nil {
+	// reassigned (schema49); the sweep stops it so a recovery lease can settle
+	// its tokens. Ended jobs are recorded and an ended export settles its child.
+	if _, err = sweepExpiredJobs(ctx, tx, s.webhooksOn(), "", jobExpirySweepMax); err != nil {
 		return domain.JobLease{}, err
 	}
 	priority := domain.JobPriorityManual
@@ -126,9 +105,6 @@ func (s *Store) ClaimJobWithCapabilities(ctx context.Context, owner string, pref
 			map[string]any{"jobId": l.Job.ID, "priority": l.Job.Priority}); err != nil {
 			return domain.JobLease{}, err
 		}
-	}
-	if err = trimJobs(ctx, tx, l.Policy.HistoryLimit); err != nil {
-		return l, err
 	}
 	return l, storageError(tx.Commit(ctx))
 }
@@ -188,16 +164,63 @@ func (s *Store) releaseJob(ctx context.Context, l domain.JobLease, planned bool)
 	if err = releaseParentProbeLeases(ctx, tx, l.Job.ID); err != nil {
 		return err
 	}
-	err = guardedJobUpdate(ctx, tx, l, `UPDATE jobs SET state=CASE WHEN cancel_requested THEN 'cancelled' WHEN NOT $2 AND attempts>=max_attempts THEN 'failed' ELSE 'queued' END,error_code=CASE WHEN NOT cancel_requested AND NOT $2 AND attempts>=max_attempts THEN 'job_attempts_exhausted' ELSE '' END,finished_at=CASE WHEN cancel_requested OR (NOT $2 AND attempts>=max_attempts) THEN clock_timestamp() ELSE NULL END,attempts=CASE WHEN $2 AND NOT cancel_requested THEN GREATEST(attempts-1,0) ELSE attempts END,owner=NULL,lease_until=NULL WHERE id=$1::uuid`, l.Job.ID, planned)
+	// A release that ends the job bypasses the kind's own finish: an export
+	// still settles its child (or waits in the queue for it), and the end is
+	// recorded. fencedJob locked the row, so these are the flags the update sees.
+	state, code := endedJobOutcome(current, planned)
+	if current.Job.Kind == domain.JobNFOExport && state != domain.JobQueued {
+		if state, err = endNFOExport(ctx, tx, l.Job.ID, state); err != nil {
+			return err
+		}
+		if state == domain.JobQueued {
+			code = ""
+		}
+	}
+	err = guardedJobUpdate(ctx, tx, l, `UPDATE jobs SET state=$2,error_code=$3,finished_at=CASE WHEN $2='queued' THEN NULL ELSE clock_timestamp() END,attempts=CASE WHEN $4 AND NOT cancel_requested THEN GREATEST(attempts-1,0) ELSE attempts END,owner=NULL,lease_until=NULL WHERE id=$1::uuid`, l.Job.ID, state, code, planned)
 	if err != nil {
 		return err
 	}
-	if err = trimJobs(ctx, tx, current.Policy.HistoryLimit); err != nil {
+	if state != domain.JobQueued {
+		if err = recordJobEnded(ctx, tx, s.webhooksOn(), current.Job, state, code, endedJobReason(planned)); err != nil {
+			return err
+		}
+	}
+	if err = sweepJobProbeLeases(ctx, tx); err != nil {
 		return err
 	}
 	return storageError(tx.Commit(ctx))
 }
+
+// scanRestartRows bounds the earlier-observation rows (inventory, then
+// unvisited child directories, then ignore exclusions) that one directory
+// request removes while it restarts an interrupted directory. Every request
+// is one transaction: a restart that needs more commits this batch and
+// returns domain.ErrScanRestartPending, and the worker asks again at once.
+// A request costs one batch however many rows the directory holds, so a huge
+// directory takes more requests rather than a longer one that outlasts the
+// worker's per-request database bound.
+const scanRestartRows = 20000
+
+// restartExtra removes at most limit rows of another per-directory
+// observation of d (the ignore exclusions) and reports how many it removed.
+type restartExtra func(ctx context.Context, tx pgx.Tx, l domain.JobLease, d domain.ScanDirectory, limit int64) (int64, error)
+
+// restartBatch is the row budget of one restart transaction.
+func (s *Store) restartBatch() int64 {
+	if s.restartRows > 0 {
+		return s.restartRows
+	}
+	return scanRestartRows
+}
+
 func (s *Store) NextScanDirectory(ctx context.Context, l domain.JobLease) (domain.ScanDirectory, error) {
+	return s.restartScanDirectory(ctx, l, false)
+}
+
+// restartScanDirectory is the transaction of NextScanDirectory (exclusive
+// false) and ClaimScanDirectory (exclusive true). It commits a pending
+// restart's batch too.
+func (s *Store) restartScanDirectory(ctx context.Context, l domain.JobLease, exclusive bool) (domain.ScanDirectory, error) {
 	tx, err := s.jobTransaction(ctx)
 	if err != nil {
 		return domain.ScanDirectory{}, err
@@ -213,11 +236,15 @@ func (s *Store) NextScanDirectory(ctx context.Context, l domain.JobLease) (domai
 	if err = requireInventoryPhase(ctx, tx, l.Job.ID); err != nil {
 		return domain.ScanDirectory{}, err
 	}
-	d, err := nextScanDirectory(ctx, tx, current)
-	if err != nil {
+	d, err := claimScanDirectory(ctx, tx, current, exclusive, s.restartBatch(), nil)
+	if err != nil && !errors.Is(err, domain.ErrScanRestartPending) {
 		return d, err
 	}
-	return d, storageError(tx.Commit(ctx))
+	// A pending restart keeps the rows it removed.
+	if e := tx.Commit(ctx); e != nil {
+		return domain.ScanDirectory{}, storageError(e)
+	}
+	return d, err
 }
 
 // ClaimScanDirectory hands one ready directory to one concurrent scan slot of
@@ -226,30 +253,7 @@ func (s *Store) NextScanDirectory(ctx context.Context, l domain.JobLease) (domai
 // generation are void: such a directory restarts from its beginning. NotFound
 // means no directory is ready now; unfinished claims may still add children.
 func (s *Store) ClaimScanDirectory(ctx context.Context, l domain.JobLease) (domain.ScanDirectory, error) {
-	tx, err := s.jobTransaction(ctx)
-	if err != nil {
-		return domain.ScanDirectory{}, err
-	}
-	defer tx.Rollback(ctx)
-	current, err := fencedJob(ctx, tx, l)
-	if err != nil {
-		return domain.ScanDirectory{}, err
-	}
-	if current.Job.CancelRequested {
-		return domain.ScanDirectory{}, context.Canceled
-	}
-	if err = requireInventoryPhase(ctx, tx, l.Job.ID); err != nil {
-		return domain.ScanDirectory{}, err
-	}
-	d, err := claimScanDirectory(ctx, tx, current, true)
-	if err != nil {
-		return d, err
-	}
-	return d, storageError(tx.Commit(ctx))
-}
-
-func nextScanDirectory(ctx context.Context, tx pgx.Tx, current domain.JobLease) (domain.ScanDirectory, error) {
-	return claimScanDirectory(ctx, tx, current, false)
+	return s.restartScanDirectory(ctx, l, true)
 }
 
 // directoryClaimsAvailable reports whether the catalog-sync migration's claim
@@ -261,7 +265,12 @@ func directoryClaimsAvailable(ctx context.Context, tx pgx.Tx) (bool, error) {
 	return available, storageError(err)
 }
 
-func claimScanDirectory(ctx context.Context, tx pgx.Tx, current domain.JobLease, exclusive bool) (domain.ScanDirectory, error) {
+// claimScanDirectory selects the next ready directory and restarts it: it
+// removes at most limit rows of its earlier observation and, when that leaves
+// nothing, claims it. domain.ErrScanRestartPending means the budget ran out
+// first: the removed rows and the matching counters are written, nothing is
+// claimed, and the caller commits them and returns the error.
+func claimScanDirectory(ctx context.Context, tx pgx.Tx, current domain.JobLease, exclusive bool, limit int64, extra restartExtra) (domain.ScanDirectory, error) {
 	l := current
 	var d domain.ScanDirectory
 	claims, err := directoryClaimsAvailable(ctx, tx)
@@ -284,27 +293,54 @@ func claimScanDirectory(ctx context.Context, tx pgx.Tx, current domain.JobLease,
 	// Restart a directory from its beginning. Remove its incomplete observation,
 	// including children never visited while their parent was unfinished. This
 	// avoids keeping files that disappeared between attempts. Completed siblings
-	// remain durable and are not scanned again.
-	var files, bytes int64
-	if err = tx.QueryRow(ctx, `SELECT count(*),COALESCE(sum(size),0)::bigint FROM job_inventory WHERE job_id=$1::uuid AND root_id=$2::uuid AND parent_path=$3`, l.Job.ID, d.RootID, d.Path).Scan(&files, &bytes); err != nil {
+	// remain durable and are not scanned again. The counts come from the rows
+	// really removed, at most limit of them in this transaction.
+	var files, bytes, dirs int64
+	if err = tx.QueryRow(ctx, `WITH gone AS (DELETE FROM job_inventory WHERE id IN (SELECT id FROM job_inventory WHERE job_id=$1::uuid AND root_id=$2::uuid AND parent_path=$3 LIMIT $4) RETURNING size) SELECT count(*),COALESCE(sum(size),0)::bigint FROM gone`, l.Job.ID, d.RootID, d.Path, limit).Scan(&files, &bytes); err != nil {
 		return d, storageError(err)
 	}
-	if _, err = tx.Exec(ctx, `DELETE FROM job_inventory WHERE job_id=$1::uuid AND root_id=$2::uuid AND parent_path=$3`, l.Job.ID, d.RootID, d.Path); err != nil {
-		return d, storageError(err)
+	removed := files
+	if removed < limit {
+		// Unvisited children were never scanned: nothing cascades below them.
+		tag, err := tx.Exec(ctx, `DELETE FROM job_directories WHERE (job_id,root_id,path) IN (SELECT job_id,root_id,path FROM job_directories WHERE job_id=$1::uuid AND root_id=$2::uuid AND parent_path=$3 AND NOT done LIMIT $4)`, l.Job.ID, d.RootID, d.Path, limit-removed)
+		if err != nil {
+			return d, storageError(err)
+		}
+		dirs = tag.RowsAffected()
+		removed += dirs
 	}
-	tag, err := tx.Exec(ctx, `DELETE FROM job_directories WHERE job_id=$1::uuid AND root_id=$2::uuid AND parent_path=$3 AND NOT done`, l.Job.ID, d.RootID, d.Path)
-	if err != nil {
-		return d, storageError(err)
+	if extra != nil && removed < limit {
+		n, err := extra(ctx, tx, l, d, limit-removed)
+		if err != nil {
+			return d, err
+		}
+		removed += n
 	}
-	if claims {
+	pending := removed >= limit
+	if claims && !pending {
 		if err = tx.QueryRow(ctx, `UPDATE job_directories SET claim_generation=$4,claim_token=gen_random_uuid() WHERE job_id=$1::uuid AND root_id=$2::uuid AND path=$3 RETURNING claim_token::text`, l.Job.ID, d.RootID, d.Path, l.Generation).Scan(&d.ClaimToken); err != nil {
 			return d, storageError(err)
 		}
 	}
-	if err = guardedJobUpdate(ctx, tx, l, `UPDATE jobs SET files=files-$2,bytes=bytes-$3,directory_total=directory_total-$4 WHERE id=$1::uuid`, l.Job.ID, files, bytes, tag.RowsAffected()); err != nil {
+	if err = guardedJobUpdate(ctx, tx, l, `UPDATE jobs SET files=files-$2,bytes=bytes-$3,directory_total=directory_total-$4 WHERE id=$1::uuid`, l.Job.ID, files, bytes, dirs); err != nil {
 		return d, err
 	}
+	if pending {
+		return domain.ScanDirectory{}, domain.ErrScanRestartPending
+	}
 	return d, nil
+}
+
+// restartExclusions is the restartExtra of an ignore scan's exclusion table
+// (job_ignore_exclusions or job_ignore_family_exclusions): the removed rows
+// leave the scan's exclusion counters too.
+func restartExclusions(table string) restartExtra {
+	query := `WITH removed AS (DELETE FROM ` + table + ` WHERE (job_id,root_id,path) IN (SELECT job_id,root_id,path FROM ` + table + ` WHERE job_id=$1::uuid AND root_id=$2::uuid AND parent_path=$3 LIMIT $4) RETURNING kind),counts AS (SELECT count(*) FILTER(WHERE kind<>'directory') f,count(*) FILTER(WHERE kind='directory') d FROM removed),state AS (UPDATE job_ignore_scan_state SET excluded_files=excluded_files-counts.f,excluded_directories=excluded_directories-counts.d FROM counts WHERE job_id=$1::uuid) SELECT f+d FROM counts`
+	return func(ctx context.Context, tx pgx.Tx, l domain.JobLease, d domain.ScanDirectory, limit int64) (int64, error) {
+		var n int64
+		err := tx.QueryRow(ctx, query, l.Job.ID, d.RootID, d.Path, limit).Scan(&n)
+		return n, storageError(err)
+	}
 }
 func validScanPath(value string, root bool) bool {
 	if value == "." {
@@ -653,7 +689,7 @@ func (s *Store) FinishJob(ctx context.Context, l domain.JobLease, state, code st
 			return err
 		}
 	}
-	if err = trimJobs(ctx, tx, current.Policy.HistoryLimit); err != nil {
+	if err = sweepJobProbeLeases(ctx, tx); err != nil {
 		return err
 	}
 	if err = guardInventoryFinish(ctx, tx, current, epoch, state == domain.JobSucceeded); err != nil {

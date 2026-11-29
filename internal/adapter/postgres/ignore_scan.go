@@ -77,6 +77,8 @@ func validIgnoreScanBatch(d domain.ScanDirectory, b domain.IgnoreScanBatch) bool
 
 // NextIgnoreScanDirectory restarts only the incomplete directory's inventory
 // and exclusion observations. Previously accepted source proofs remain pinned.
+// A large restart removes one bounded batch per call, which it commits, and
+// returns domain.ErrScanRestartPending until nothing is left.
 func (s *Store) NextIgnoreScanDirectory(ctx context.Context, l domain.JobLease) (domain.ScanDirectory, error) {
 	tx, err := s.jobTransaction(ctx)
 	if err != nil {
@@ -90,18 +92,14 @@ func (s *Store) NextIgnoreScanDirectory(ctx context.Context, l domain.JobLease) 
 	if err = requireIgnoreScanPhase(ctx, tx, l.Job.ID); err != nil {
 		return domain.ScanDirectory{}, err
 	}
-	d, err := nextScanDirectory(ctx, tx, current)
-	if err != nil {
+	d, err := claimScanDirectory(ctx, tx, current, false, s.restartBatch(), restartExclusions("job_ignore_exclusions"))
+	if err != nil && !errors.Is(err, domain.ErrScanRestartPending) {
 		return domain.ScanDirectory{}, err
 	}
-	_, err = tx.Exec(ctx, `WITH removed AS (DELETE FROM job_ignore_exclusions WHERE job_id=$1::uuid AND root_id=$2::uuid AND parent_path=$3 RETURNING kind),counts AS(SELECT count(*) FILTER(WHERE kind<>'directory') f,count(*) FILTER(WHERE kind='directory') d FROM removed) UPDATE job_ignore_scan_state SET excluded_files=excluded_files-counts.f,excluded_directories=excluded_directories-counts.d FROM counts WHERE job_id=$1::uuid`, l.Job.ID, d.RootID, d.Path)
-	if err != nil {
-		return domain.ScanDirectory{}, storageError(err)
+	if e := commitIgnoreManifest(ctx, tx, current, epoch); e != nil {
+		return domain.ScanDirectory{}, e
 	}
-	if err = commitIgnoreManifest(ctx, tx, current, epoch); err != nil {
-		return domain.ScanDirectory{}, err
-	}
-	return d, nil
+	return d, err
 }
 
 // SaveIgnoreScanBatch atomically binds the native held-directory identity and

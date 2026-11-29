@@ -295,14 +295,18 @@ type ConsistencyReport struct {
 	Limits     ConsistencyLimits          `json:"limits"`
 }
 
-// ConsistencyRun is the persisted identity of a run.
+// ConsistencyRun is the persisted identity of a run. Owner and Generation
+// are the job lease a job run is written under: the run row is started and
+// finished only while that lease is current. A command-line run has none.
 type ConsistencyRun struct {
-	ID        string
-	JobID     string
-	LibraryID string
-	Origin    string
-	Mode      string
-	StartedAt time.Time
+	ID         string
+	JobID      string
+	LibraryID  string
+	Origin     string
+	Mode       string
+	Owner      string
+	Generation int64
+	StartedAt  time.Time
 }
 
 // ConsistencyFixResult counts one repair batch.

@@ -55,7 +55,7 @@ func (s *consistencyStoreStub) StartConsistencyRun(_ context.Context, run domain
 	return run, nil
 }
 
-func (s *consistencyStoreStub) FinishConsistencyRun(_ context.Context, report domain.ConsistencyReport) error {
+func (s *consistencyStoreStub) FinishConsistencyRun(_ context.Context, _ domain.ConsistencyRun, report domain.ConsistencyReport) error {
 	s.finished = append(s.finished, report)
 	return nil
 }

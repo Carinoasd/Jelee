@@ -81,7 +81,7 @@ func (s *Store) SubmitCatalogImport(ctx context.Context, actor domain.Actor, sou
 			return domain.Job{}, false, storageError(err)
 		}
 	}
-	if err = trimJobs(ctx, tx, policy.HistoryLimit); err != nil {
+	if err = sweepJobProbeLeases(ctx, tx); err != nil {
 		return domain.Job{}, false, err
 	}
 	if err = auditAccount(ctx, tx, actor, "catalog_import.submitted", job.ID, nil, map[string]any{"sourceJobId": sourceJob, "total": len(items)}); err != nil {

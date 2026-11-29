@@ -114,7 +114,7 @@ func (s *Store) finishKindJob(ctx context.Context, l domain.JobLease, kind, fail
 			return err
 		}
 	}
-	if err = trimJobs(ctx, tx, current.Policy.HistoryLimit); err != nil {
+	if err = sweepJobProbeLeases(ctx, tx); err != nil {
 		return err
 	}
 	return storageError(tx.Commit(ctx))
@@ -171,7 +171,7 @@ func (s *Store) SubmitSubtitleCacheCleanupJob(ctx context.Context, actor domain.
 	if _, err = tx.Exec(ctx, `INSERT INTO subtitle_cache_cleanup_job_state(job_id,max_idle_days,updated_at) VALUES($1::uuid,$2,clock_timestamp())`, job.ID, maxIdleDays); err != nil {
 		return domain.Job{}, false, storageError(err)
 	}
-	if err = trimJobs(ctx, tx, policy.HistoryLimit); err != nil {
+	if err = sweepJobProbeLeases(ctx, tx); err != nil {
 		return domain.Job{}, false, err
 	}
 	if err = auditAccount(ctx, tx, actor, "subtitle_cache_cleanup.submitted", job.ID, nil, map[string]any{"anchorLibraryId": library, "priority": priority, "maxIdleDays": maxIdleDays}); err != nil {
@@ -382,7 +382,7 @@ func (s *Store) SubmitBackupReminderJob(ctx context.Context, actor domain.Actor,
 	if err != nil {
 		return domain.Job{}, false, err
 	}
-	if err = trimJobs(ctx, tx, policy.HistoryLimit); err != nil {
+	if err = sweepJobProbeLeases(ctx, tx); err != nil {
 		return domain.Job{}, false, err
 	}
 	if err = auditAccount(ctx, tx, actor, "backup_reminder.submitted", job.ID, nil, map[string]any{"anchorLibraryId": library, "priority": priority, "thresholdDays": days}); err != nil {
@@ -574,7 +574,7 @@ func (s *Store) SubmitExternalMetadataRemovalJob(ctx context.Context, actor doma
 	if _, err = tx.Exec(ctx, `INSERT INTO external_metadata_removal_job_state(job_id,library_id,drop_rejected_reviews,updated_at) VALUES($1::uuid,$2::uuid,$3,clock_timestamp())`, job.ID, library, input.DropRejectedReviews); err != nil {
 		return domain.Job{}, false, storageError(err)
 	}
-	if err = trimJobs(ctx, tx, policy.HistoryLimit); err != nil {
+	if err = sweepJobProbeLeases(ctx, tx); err != nil {
 		return domain.Job{}, false, err
 	}
 	if err = auditAccount(ctx, tx, actor, "external_metadata_removal.submitted", job.ID, nil, map[string]any{"libraryId": library, "priority": input.Priority, "confirmed": true, "dropRejectedReviews": input.DropRejectedReviews, "candidates": total}); err != nil {

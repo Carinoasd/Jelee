@@ -93,15 +93,31 @@ An expired or replaced owner cannot checkpoint, complete or release the job.
 | Persistent cancellation from heartbeat or directory persistence | Cancel scanning; join heartbeat; finish as `cancelled` with a fresh bounded context. |
 | Cancellation arrives during completion | On completion conflict, confirm the flag and valid lease once, then finish as `cancelled`. |
 | Heartbeat fails or lease is lost | Cancel scanning, join heartbeat and leave recovery to the repository; never claim successful completion or retry persistence with an old lease. |
-| Service stops | Cancel and join scanning/heartbeat, then release the valid lease to the queue while retaining checkpoints. A persisted cancellation is completed as cancelled by the repository. |
+| Work window closes | Cancel and join, then refund the claim with `PauseJob`, keeping checkpoints; a real failure that raced the closure still fails. An export step that yielded still yields. An `nfo_write` run uses `StopNFOWriteJob` instead, because the generic pause refuses the kind: without a commit journal it is requeued the same way; with one it stops as `failed`/`job_timeout` for recovery (`cancelled` when cancellation was requested, `succeeded` when every entry was already replaced). |
+| Service stops | Cancel and join scanning/heartbeat, then release the valid lease to the queue while retaining checkpoints. A persisted cancellation is completed as cancelled by the repository. An export step that yielded still yields. An `nfo_write` run is stopped with `StopNFOWriteJob`, because the generic release refuses the kind. |
 | Maximum runtime expires | Finish as `failed` with `job_timeout`; do not compare missing entries. |
 | Scanner returns an error | Finish with a safe code; do not compare missing entries. |
+| A directory request returns `ErrScanRestartPending` | Ask for the next directory again at once: the restart already committed part of its cleanup. It is not a failure. |
 
 The repository resumes completed directory checkpoints. An interrupted directory
 is restarted with its partial rows cleared, so a file that disappeared before
 recovery is not retained merely because an earlier partial batch saw it.
+Clearing is bounded: one directory request is one transaction that removes at
+most 20000 rows of the earlier observation (inventory, then unvisited child
+directories, then ignore exclusions). While rows remain, the repository commits
+that batch and returns `domain.ErrScanRestartPending`; the sequential loop, the
+concurrent slots and the ignore and family-ignore loops ask again at once, each
+request under its own `DBOperationTimeout`. The work of one request does not
+grow with the directory, so a huge directory resumes in as many short requests
+as it has batches, instead of in one request that outlasts its bound and fails
+the scan with `scan_unavailable`.
 Recovery is bounded by the attempt policy. Persistence errors during completion
-or release are logged safely and left to lease recovery.
+or release are logged safely and left to lease recovery. A job that lease
+recovery or a generic release ends instead of its kind's own finish
+(cancellation requested, or an unplanned end of the last attempt) is recorded
+with a `job.finished` audit row whose `reason` is `lease_expired`, `paused` or
+`released`; a failed inventory scan also raises `scan.failed`, and an export
+job settles its child write job as its own finish does.
 
 Cancellation is checked at filesystem and callback boundaries. The scanner closes
 its active directory handle when cancelled. A network filesystem's blocked open

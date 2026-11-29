@@ -133,6 +133,49 @@ func TestNFOExportLocalCancellationBeatsAYield(t *testing.T) {
 	}
 }
 
+// nfoExportPauseStages adds the planned pause a runner with a work window
+// requires to the scan repository of nfoExportRunner.
+type nfoExportPauseStages struct {
+	claimStagesFake
+	pauses int
+}
+
+func (f *nfoExportPauseStages) PauseJob(context.Context, domain.JobLease) error {
+	f.pauses++
+	return nil
+}
+
+// A window closure or a shutdown that raced a yield does not undo the step
+// that submitted the child: the job yields and is not finished or released.
+func TestNFOExportYieldThatRacedAnInterruptionStillYields(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		window bool
+	}{{"window closed", true}, {"service stopping", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &nfoExportRepoFake{}
+			service, stop := context.WithCancel(context.Background())
+			defer stop()
+			r := nfoExportRunner(t, func(ctx context.Context, _ domain.JobLease) error {
+				if !tc.window {
+					stop()
+				}
+				<-ctx.Done()
+				// The step had already submitted its child when it saw the stop.
+				return app.ErrNFOExportYield
+			}, repo, nil)
+			stages := &nfoExportPauseStages{claimStagesFake: r.repository.(claimStagesFake)}
+			if tc.window {
+				r.repository, r.options.Window = stages, &switchWindow{}
+			}
+			r.run(service, nfoExportLease())
+			if repo.yields != 1 || len(repo.finished) != 0 || stages.pauses != 0 {
+				t.Fatalf("yields=%d finished=%v pauses=%d", repo.yields, repo.finished, stages.pauses)
+			}
+		})
+	}
+}
+
 func TestNFOExportClaimAdvertisesTheExporterOnlyWhenConfigured(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

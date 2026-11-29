@@ -523,6 +523,9 @@ func newWithLifetime(cfg config.Config, logger *slog.Logger, lifetime *lifetime)
 			if err != nil {
 				return nil, err
 			}
+			if err = lifetime.registerHistoryTrim(store, budget, p.HistoryLimit); err != nil {
+				return nil, err
+			}
 			watchOptions := scan.DefaultWatchOptions()
 			watchOptions.Budget = budget
 			observer, err := scan.NewDirectoryWatcher(watchOptions)
