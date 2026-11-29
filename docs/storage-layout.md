@@ -20,7 +20,7 @@
 | NFO 缓存 | 数据库 `nfo_cache` 等 | NFO worker | TTL 与 quota | 可删，会重新读取 |
 | 图片内存缓存 | 进程内存 | 图片处理器 | LRU 与 TTL | 重启即清空 |
 | 图片暂存 | `JELEE_IMAGE_TEMP_ROOT/image-…partial` | 图片请求 | 请求结束时删除；启动清扫 | 停机时可删 |
-| 图片持久存放区 | `JELEE_IMAGE_STORE_ROOT` | 图片上传、远程抓取、内嵌封面与章节图（原图）；图片请求（变体）；设置后由 runtime 启动时打开 | 变体按 LRU 与数据库索引淘汰，修复动作 `image-variants` 整体作废旧世代；原图只由引用回收处理（后台工作 `image_original_sweep`：无引用 24 小时后移到 `released/`，再过 7 天删除） | `originals/`、`released/` **不可删除**（唯一副本，必须备份）；`variants/`、`tmp/` 停机时可删。见 [图片](#图片)与[图片资产](image-assets.md) |
+| 图片持久存放区 | `JELEE_IMAGE_STORE_ROOT` | 图片上传、远程抓取、内嵌封面与章节图（原图）；图片请求（变体）；设置后由 runtime 启动时打开 | 变体按 LRU 与数据库索引淘汰，修复动作 `image-variants` 整体作废旧世代；原图只由引用回收处理（后台工作 `image_original_sweep`，每 6 小时一次：没有引用、且 24 小时内没有写入或认领的原图在下一次回收移到 `released/`，移入 7 天后仍无引用才删除） | `originals/`、`released/` **不可删除**（唯一副本，必须备份）；`variants/`、`tmp/` 停机时可删。见 [图片](#图片)与[图片资产](image-assets.md) |
 | 日志文件 | `JELEE_LOG_FILE` 及同目录的轮转备份（文件 0600、目录 0700） | 日志路由（`JELEE_LOG_OUTPUT=file` 或 `both` 时） | 按大小／时间轮转，保留 `JELEE_LOG_MAX_BACKUPS` 个 | 可删；`jelee-cli diag export` 只读当前文件，见[日志](logging.md) |
 | 崩溃归档 | `JELEE_LOG_CRASH_DIR`，默认日志文件目录下的 `crash/`：`crash-<时间>.log` 报告与本进程的 `pending-<时间>-<pid>.raw`（文件 0600、目录 0700） | `jelee` 服务器（G46.3） | 只保留最新 `JELEE_LOG_CRASH_KEEP`（默认 20）份报告；pending 文件正常停止时删除、崩溃后下次启动转成报告 | 可删；报告已遮罩，pending 文件是 Go 运行时的原始崩溃输出，见[日志](logging.md#崩溃日志与堆栈归档g463) |
 | 外部工具暂存 | `$TMPDIR/jelee-service-*`、`$TMPDIR/jelee-probe-check-*` | probe／ignore／mkv 服务 | 服务关闭时删除；启动清扫 | 停机时可删 |
