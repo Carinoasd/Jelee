@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -191,6 +192,11 @@ func TestImageAssetsRuntimePostgresIntegration(t *testing.T) {
 	}
 	if err := application.Start(ctx); err != nil {
 		t.Fatal("start asset runtime", err)
+	}
+	// With a store, its reference-driven reclamation of originals is on the
+	// background lane (G40.5, G41.1).
+	if life.background == nil || !slices.Contains(life.background.Kinds(), domain.JobImageOriginalSweep) {
+		t.Fatal("the image original sweep is not on the background lane")
 	}
 	stopped := false
 	stop := func() {

@@ -37,8 +37,9 @@ const backgroundLockTimeout = 5 * time.Second
 
 // Background is the job executor's lane for recurring background jobs
 // (G41.1): webhook delivery, the watch statistics roll-up, the playback
-// progress flush and subtitle OCR. It owns one goroutine per registered kind for the service
-// lifetime; app.RunBackground paces it. Every run is admitted first: a
+// progress flush, subtitle OCR and the image store's original sweep. It owns
+// one goroutine per registered kind for the service lifetime;
+// app.RunBackground paces it. Every run is admitted first: a
 // cluster-wide kind takes its database advisory lock (another instance
 // running it skips the run), a kind with a work class takes one permit of
 // the shared budget for the run (a full budget skips it). Waits, durations

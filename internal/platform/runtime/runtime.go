@@ -219,6 +219,16 @@ func newWithLifetime(cfg config.Config, logger *slog.Logger, lifetime *lifetime)
 				}
 				return nil, err
 			}
+			// With a store, the reference-driven reclamation of its originals
+			// runs on the background lane, which joins it before the store
+			// and the pool close.
+			if err := lifetime.registerImageOriginalSweep(store, budget, processor); err != nil {
+				_ = processor.Shutdown(context.Background())
+				if pictures != nil {
+					_ = pictures.Close(context.Background())
+				}
+				return nil, err
+			}
 			// The store closes after the processor: held responses and the
 			// eviction pass may still use it until Shutdown returns.
 			lifetime.closeImages = func(ctx context.Context) error {
@@ -710,8 +720,8 @@ type lifetime struct {
 	// background lane and it is flushed once more after HTTP has drained
 	// (G23.2).
 	progress *app.Progress
-	// background is the job executor's lane for webhook delivery, the
-	// watch statistics roll-up and the progress flush (G41.1).
+	// background is the job executor's lane for the recurring background
+	// jobs of domain.BackgroundJobKinds (G41.1).
 	background *jobworker.Background
 	// audit purges expired audit rows (G46.9); auditDone joins it.
 	audit     *app.AuditJanitor
