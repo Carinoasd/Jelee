@@ -328,24 +328,25 @@ func (s *Store) RejectMetadataRefreshReview(ctx context.Context, actor domain.Ac
 	return v, storageError(tx.Commit(ctx))
 }
 
-// ResolveMetadataRefreshReview implements app.MetadataRefreshJobRepository:
-// the chosen candidate was applied, so the pending review goes away.
-func (s *Store) ResolveMetadataRefreshReview(ctx context.Context, actor domain.Actor, item string, provider int32, revision int64) error {
-	if ctx == nil || !domain.ValidID(item) || provider <= 0 || revision < 1 {
-		return domain.ErrInvalid
+// acceptMetadataRefreshReview settles the review a TMDB apply accepts, in
+// the apply's transaction: the review goes away only while it is still
+// pending, still the version the accept read and still lists the provider
+// ID. A review rejected, replaced or removed meanwhile is domain.ErrConflict
+// and the caller rolls back the metadata it wrote. Without a claim the
+// apply is a manual or automatic one and nothing happens here.
+func acceptMetadataRefreshReview(ctx context.Context, tx pgx.Tx, actor domain.Actor, item string, update domain.TMDBMetadataUpdate, revision int64) error {
+	if update.Review == nil {
+		return nil
 	}
-	tx, err := s.authorizedJobs(ctx, actor)
+	tag, err := tx.Exec(ctx, `DELETE FROM metadata_refresh_reviews WHERE item_id=$1::uuid AND state='pending' AND resource=$2 AND updated_at=$3
+ AND candidates @> jsonb_build_array(jsonb_build_object('providerId',$4::integer))`, item, update.Resource, update.Review.UpdatedAt, update.ProviderID)
 	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if _, err = tx.Exec(ctx, `DELETE FROM metadata_refresh_reviews WHERE item_id=$1::uuid AND state='pending'`, item); err != nil {
 		return storageError(err)
 	}
-	if err = auditAccount(ctx, tx, actor, "metadata_refresh.review_accepted", item, nil, map[string]any{"providerId": provider, "revision": revision}); err != nil {
-		return err
+	if tag.RowsAffected() != 1 {
+		return domain.ErrConflict
 	}
-	return storageError(tx.Commit(ctx))
+	return auditAccount(ctx, tx, actor, "metadata_refresh.review_accepted", item, nil, map[string]any{"providerId": update.ProviderID, "revision": revision})
 }
 
 // fencedMetadataRefresh fences the lease and requires a metadata_refresh job.

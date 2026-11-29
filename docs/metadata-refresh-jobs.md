@@ -87,7 +87,7 @@ Content-Type: application/json
 
 ## 套用規則（G14.6）
 
-自動套用與待確認的「接受」都呼叫同一個 `Metadata.ApplyTMDB`（`confirmed=true`、`replaceExistingTitle=false`、帶讀到的版本號），與管理員手動套用完全相同：
+自動套用與待確認的「接受」都走同一個 `Metadata.ApplyTMDB` 套用流程（`confirmed=true`、`replaceExistingTitle=false`、帶讀到的版本號；接受另帶上讀到的待確認版本，見下文〈待確認佇列〉），與管理員手動套用完全相同：
 
 - 鎖定欄位、人工欄位不覆寫；NFO 鎖定與 NFO 來源的欄位不覆寫；唯讀 NFO 媒體庫在同一交易先融合 NFO 再套 TMDB（NFO 優先，G21.2）。
 - 匯入或舊資料的非空標題（來源 `existing`）不被取代；同步建立的條目標題來源是 `scan`，會被取代。
@@ -97,7 +97,7 @@ Content-Type: application/json
 ## 待確認佇列
 
 - `GET /api/v1/libraries/{id}/metadata/refresh/reviews?state=pending|rejected&cursor=&limit=`：依條目 ID 分頁。每筆有條目類型、目前標題、`revision`（接受時要帶的 `expectedRevision`）、資源、置信度、理由碼、查詢標題與年份、候選（`providerId`、`title`、`originalTitle`、`date`、`similarity`）、產生它的任務與時間。不含任何網址。
-- `POST /api/v1/items/{id}/metadata/refresh/accept`，body `{"providerId":…,"expectedRevision":…}`：候選必須在清單內（否則 400），已拒絕的為 409，版本不符為 409；成功時回傳與手動套用相同的 `MetadataApplyResult`，刪除這筆待確認並寫 `metadata_refresh.review_accepted`（提供者 ID 與新版本號）。
+- `POST /api/v1/items/{id}/metadata/refresh/accept`，body `{"providerId":…,"expectedRevision":…}`：候選必須在清單內（否則 400），已拒絕的為 409，版本不符為 409。套用、刪除這筆待確認與稽核 `metadata_refresh.review_accepted`（提供者 ID 與新版本號）在**同一個交易**完成，並以接受時讀到的那一筆為前提：交易內它仍為 `pending`、`updatedAt` 與讀到時相同、資源相同且候選仍包含該提供者 ID 才提交；在向 TMDB 取資料期間被拒絕、被新的刷新結果取代（即使候選相同，版本也會變）或被移除時回 409，條目元資料不變，重新讀取待確認後再接受即可。成功時回傳與手動套用相同的 `MetadataApplyResult`。
 - `POST /api/v1/items/{id}/metadata/refresh/reject`，body `{}`：狀態改為 `rejected`、記錄拒絕者與時間，寫 `metadata_refresh.review_rejected`；再拒絕一次為 409。之後的刷新略過這個條目（計 skipped），拒絕紀錄保留。
 - 同一條目再次配對時，待確認列會被新的結果取代；被套用（自動或接受）後刪除；條目刪除時一併刪除。
 
@@ -140,10 +140,11 @@ Content-Type: application/json
 - 只看條目自己的 `uniqueIds`，不再額外讀 NFO 檔案；唯讀 NFO 媒體庫請先跑 NFO 全量導入，讓外部 ID 進到事實。
 - `find` 只在 TMDB 轉接器上；換提供者時沒有實作 `MetadataRefreshFinder` 的提供者會跳過 IMDb／TVDB。
 - 自動套用不取代來源為 `existing` 的非空標題（與手動套用預設相同）。
+- 待確認的接受已是單一條件交易，自動套用仍有兩個少見的競態，列為後續工作：（1）**自動套用與拒絕**：worker 在批次開頭讀到條目「未拒絕」，處理同批前面的條目與這個條目的配對需要數秒到數十秒；這段期間管理員拒絕了它的待確認，若 worker 的新配對達到自動套用門檻（例如門檻剛改成 `medium`）仍會套用，記錄時只刪除 `pending` 列，拒絕紀錄保留。（2）**接受與自動套用**：接受先提交後，worker 先前算好的配對遇到版本衝突會重讀並重試一次，可能以自己的候選覆蓋管理員剛接受的結果。兩者可用同一種方式處理：自動套用也在套用交易內核對待確認（例如要求沒有 `rejected` 列，不符時計 skipped 而不是重試），尚未實作。
 
 ## 驗證
 
-- 純函式表格測試：`go test ./internal/domain/ -run "MatchMetadata|ReconcileMetadata|MetadataAutoApplies|TitleSimilarity|MetadataRefresh"`。
+- 純函式表格測試：`go test ./internal/domain/ -run "MatchMetadata|ReconcileMetadata|MetadataAutoApplies|TitleSimilarity|MetadataRefresh|TMDBMetadataUpdate"`（後者含接受時待確認版本不得為空）。
 - 應用層（記憶體假提供者）：`go test ./internal/app/ -run MetadataRefresh`——高置信套用、IMDb find、中低置信進待確認、門檻 `medium`／`never`、來源去掉 `nfo`、外部 ID 衝突、拒絕略過、鎖定 `HomeVideo` 略過、單筆失敗隔離與連續失敗中止、取消與續跑、接受／拒絕。
-- 真 PG（`JELEE_TEST_DATABASE_URL`，行程內假 TMDB，不連外網）：`go test -p 1 -parallel 2 ./internal/adapter/postgres/ -run TestMetadataRefresh`——高置信自動套用、鎖定與人工欄位不被改、保護條目不讀不寫、低置信進待確認、接受（含過期版本與非候選）與拒絕、第二輪刷新、取消後計數精確、租約遺失續跑不重複計數、TMDB 失敗只影響單筆、catalog sync 成功後自動排入（未開啟不排、沒有管理員時延後且同步仍成功）、設定與送件規則、降版拒絕與往返。
+- 真 PG（`JELEE_TEST_DATABASE_URL`，行程內假 TMDB，不連外網）：`go test -p 1 -parallel 2 ./internal/adapter/postgres/ -run 'TestMetadataRefresh|TestNFOFusionSettlesAnAcceptedReview'`——高置信自動套用、鎖定與人工欄位不被改、保護條目不讀不寫、低置信進待確認、接受（含過期版本與非候選）與拒絕、第二輪刷新、取消後計數精確、租約遺失續跑不重複計數、TMDB 失敗只影響單筆、catalog sync 成功後自動排入（未開啟不排、沒有管理員時延後且同步仍成功）、設定與送件規則、降版拒絕與往返。接受期間待確認被拒絕、取代、重新記錄或移除（以及原地改變狀態、資源或候選）皆 409 且不寫入，正常接受時套用、刪除與兩筆稽核在同一交易提交（`TestMetadataRefreshAcceptSettlesTheReviewItReadPostgres`）；唯讀 NFO 融合路徑以過期的待確認版本套用為 409、版本正確時同交易刪除（`TestNFOFusionSettlesAnAcceptedReviewPostgres`）。
 - 長時間、真金鑰與 Windows 項目見[待驗證清單](owner-verification-queue.md) B17、C35、D35。

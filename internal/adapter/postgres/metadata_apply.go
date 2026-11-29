@@ -49,5 +49,8 @@ func (s *Store) ApplyTMDBMetadata(ctx context.Context, actor domain.Actor, item 
 	if err = auditAccount(ctx, tx, actor, "item.tmdb_metadata_applied", item, before, after); err != nil {
 		return domain.MetadataApplyResult{}, err
 	}
+	if err = acceptMetadataRefreshReview(ctx, tx, actor, item, update, result.Metadata.Revision); err != nil {
+		return domain.MetadataApplyResult{}, err
+	}
 	return result, storageError(tx.Commit(ctx))
 }

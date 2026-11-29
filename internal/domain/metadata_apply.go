@@ -34,6 +34,18 @@ type TMDBMetadataUpdate struct {
 	ProviderID           int32
 	ReplaceExistingTitle bool
 	Fields               []MetadataProviderField
+	// Review, when set, is the metadata refresh review this apply accepts.
+	Review *MetadataReviewClaim
+}
+
+// MetadataReviewClaim names the pending metadata refresh review an accepted
+// candidate comes from (G14.4) by the update time it was read with. The
+// apply settles it in its own transaction: it commits only while that
+// review is still pending, unchanged and lists the provider ID, and deletes
+// it there; a review rejected, replaced or removed meanwhile is
+// ErrConflict and nothing is written.
+type MetadataReviewClaim struct {
+	UpdatedAt time.Time
 }
 
 type MetadataFieldSkip struct {
@@ -87,7 +99,7 @@ func ValidTMDBMetadataInput(item string, input TMDBMetadataApplyInput) bool {
 }
 
 func ValidTMDBMetadataUpdate(update TMDBMetadataUpdate) bool {
-	if !ValidMetadataImageResource(update.Resource) || update.ProviderID <= 0 || len(update.Fields) < 1 || len(update.Fields) > 4 {
+	if !ValidMetadataImageResource(update.Resource) || update.ProviderID <= 0 || len(update.Fields) < 1 || len(update.Fields) > 4 || update.Review != nil && update.Review.UpdatedAt.IsZero() {
 		return false
 	}
 	seen := map[string]bool{}

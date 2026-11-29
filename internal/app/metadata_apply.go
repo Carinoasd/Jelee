@@ -21,6 +21,12 @@ type MetadataNFOObservationRepository interface {
 }
 
 func (m *Metadata) ApplyTMDB(ctx context.Context, actor domain.Actor, item string, input domain.TMDBMetadataApplyInput) (domain.MetadataApplyResult, error) {
+	return m.applyTMDB(ctx, actor, item, input, nil)
+}
+
+// applyTMDB is ApplyTMDB that, with review set, also settles that metadata
+// refresh review in the repository's apply transaction.
+func (m *Metadata) applyTMDB(ctx context.Context, actor domain.Actor, item string, input domain.TMDBMetadataApplyInput, review *domain.MetadataReviewClaim) (domain.MetadataApplyResult, error) {
 	if err := ctx.Err(); err != nil {
 		return domain.MetadataApplyResult{}, err
 	}
@@ -109,7 +115,7 @@ func (m *Metadata) ApplyTMDB(ctx context.Context, actor domain.Actor, item strin
 	if id != input.ProviderID || source != "TMDB" || actualLanguage != language || !domain.ValidMetadataProviderOrigin(origin) {
 		return domain.MetadataApplyResult{}, domain.ErrMetadataUnavailable
 	}
-	update := domain.TMDBMetadataUpdate{Resource: input.Resource, ProviderID: input.ProviderID, ReplaceExistingTitle: input.ReplaceExistingTitle, Fields: []domain.MetadataProviderField{}}
+	update := domain.TMDBMetadataUpdate{Resource: input.Resource, ProviderID: input.ProviderID, ReplaceExistingTitle: input.ReplaceExistingTitle, Fields: []domain.MetadataProviderField{}, Review: review}
 	for _, value := range []struct{ field, value string }{{"title", title}, {"originalTitle", original}, {"overview", overview}, {"date", date}} {
 		if strings.TrimSpace(value.value) == "" && value.field != "title" {
 			continue
