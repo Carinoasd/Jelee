@@ -30,8 +30,16 @@ const (
 // and MediaBrowser.Model/System/PublicSystemInfo.cs and SystemInfo.cs. The
 // serializer defaults (PascalCase, null members omitted) come from
 // src/Jellyfin.Extensions/Json/JsonDefaults.cs and the error behaviour from
-// Jellyfin.Api/Middleware/ExceptionMiddleware.cs. None of the system DTO field
-// names carries an upstream brand, so no wire constant is needed for them.
+// Jellyfin.Api/Middleware/ExceptionMiddleware.cs. The system DTO field names
+// carry no upstream brand; the product name value does.
+const (
+	// productName is the upstream product name in system information and
+	// the ping answer. It is a protocol constant, not branding: SDK server
+	// discovery (RecommendedServerDiscovery) scores any other value as
+	// InvalidProductName and SDK clients refuse to add the server (ADR 0014).
+	// The brand is serverName.
+	productName = "Jellyfin Server"
+)
 
 // User module behavioural reference: upstream
 // Jellyfin.Api/Controllers/UserController.cs (AuthenticateUserByName,

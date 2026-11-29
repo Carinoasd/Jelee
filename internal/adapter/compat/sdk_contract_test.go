@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -437,6 +439,54 @@ func TestSDKRequiredMembersAreUnconditional(t *testing.T) {
 		if !covered[model] {
 			t.Errorf("%s: no wire type in this table", model)
 		}
+	}
+}
+
+// sdkProductName is the product name SDK server discovery requires
+// (RecommendedServerDiscovery.PRODUCT_NAME); any other value scores the
+// server BAD and SDK clients refuse to add it.
+const sdkProductName = "Jellyfin Server"
+
+// TestPublicSystemInfoPassesSDKDiscovery replays the checks of
+// RecommendedServerDiscovery.assignScore (SDK 1.8.12) on the public system
+// information, plus what clients read from it when they add a server.
+func TestPublicSystemInfoPassesSDKDiscovery(t *testing.T) {
+	h := newHarness(t)
+	var info struct {
+		ServerName  string `json:"ServerName"`
+		Version     string `json:"Version"`
+		ProductName string `json:"ProductName"`
+		ID          string `json:"Id"`
+	}
+	w := h.do(http.MethodGet, "/compat/System/Info/Public", nil)
+	if err := json.Unmarshal(w.Body.Bytes(), &info); err != nil {
+		t.Fatal(err)
+	}
+	if info.ProductName != sdkProductName {
+		t.Errorf("ProductName %q: SDK discovery reports InvalidProductName (score BAD)", info.ProductName)
+	}
+	parts := strings.Split(info.Version, ".")
+	numbers := make([]int, 0, len(parts))
+	for _, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil {
+			numbers = nil
+			break
+		}
+		numbers = append(numbers, n)
+	}
+	if len(numbers) != 3 && len(numbers) != 4 {
+		t.Fatalf("Version %q: SDK discovery reports MissingVersion (score BAD)", info.Version)
+	}
+	// Jellyfin.minimumVersion of SDK 1.8.12 is 10.11.0.0.
+	if numbers[0] < 10 || numbers[0] == 10 && numbers[1] < 11 {
+		t.Errorf("Version %q is below the SDK minimum 10.11.0 (score OK, refused)", info.Version)
+	}
+	if info.ServerName == "" || !uuidWire.MatchString(info.ID) {
+		t.Errorf("ServerName %q, Id %q: clients need both", info.ServerName, info.ID)
+	}
+	if ping := h.do(http.MethodGet, "/compat/System/Ping", nil).Body.String(); ping != strconv.Quote(sdkProductName) {
+		t.Errorf("ping answers %s", ping)
 	}
 }
 
