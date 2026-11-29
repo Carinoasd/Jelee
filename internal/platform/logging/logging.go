@@ -251,6 +251,13 @@ func (r *Router) SetDeveloperLogging(sql, body func() bool) {
 	r.red.dev.Store(&devSwitches{sql: sql, body: body})
 }
 
+// SetDeveloperClientIP connects the developer mode relax_public_ip_hiding
+// toggle: while on reports true, clientIp is written as the full address
+// instead of being removed or masked by ipMode. Nil restores ipMode.
+func (r *Router) SetDeveloperClientIP(on func() bool) {
+	r.red.rawIP.Store(&on)
+}
+
 // Dropped counts records discarded because a sink queue was full or closed.
 func (r *Router) Dropped() uint64 {
 	var n uint64

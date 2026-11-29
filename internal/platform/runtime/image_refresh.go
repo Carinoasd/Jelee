@@ -30,10 +30,13 @@ func prepareImageRefresh(c config.Config, processor *imageadapter.Processor, dev
 	if err != nil {
 		return nil, err
 	}
+	var transport imageadapter.FetchTransport = client
 	if dev != nil {
 		client.AllowPrivateTargets(func() bool { return dev.Effective(devmode.RelaxSSRFStrict) })
+		// G45.5 debug_mock_external: a built-in image, no connection.
+		transport = imageadapter.DevMockTransport(client, func() bool { return dev.Effective(devmode.DebugMockExternal) })
 	}
-	fetcher, err := imageadapter.NewRemoteFetcher(client, imageadapter.FetchOptions{MaxBytes: processor.ItemImageLimit()})
+	fetcher, err := imageadapter.NewRemoteFetcher(transport, imageadapter.FetchOptions{MaxBytes: processor.ItemImageLimit()})
 	if err != nil {
 		return nil, err
 	}

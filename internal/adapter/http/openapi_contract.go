@@ -124,7 +124,7 @@ func errorSpecification(paths, schemas map[string]any) {
 	schemas["Error"] = objectSchema(map[string]any{"error": objectSchema(map[string]any{
 		"code":    schemaRef("ErrorCode"),
 		"message": map[string]any{"type": "string", "description": "Human-readable message localized from Accept-Language or the authenticated user's locale; see Content-Language."},
-		"details": map[string]any{"type": "object", "description": "Structured details. Empty except for setup_validation_failed, which carries step (wizard step name) and issues (array of {field, code}: a fixed input path and a stable machine code; input values are never echoed)."},
+		"details": map[string]any{"type": "object", "description": "Structured details. Empty except for setup_validation_failed, which carries step (wizard step name) and issues (array of {field, code}: a fixed input path and a stable machine code; input values are never echoed). On a developer mode instance with debug_error_stacks on, internal_error also carries developer (error, errorTypes, stack; masked) for loopback callers and administrators; production never sends it."},
 		"traceId": map[string]any{"type": "string", "description": "Same value as the X-Request-ID response header."},
 	}, "code", "message", "details", "traceId")}, "error")
 	// One content object per status, shared by every response of that

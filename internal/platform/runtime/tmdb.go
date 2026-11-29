@@ -68,5 +68,6 @@ func prepareGovernedMetadata(key string, l *lifetime, budget app.WorkBudget, gov
 	}
 	l.prepareTMDB = client.ValidateCredentials
 	l.closeTMDB = client.Close
+	l.tmdb = client
 	return app.NewMetadata(client)
 }

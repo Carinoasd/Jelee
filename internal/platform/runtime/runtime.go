@@ -734,6 +734,9 @@ type lifetime struct {
 	queryLog *postgres.QueryLog
 	levels   logLevels
 	devLogs  devLogs
+	// tmdb is the TMDB adapter, when a key is configured, for the developer
+	// mode debug_mock_external toggle.
+	tmdb interface{ UseDevMock(enabled func() bool) }
 	// logs is the process log router; logSync applies the stored level
 	// overrides and log retention to it (G46.2, G46.9).
 	logs        *logging.Router

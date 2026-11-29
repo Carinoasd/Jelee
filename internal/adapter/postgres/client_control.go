@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/MoYuanCN/Jelee/internal/domain"
+	"github.com/MoYuanCN/Jelee/internal/platform/devmode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -643,8 +644,12 @@ func (s *Store) SetClientRuleEnforcing(ctx context.Context, actor domain.Actor, 
 }
 
 // clientHitColumns mask the address to its /24 or /48 network (G47.9).
-const clientHitColumns = `id,bucket,COALESCE(rule_id::text,''),mode,action,surface,COALESCE(user_id::text,''),
- COALESCE(network(set_masklen(ip,CASE WHEN family(ip)=4 THEN 24 ELSE 48 END))::text,''),user_agent,app_name,hits`
+// While developer mode relax_public_ip_hiding is effective (G45.4) the
+// network is the full address (/32 or /128); the stored row is the same
+// either way, so the mask applies again from the next read.
+var clientHitColumns = `id,bucket,COALESCE(rule_id::text,''),mode,action,surface,COALESCE(user_id::text,''),
+ COALESCE(network(set_masklen(ip,CASE WHEN ` + devToggleSQL(devmode.RelaxPublicIPHiding) + ` THEN CASE WHEN family(ip)=4 THEN 32 ELSE 128 END
+ WHEN family(ip)=4 THEN 24 ELSE 48 END))::text,''),user_agent,app_name,hits`
 
 const clientHitWhere = `(NULLIF($1,'')::uuid IS NULL OR rule_id=NULLIF($1,'')::uuid) AND ($2='' OR mode=$2)
  AND ($3::timestamptz IS NULL OR bucket>=$3) AND ($4::timestamptz IS NULL OR bucket<$4)`

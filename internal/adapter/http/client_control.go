@@ -401,9 +401,13 @@ func (c *ClientControl) decide(ctx context.Context, req *clientRequest, in gateI
 		labels = *in.login
 	}
 	userAgent := req.header.Get("User-Agent")
+	// G45.5 debug_simulated_clients: a no-op outside an effective session.
+	realIP := req.ip
+	sim := c.simulate(req, in, labels, userAgent)
+	req, labels, userAgent = sim.req, sim.labels, sim.userAgent
 	now := c.opts.Now()
 	key := ""
-	if in.authenticated && c.activityDue(in.principal.SessionID, labels, userAgent, now) {
+	if in.authenticated && !sim.applied && c.activityDue(in.principal.SessionID, labels, userAgent, now) {
 		key = clientKey(labels, userAgent)
 		c.rec.activity(domain.ClientActivity{Key: key, AppName: labels.app, AppVersion: labels.version, UserAgent: userAgent, DeviceID: labels.deviceID, DeviceName: labels.deviceName,
 			ClientKind: string(in.principal.Kind), UserID: in.principal.UserID, SessionID: in.principal.SessionID, IP: ipString(req.ip), At: now})
@@ -447,7 +451,7 @@ func (c *ClientControl) decide(ctx context.Context, req *clientRequest, in gateI
 			}
 		}
 		if len(rules) > 0 {
-			if err := c.store.RevokeSessionByClientRule(ctx, in.principal.SessionID, ipString(req.ip), rules); err != nil {
+			if err := c.store.RevokeSessionByClientRule(ctx, in.principal.SessionID, ipString(realIP), rules); err != nil {
 				return clientScope{}, domain.ErrDatabase
 			}
 			return clientScope{}, domain.ErrUnauthenticated

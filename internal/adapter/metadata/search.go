@@ -21,6 +21,9 @@ type providerMovie struct {
 }
 
 func (t *TMDB) SearchMovies(ctx context.Context, input domain.MovieSearchInput) ([]domain.MovieCandidate, error) {
+	if m := t.mocked(); m != nil {
+		return m.SearchMovies(ctx, input)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

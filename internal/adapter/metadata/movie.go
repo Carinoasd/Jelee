@@ -15,6 +15,9 @@ import (
 // Movie uses the same credential, guarded transport, limiter, retry policy and
 // total deadline as startup validation. Only selected text fields are exposed.
 func (t *TMDB) Movie(ctx context.Context, id int32, language string) (domain.MovieCandidate, error) {
+	if m := t.mocked(); m != nil {
+		return m.Movie(ctx, id, language)
+	}
 	if err := ctx.Err(); err != nil {
 		return domain.MovieCandidate{}, err
 	}

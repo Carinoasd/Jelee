@@ -22,6 +22,9 @@ type providerSeries struct {
 }
 
 func (t *TMDB) Series(ctx context.Context, id int32, language string) (domain.SeriesCandidate, error) {
+	if m := t.mocked(); m != nil {
+		return m.Series(ctx, id, language)
+	}
 	if err := ctx.Err(); err != nil {
 		return domain.SeriesCandidate{}, err
 	}
@@ -62,6 +65,9 @@ func (t *TMDB) fetchSeries(budget context.Context, key candidateKey) (domain.Ser
 }
 
 func (t *TMDB) SearchSeries(ctx context.Context, input domain.SeriesSearchInput) ([]domain.SeriesCandidate, error) {
+	if m := t.mocked(); m != nil {
+		return m.SearchSeries(ctx, input)
+	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
