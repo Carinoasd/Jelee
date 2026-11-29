@@ -267,6 +267,69 @@ func TestCompatDeliveryTicketsPostgres(t *testing.T) {
 	}
 	played("rule removed", ranged(handler, stream))
 
+	// So does every other decision: the fingerprint of the session's token
+	// (api_key_fingerprint, the answer to a leaked token) blocks its ticket
+	// requests like those that send the token, and the libraries a
+	// restrict_libraries or a library-scoped deny decision leaves reach the
+	// unified filter, so the item is hidden from ticket requests exactly as
+	// from requests with credentials. A poster ticket is decided the same.
+	compatInsert(t, ctx, store, `INSERT INTO item_images(item_id,library_id,image_type,image_index,source_kind,remote_url,content_sha256,width,height,format,byte_size,fetched_at)
+ VALUES($1::uuid,$2::uuid,'Primary',0,'remote','https://images.invalid/ticket.jpg',$3,600,900,'jpeg',100,now()) RETURNING id::text`, item, library,
+		func() []byte { s := sha256.Sum256([]byte("ticket poster")); return s[:] }())
+	listed := serve(handler, http.MethodGet, "/compat/Items?Ids="+itemWire, "", authOf(token))
+	var page struct {
+		Items []struct{ ImageTags map[string]string }
+	}
+	if listed.Code != http.StatusOK || json.Unmarshal(listed.Body.Bytes(), &page) != nil || len(page.Items) != 1 || !strings.Contains(page.Items[0].ImageTags["Primary"], ".jt1.") {
+		t.Fatalf("listed image tag: %d %s", listed.Code, listed.Body.String())
+	}
+	poster := "/compat/Items/" + itemWire + "/Images/Primary?fillWidth=220&fillHeight=330&tag=" + page.Items[0].ImageTags["Primary"]
+	tokenStream, tokenPoster := "/compat/Videos/"+itemWire+"/stream?static=true", "/compat/Items/"+itemWire+"/Images/Primary?fillWidth=220&fillHeight=330"
+	posterShown := func(name string, w *httptest.ResponseRecorder) {
+		t.Helper()
+		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "image/jpeg" {
+			t.Fatalf("%s: %d %v", name, w.Code, w.Header())
+		}
+	}
+	posterShown("ticket poster", serve(handler, http.MethodGet, poster, "", exo()))
+	otherLibrary := compatInsert(t, ctx, store, `INSERT INTO libraries(name) VALUES('Ticket Elsewhere') RETURNING id::text`)
+	for _, c := range []struct {
+		name   string
+		rule   map[string]any
+		status int
+	}{
+		{"token fingerprint", map[string]any{"dimension": "api_key_fingerprint", "match": "exact", "pattern": APIKeyFingerprint(token), "action": "deny", "enabled": true}, http.StatusForbidden},
+		{"restrict_libraries", map[string]any{"dimension": "device_id", "match": "exact", "pattern": "atv-1", "action": "restrict_libraries", "libraries": []string{otherLibrary}, "enabled": true}, http.StatusNotFound},
+		{"library-scoped deny", map[string]any{"dimension": "device_id", "match": "exact", "pattern": "atv-1", "action": "deny", "scopeKind": "library", "scopeValues": []string{library}, "enabled": true}, http.StatusNotFound},
+	} {
+		r := ccDo(t, handler, ccRequest{method: http.MethodPost, path: "/api/v1/client-control/rules", token: adminToken, body: c.rule})
+		var rule struct{ ID string }
+		if r.status != http.StatusCreated {
+			t.Fatalf("create %s rule: %d %s", c.name, r.status, r.body)
+		}
+		r.data(t, &rule)
+		for _, probe := range []struct {
+			name   string
+			w      *httptest.ResponseRecorder
+			ticket bool
+		}{
+			{"ticket stream", ranged(handler, stream), true},
+			{"ticket subtitle", serve(handler, http.MethodGet, "/compat"+delivery, "", exo()), true},
+			{"ticket poster", serve(handler, http.MethodGet, poster, "", exo()), true},
+			{"token stream", serve(handler, http.MethodGet, tokenStream, "", authOf(token)), false},
+			{"token poster", serve(handler, http.MethodGet, tokenPoster, "", authOf(token)), false},
+		} {
+			if probe.w.Code != c.status || probe.ticket && probe.w.Body.Len() != 0 {
+				t.Fatalf("%s under %s: %d with %d body bytes, want %d", probe.name, c.name, probe.w.Code, probe.w.Body.Len(), c.status)
+			}
+		}
+		if r := ccDo(t, handler, ccRequest{method: http.MethodDelete, path: "/api/v1/client-control/rules/" + rule.ID, token: adminToken}); r.status != http.StatusNoContent {
+			t.Fatalf("delete %s rule: %d", c.name, r.status)
+		}
+		played(c.name+" rule removed", ranged(handler, stream))
+		posterShown(c.name+" rule removed", serve(handler, http.MethodGet, poster, "", exo()))
+	}
+
 	// Logging out ends the session's tickets.
 	if w := serve(handler, http.MethodPost, "/compat/Sessions/Logout", "", authOf(token)); w.Code != http.StatusNoContent {
 		t.Fatalf("logout: %d", w.Code)
