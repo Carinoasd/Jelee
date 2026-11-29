@@ -64,6 +64,8 @@
 
 原图与变体的语义相反：原图是唯一副本，按名称查找、没有内存索引，所以不受条目数上限约束，也不会因为索引未命中而被当成不存在。`JELEE_IMAGE_STORE_ORIGINAL_BYTES` 只是软上限：超过时启动日志记 WARN `image_store_originals_over_limit`，启动扫描发现空文件或超过 64 MiB 的原图时记 WARN `image_store_originals_damaged`，两者都不删除、不拒绝写入任何原图。读取原图时内容与摘要不符，才把文件移到 `tmp/corrupt-*` 并当作未命中；读取错误（例如磁盘或网络文件系统的暂时性错误）只让本次请求改用下一个来源，文件原样保留。原图写入时先同步新建的目录与其父目录，改名后再同步所在目录与 `originals/`，同步失败时上传返回 `image_unavailable` 而不是假装成功。变体是可重建的缓存，按 LRU 淘汰，见[清理与修复](#清理与修复g4011g363g504)。
 
+降级到第 15 阶段之前的版本时要注意：旧版本把 `originals/` 当作缓存，超出 `JELEE_IMAGE_STORE_ORIGINAL_BYTES` 或 `JELEE_IMAGE_STORE_ENTRIES` 时以 LRU 淘汰原图，启动时也删除超出上限的原图；它不认识 `released/`（其中的文件不读取、不移回，也不删除），`tmp/corrupt-*` 当作外来文件保留。降级前先备份 `originals/` 与 `released/`，并把这两个上限调到足以容纳全部原图（最大为 4 TiB 与 2097152），以免旧版本删除唯一副本；再升级回来时，`released/` 照常由引用回收处理。
+
 ## HTTP 接口（G40.8）
 
 | 接口 | 说明 |

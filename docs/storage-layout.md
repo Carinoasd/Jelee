@@ -153,6 +153,7 @@ NFO 写回在开启 `JELEE_ENABLE_NFO_WRITE`（`enableNFOWrite`）时由任务 r
   - 引用回收（`internal/adapter/images/original_sweep.go`）是后台工作 `image_original_sweep`，每 6 小时一次：以 128 个一批列出文件，每批一句 SQL 查询有没有“由存放区供图”的 `item_images` 行引用（指向媒体库文件的 `local`／`nfo` 行不算），每次移动或删除都在该摘要的锁内重新检查，删除前对该批待删的原图再查一次数据库；移动后的目录同步每批只做一次（尽力而为），删除不同步。数据库一行 `item_images` 都没有而存放区有原图时整轮跳过（WARN `image_original_sweep_skipped`），不移动也不删除任何原图。细节见[图片资产](image-assets.md#清理与修复g4011g363g504)。
   - 写入原图时，新建的 bucket 目录先同步进 `originals/`，改名后再同步 bucket 与 `originals/`；同步失败时写入返回错误，完整文件保留，重试会去重并再次同步。变体改名后同步 bucket，失败时删掉这个变体。读取原图时只有内容与摘要不符才移到 `tmp/corrupt-*`；读取错误只让本次请求失败，文件原样保留。Windows 上无法同步目录句柄，目录同步是空操作。
   - `ClearVariants` 不改名目录：先建立下一个世代目录作为持久提交点，再同时切换现役世代、清空索引，最后逐文件删除旧世代。Windows 不允许改名里面有开启中文件的目录，所以旧做法（整个 `variants` 改名到 `tmp/trash-*`）在有变体正被读取时会失败。
+  - 降级到第 15 阶段之前的版本时，旧版本会以 LRU 淘汰并在启动时按上限删除 `originals/` 中的原图，也看不到 `released/`；降级前的准备见[图片资产](image-assets.md#存储g405)。
   - 其他名称一律视为外来文件，只计数、不碰。停机时可以删除 `variants/` 与 `tmp/`（只损失缓存）；`originals/` 与 `released/` 是唯一副本，不能删除，备份方式见[备份与还原](backup-restore.md)。
 
 ## 暂存与崩溃残留
