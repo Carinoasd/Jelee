@@ -38,7 +38,7 @@ COVER_PKGS = $(shell $(PYTHON) -c 'import json; print(" ".join("./" + p["path"] 
 NPM := $(CURDIR)/.bin/npm
 WEB := --workspace @jelee/web
 
-.PHONY: backup-drill backup-scale image-memory-test image-memory-smoke-test scan-memory-test scan-memory-smoke-test runtime-memory-test runtime-memory-worker-test memory-contract-test i18n-check family-ignore-sustained-worker-test ignore-sustained-test init bootstrap bootstrap-media bootstrap-matroska matroska-tools-verify matroska-toolchain-test bootstrap-ocr ocr-tools-verify ocr-toolchain-test bootstrap-runtime runtime-tools-verify runtime-toolchain-test probe-runtime-test probe-worker-test nfo-worker-test family-ignore-worker-test ignore-oracle-test sandbox-test tools-verify media-tools-verify tools-clean fixtures fixtures-test build test test-race test-integration coverage fmt fmt-check lint toolchain-test media-toolchain-test brand-scan brand-scan-incremental gitignore-check openapi openapi-check migrate doctor bench bench-check bench-direct benchgate-test doc-check dev nfo diag web-install web-build web-budget web-test web-lint web-types bootstrap-playwright playwright-verify web-e2e web-visual web-visual-update test-race-nonpostgres test-race-postgres-shard go-test-shard-test golangci-lint lint-baseline-prune coverage-check coverage-ratchet coverage-rebase bench-compare quality-gates-test migration-lock migration-lock-check hooks text-check secret-scan secret-scan-history secret-scan-range commit-lint release-check release-dry-run naming-guard
+.PHONY: backup-drill backup-scale image-memory-test image-memory-smoke-test scan-memory-test scan-memory-smoke-test runtime-memory-test runtime-memory-worker-test memory-contract-test i18n-check family-ignore-sustained-worker-test ignore-sustained-test init bootstrap bootstrap-media bootstrap-matroska matroska-tools-verify matroska-toolchain-test bootstrap-ocr ocr-tools-verify ocr-toolchain-test bootstrap-runtime runtime-tools-verify runtime-toolchain-test probe-runtime-test probe-worker-test nfo-worker-test family-ignore-worker-test ignore-oracle-test sandbox-test tools-verify media-tools-verify tools-clean fixtures fixtures-test build test test-race test-integration coverage fmt fmt-check lint toolchain-test media-toolchain-test brand-scan brand-scan-incremental gitignore-check openapi openapi-check migrate doctor bench bench-check bench-direct benchgate-test doc-check dev nfo diag web-install web-build web-budget web-test web-lint web-types bootstrap-playwright playwright-verify web-e2e web-visual web-visual-update test-race-nonpostgres test-race-postgres-shard go-test-shard-test golangci-lint lint-baseline-prune coverage-check coverage-ratchet coverage-rebase bench-compare quality-gates-test migration-lock migration-lock-check hooks text-check secret-scan secret-scan-history secret-scan-range commit-lint release-check release-dry-run vuln-check vuln-check-go vuln-check-npm naming-guard
 init: bootstrap
 bootstrap:
 	sh scripts/bootstrap-tools
@@ -157,9 +157,19 @@ benchgate-test:
 bench-compare:
 	@test -n "$(BENCH_BASE_REF)" || { echo 'BENCH_BASE_REF must name the base commit' >&2; exit 2; }
 	$(PYTHON) -B scripts/bench-compare.py --go "$(GO)" --base-ref "$(BENCH_BASE_REF)" --packages "$(BENCH_PKGS)" --skip '$(BENCH_SKIP)' $(BENCH_COMPARE_FLAGS)
+# G30.1/G38 dependency vulnerability gate: pinned govulncheck (tools/vulncheck)
+# and npm audit of production dependencies. Needs the network (vuln.go.dev, the
+# npm registry), so it is not part of `lint`; exits 2 when the source is unreachable.
+vuln-check:
+	$(PYTHON) -B scripts/vulngate.py all --go "$(GO)" --npm "$(NPM)"
+vuln-check-go:
+	$(PYTHON) -B scripts/vulngate.py go --go "$(GO)"
+vuln-check-npm:
+	$(PYTHON) -B scripts/vulngate.py npm --npm "$(NPM)"
 quality-gates-test:
 	"$(GO)" test -count=1 ./tools/lintgate ./tools/covergate ./tools/benchgate ./tools/gitignore-check ./tools/textcheck ./tools/secretscan ./tools/commitlint
 	$(PYTHON) -B scripts/test_bench_compare.py
+	$(PYTHON) -B scripts/test_vulngate.py
 	$(PYTHON) -B scripts/test_release.py
 coverage:
 	"$(GO)" test -count=1 -coverprofile=coverage.out ./...
