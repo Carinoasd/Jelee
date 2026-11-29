@@ -2,6 +2,7 @@ package nfo
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"strings"
 	"syscall"
@@ -10,7 +11,33 @@ import (
 )
 
 func lockNameKey(name string) string { return strings.ToLower(name) }
-func lockOpenFlags() int             { return os.O_RDWR | os.O_CREATE }
+
+// openNFOLockSidecar never creates through a link. A missing sidecar is
+// created only by an exclusive create (FILE_CREATE), which fails on any
+// existing name, a reparse point included, instead of resolving it. An
+// existing name is opened without O_CREATE, and only after Lstat shows a
+// regular, empty, non-reparse file. A link swapped in after that observation
+// may still be opened, but nothing is created or written through it, and the
+// caller's identity check refuses it.
+func openNFOLockSidecar(directory *os.Root, name string) (*os.File, error) {
+	info, err := directory.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		file, createErr := directory.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o600)
+		if createErr == nil || !errors.Is(createErr, fs.ErrExist) {
+			return file, createErr
+		}
+		// A concurrent locker created it first: open the existing sidecar.
+		info, err = directory.Lstat(name)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !safeLockInfo(info) {
+		return nil, ErrFileLock
+	}
+	return directory.OpenFile(name, os.O_RDWR, 0)
+}
+
 func safeLockInfo(info os.FileInfo) bool {
 	if info == nil || !info.Mode().IsRegular() || info.Size() != 0 {
 		return false

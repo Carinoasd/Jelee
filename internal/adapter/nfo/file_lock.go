@@ -34,7 +34,10 @@ func lockNFOFile(ctx context.Context, directory *os.Root, filename string) (*nfo
 	}
 	digest := sha256.Sum256([]byte(lockNameKey(filename)))
 	name := ".jelee-nfo-" + hex.EncodeToString(digest[:]) + ".lock"
-	file, err := directory.OpenFile(name, lockOpenFlags(), 0600)
+	// os.Root.OpenFile follows a symlink inside the root even with O_NOFOLLOW,
+	// and with O_CREATE it would create the link's target. The platform opener
+	// never follows a link at the sidecar name and never creates through one.
+	file, err := openNFOLockSidecar(directory, name)
 	if err != nil {
 		return nil, ErrFileLock
 	}

@@ -15,7 +15,7 @@
 
 | # | 不變式 | 落實 |
 | --- | --- | --- |
-| 1 | 目標名稱只由 `link(output, target)` 建立；沒有 rename、沒有 O_TRUNC、目標上沒有 O_CREAT | `settleNFOCreateFiles` 是唯一呼叫 `ops.link` 的地方（Linux `linkat`，Windows 見下），名稱存在時 link 失敗；目標名稱的其他操作只有 abort／回滾的 `Remove`（見 3） |
+| 1 | 目標名稱只由 `link(output, target)` 建立；沒有 rename、沒有 O_TRUNC、目標上沒有 O_CREAT | `settleNFOCreateFiles` 是唯一呼叫 `ops.link` 的地方（Linux `linkat`，Windows 見下），名稱存在時 link 失敗；目標名稱的其他操作只有 abort／回滾的 `Remove`（見 3）；鎖旁檔以 `openat(O_NOFOLLOW)` 開啟（Windows 以 `Lstat` 加 `O_EXCL` 建立），旁檔名上的符號連結不跟隨，也不經由它建立任何物件（S15-4 之前，指向目標的懸空連結會讓鎖旁檔的 `O_CREAT` 建立空的目標，見[檔案鎖](nfo-file-lock.md)） |
 | 2 | 沒有 phase 1 ⇒ 這個 token 從未 link 過目標 | `settleNFOCreateFiles` 先呼叫 progress(BackedUp)（資料庫 phase 1 提交成功）才 link；目標已是輸出物件但沒有 phase 1 時回 `ErrChanged`，不補寫 |
 | 3 | 目標物件的原生身分不是 token 記錄的輸出身分，這個 token 在任何階段（含 abort、cleanup）都不修改、不移除 | link 只在名稱不存在時成功；`rollbackNFOCreate` 與 abort 在 native 鎖下要求身分等於輸出身分**且**位元組等於替換內容才 `Remove`；cleanup 只刪身分與持久紀錄相符的 token 名稱 |
 | 4 | 同一（父目錄身分，檔名）的兩個未解決 create token 不能共存（資料庫強制）；未解決期間不能開始改寫剛建立的檔案 | `nfo_absent` claim 與輸出身分 claim，見下 |
