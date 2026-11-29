@@ -91,3 +91,25 @@ type SessionClient struct {
 	// a user_group scope match them.
 	Groups []string
 }
+
+// TicketSession is a live native session found by ID for a compatibility
+// delivery ticket (ADR 0015): its principal, the client labels recorded with
+// it, the client control version and the stored SHA-256 digest of its token,
+// from which the server derives the session's ticket key. The digest never
+// leaves the process and is never logged. TouchDue reports a last-use record
+// older than the touch interval.
+type TicketSession struct {
+	Principal   Principal
+	Client      SessionClient
+	Version     int64
+	TokenDigest [32]byte
+	TouchDue    bool
+}
+
+// String never prints the token digest.
+func (t TicketSession) String() string {
+	return "access.TicketSession{user=" + t.Principal.UserID + " session=" + t.Principal.SessionID + " kind=" + string(t.Principal.Kind) + "}"
+}
+
+// GoString never prints the token digest.
+func (t TicketSession) GoString() string { return t.String() }

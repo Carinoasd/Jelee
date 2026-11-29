@@ -558,15 +558,63 @@ func (s *Store) AuthenticateClient(ctx context.Context, token, ip string) (acces
 	if err != nil || !a.stale {
 		return a.principal, a.client, a.version, err
 	}
-	p := a.principal
+	s.touchSession(ctx, a.principal.SessionID, ip)
+	return a.principal, a.client, a.version, nil
+}
+
+// touchSession records the use and client address of a session it was
+// handed after a successful lookup, at most once per sessionTouchInterval.
+// It is best effort: a failure is never reported.
+func (s *Store) touchSession(ctx context.Context, sessionID, ip string) {
 	var address *string
-	if parsed, perr := netip.ParseAddr(ip); perr == nil {
+	if parsed, err := netip.ParseAddr(ip); err == nil {
 		normalized := parsed.Unmap().WithZone("").String()
 		address = &normalized
 	}
 	// The repeated staleness test makes concurrent requests write once, and
 	// SKIP LOCKED keeps a request from waiting behind an account transaction
 	// that holds the session row; that use is recorded by a later request.
-	_, _ = s.Pool.Exec(ctx, `UPDATE sessions SET last_seen_at=clock_timestamp(),last_ip=COALESCE($2,last_ip) WHERE id=(SELECT id FROM sessions WHERE id=$1::uuid AND (last_seen_at IS NULL OR last_seen_at<=clock_timestamp()-$3*interval '1 second') FOR UPDATE SKIP LOCKED)`, p.SessionID, address, int64(sessionTouchInterval/time.Second))
-	return p, a.client, a.version, nil
+	_, _ = s.Pool.Exec(ctx, `UPDATE sessions SET last_seen_at=clock_timestamp(),last_ip=COALESCE($2,last_ip) WHERE id=(SELECT id FROM sessions WHERE id=$1::uuid AND (last_seen_at IS NULL OR last_seen_at<=clock_timestamp()-$3*interval '1 second') FOR UPDATE SKIP LOCKED)`, sessionID, address, int64(sessionTouchInterval/time.Second))
+}
+
+// TicketSession looks up the live native session a compatibility delivery
+// ticket names (ADR 0015): the checks of the token lookup (revocation,
+// expiry, disabled and deleted users, a live share; sessionLiveSQL), by
+// session ID instead of token digest, and only for a native session of a
+// user that is no share guest. TokenDigest is the stored SHA-256 of the
+// session token; the caller derives the ticket key from it and never logs or
+// returns it. A malformed identifier is never sent to the database. The
+// lookup writes nothing: the caller records the use with TouchSession once
+// the ticket proved itself, so naming a session ID moves nothing.
+func (s *Store) TicketSession(ctx context.Context, sessionID string) (access.TicketSession, error) {
+	if !domain.ValidID(sessionID) {
+		return access.TicketSession{}, domain.ErrUnauthenticated
+	}
+	var a authenticated
+	var digest []byte
+	err := s.Pool.QueryRow(ctx, `SELECT `+sessionPrincipalColumns+`,s.token_hash
+ FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=$1::uuid AND s.client_kind='native' AND u.share_id IS NULL AND `+sessionLiveSQL,
+		sessionID, int64(sessionTouchInterval/time.Second)).Scan(append(a.targets(), &digest)...)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return access.TicketSession{}, domain.ErrUnauthenticated
+	}
+	if err != nil {
+		return access.TicketSession{}, storageError(err)
+	}
+	ts := access.TicketSession{Principal: a.principal, Client: a.client, Version: a.version, TouchDue: a.stale}
+	if len(digest) != len(ts.TokenDigest) {
+		return access.TicketSession{}, domain.ErrUnauthenticated
+	}
+	copy(ts.TokenDigest[:], digest)
+	clear(digest)
+	return ts, nil
+}
+
+// TouchSession records a session's use and client address like
+// AuthenticateClient, at most once per sessionTouchInterval; best effort.
+// Callers touch only a session whose delivery ticket they verified.
+func (s *Store) TouchSession(ctx context.Context, sessionID, ip string) {
+	if domain.ValidID(sessionID) {
+		s.touchSession(ctx, sessionID, ip)
+	}
 }
