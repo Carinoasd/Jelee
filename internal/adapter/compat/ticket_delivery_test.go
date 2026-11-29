@@ -215,6 +215,66 @@ func TestDeliveryTicketsExtractedTracks(t *testing.T) {
 	}
 }
 
+// AdditionalParts lists parts 2..n of the default version, each with the
+// source ticket of that part (ADR 0015 decision 1): the Android TV client
+// plays a later part (G21.1) with the part's ETag as the tag of its stream
+// URL. A part ticket reaches its own part only, and the PlaybackInfo ticket
+// of part 1 does not reach part 2.
+func TestDeliveryTicketsAdditionalParts(t *testing.T) {
+	sessions, now := &fakeTicketSessions{}, testTicketNow
+	h := newPlaybackHarnessOptions(t, http.StatusNotFound, withTickets(sessions, &now))
+	h.catalog.sources = multiPartSources()
+	partBytes := bytes.Repeat([]byte("Jelee part two 0123456789\n"), 1024)
+	if err := os.WriteFile(filepath.Join(h.resolver.root, "movie.part2.mkv"), partBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.resolver.files = map[string]string{testPartID: "movie.part2.mkv"}
+	item, first, second := wire(testMovieID), wire(testSourceID), wire(testPartID)
+
+	w := h.get("/compat/Videos/"+item+"/AdditionalParts", nativeToken)
+	var parts struct {
+		Items []struct{ MediaSources []ticketedSource }
+	}
+	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &parts) != nil || len(parts.Items) != 1 || len(parts.Items[0].MediaSources) != 1 {
+		t.Fatalf("parts: %d %s", w.Code, w.Body)
+	}
+	part := parts.Items[0].MediaSources[0]
+	if part.ID != second || len(part.ETag) != 75 || !ticketText.MatchString(part.ETag) {
+		t.Fatalf("part 2 without its ticket: %+v", part)
+	}
+	info := ticketedSources(t, h.get("/compat/Items/"+item+"/PlaybackInfo", nativeToken))
+	if len(info) != 1 || info[0].ID != first || len(info[0].ETag) != 75 || info[0].ETag == part.ETag {
+		t.Fatalf("part 1 %+v, part 2 ticket %q", info, part.ETag)
+	}
+
+	stream := func(source, tag string) string {
+		target := "/compat/Videos/" + item + "/stream?static=true&tag=" + tag
+		if source != "" {
+			target += "&mediaSourceId=" + source
+		}
+		return target
+	}
+	auth, delivered, lookups := h.authCalls, len(h.resolver.sources), sessions.calls
+	if w := h.do(http.MethodGet, stream(second, part.ETag), playerHeader()); w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), partBytes) {
+		t.Fatalf("part 2 with its ticket: %d, %d bytes", w.Code, w.Body.Len())
+	}
+	if w := h.do(http.MethodGet, stream(first, info[0].ETag), playerHeader()); w.Code != http.StatusOK || !bytes.Equal(w.Body.Bytes(), testMovieBytes) {
+		t.Fatalf("part 1 with its ticket: %d, %d bytes", w.Code, w.Body.Len())
+	}
+	for name, target := range map[string]string{
+		"part 1 ticket for part 2":              stream(second, info[0].ETag),
+		"part 2 ticket for part 1":              stream(first, part.ETag),
+		"part 2 ticket for the default version": stream("", part.ETag),
+	} {
+		assertEmpty(t, name, h.do(http.MethodGet, target, playerHeader()), http.StatusUnauthorized)
+	}
+	// The two plays and the default version looked their session up; a
+	// ticket that names another source was refused before any lookup.
+	if got := h.resolver.sources[delivered:]; h.authCalls != auth || sessions.calls != lookups+3 || len(got) != 2 || got[0] != testPartID || got[1] != testSourceID {
+		t.Fatalf("%d credential and %d session lookups, delivery asked for %v", h.authCalls-auth, sessions.calls-lookups, got)
+	}
+}
+
 // clientRetryLater is a client control rate limit refusal.
 type clientRetryLater struct{}
 
@@ -353,6 +413,11 @@ func TestDeliveryTicketsDisabledByDefault(t *testing.T) {
 			t.Fatalf("%s issued a ticket without tickets: %s", target, body)
 		}
 	}
+	h.catalog.sources = multiPartSources()
+	if body := h.get("/compat/Videos/"+item+"/AdditionalParts", nativeToken).Body.String(); !strings.Contains(body, wire(testPartID)) || strings.Contains(body, `"ETag"`) || strings.Contains(body, ticketPrefix) {
+		t.Fatalf("AdditionalParts without tickets: %s", body)
+	}
+	h.catalog.sources = nil
 	key := testTicketKey(nativeToken)
 	tag, _ := sealTicket(key, ticketScopeSource, ticketExpiry(time.Now(), sourceTicketPeriod), testSessionID, testMovieID, testSourceID)
 	assertEmpty(t, "ticket", h.do(http.MethodGet, "/compat/Videos/"+item+"/stream?static=true&mediaSourceId="+wire(testSourceID)+"&tag="+tag, nil), http.StatusUnauthorized)
