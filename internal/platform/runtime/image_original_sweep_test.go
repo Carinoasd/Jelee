@@ -28,6 +28,13 @@ func (f sweepReferences) UnreferencedImageOriginals(ctx context.Context, candida
 	return f(ctx, candidates)
 }
 
+func (sweepReferences) HasItemImages(context.Context) (bool, error) { return true, nil }
+
+// emptyReferences is a database without any item_images row.
+type emptyReferences struct{ sweepReferences }
+
+func (emptyReferences) HasItemImages(context.Context) (bool, error) { return false, nil }
+
 // imageSweepProcessor builds an image processor over private scratch, with a
 // persistent store when withStore is set; it returns the store root.
 func imageSweepProcessor(t *testing.T, withStore bool) (*imageadapter.Processor, *imageadapter.Store, string) {
@@ -151,5 +158,28 @@ func TestImageOriginalSweepLogsFixedCodesAndNumbersOnly(t *testing.T) {
 	}
 	if _, err := imageOriginalSweepTask(processor, sweepReferences(nil), nil); !errors.Is(err, domain.ErrInvalid) {
 		t.Error("a sweep task without a logger", err)
+	}
+
+	// A database without any image row skips the pass: one WARN with a
+	// fixed code, and the orphan stays where it is.
+	var skipped bytes.Buffer
+	empty, err := imageOriginalSweepTask(processor, emptyReferences{sweepReferences(func(_ context.Context, candidates [][32]byte) ([][32]byte, error) {
+		return candidates, nil
+	})}, logging.New(&skipped))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := empty.Run(ctx, ctx); err != nil {
+		t.Fatal("a skipped pass", err)
+	}
+	if records := imageStoreWarnings(t, &skipped); len(records) != 1 || records["image_original_sweep_skipped"] == nil ||
+		records["image_original_sweep_skipped"]["msg"] != "image original sweep skipped" {
+		t.Errorf("a skipped pass logged %s", skipped.String())
+	}
+	if strings.Contains(skipped.String(), name) || strings.Contains(skipped.String(), root) {
+		t.Fatal("the skipped pass record names a digest or a path")
+	}
+	if _, err := os.Lstat(filepath.Join(root, "released", name[:2], name)); err != nil {
+		t.Error("a skipped pass moved the released orphan", err)
 	}
 }

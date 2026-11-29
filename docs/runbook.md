@@ -39,7 +39,7 @@
 - **意義**：`volume` 標籤所指目錄的檔案系統可用空間低於 10%。`volume` 是設定鍵名，與 `jelee-cli doctor` 的磁碟檢查相同：`tempdir`、`images.tempRoot`、`images.storeRoot`、`logging.file`（日誌目錄）。
 - **確認**：`jelee-cli doctor --checks disk` 會列出同一目錄的 `disk_space_low`／`disk_space_critical`；在主機上 `df -h` 該目錄。
 - **處置**：
-  - `images.storeRoot`：調低 `images.storeVariantBytes` 讓存放區淘汰變體（變體是可重建的快取）。調低 `images.storeOriginalBytes` **不會**釋放空間，也不可用來釋放空間：它只是原圖的軟上限，原圖（管理員上傳、抓取到的遠端圖片、內嵌封面與章節圖）是唯一副本，從不被淘汰。用 `jelee_images_store_usage_bytes{class="original"}` 與 `{class="variant"}` 判斷是哪一類佔用空間；絕不要手動刪除 `originals/` 或 `released/` 裡的檔案（`variants/` 可在停機時刪除）：不再被引用的原圖由背景工作 `image_original_sweep` 依資料庫引用回收，無引用 24 小時後移入 `released/`、再過 7 天刪除（`jelee_images_store_released_total`、`jelee_images_store_reclaimed_total`），不需要手動清理；仍被引用的原圖佔滿時請擴充磁碟。
+  - `images.storeRoot`：調低 `images.storeVariantBytes` 讓存放區淘汰變體（變體是可重建的快取）。調低 `images.storeOriginalBytes` **不會**釋放空間，也不可用來釋放空間：它只是原圖的軟上限，原圖（管理員上傳、抓取到的遠端圖片、內嵌封面與章節圖）是唯一副本，從不被淘汰。用 `jelee_images_store_usage_bytes{class="original"}` 與 `{class="variant"}` 判斷是哪一類佔用空間；絕不要手動刪除 `originals/` 或 `released/` 裡的檔案（`variants/` 可在停機時刪除）：不再被引用的原圖由背景工作 `image_original_sweep` 依資料庫引用回收，無引用 24 小時後移入 `released/`、再過 7 天刪除（`jelee_images_store_released_total`、`jelee_images_store_reclaimed_total`），不需要手動清理；仍被引用的原圖佔滿時請擴充磁碟。日誌出現 WARN `image_original_sweep_skipped` 時，回收因資料庫一列圖片都沒有而暫停（全新或接錯的資料庫、元資料匯入尚未執行）：先確認 `JELEE_DATABASE_URL` 指向正確的資料庫，見[備份與還原](backup-restore.md#典型用法)。
   - `images.tempRoot`／`tempdir`：確認沒有其他程序佔用；Jelee 的暫存檔在請求結束時清除，殘留可在服務停止後刪除。
   - `logging.file`：調低 `logging.file.maxBackups`／`maxSizeMB` 或改用外部日誌。
 - **回復驗證**：`jelee_storage_available_bytes / jelee_storage_size_bytes` 回到 10% 以上，doctor 的 disk 檢查為 ok，告警解除。

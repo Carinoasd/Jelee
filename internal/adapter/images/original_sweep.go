@@ -56,9 +56,12 @@ const (
 
 // OriginalSweep counts one reclamation pass: the originals it checked
 // against the references (old ones below originals/, every one below
-// released/) and those it released, restored and reclaimed.
+// released/) and those it released, restored and reclaimed. Skipped reports
+// a pass that did nothing because the store holds originals but the database
+// has no item_images row at all.
 type OriginalSweep struct {
 	Examined, Released, Restored, Reclaimed int
+	Skipped                                 bool
 }
 
 // OriginalSweepTask is the image_original_sweep background job (G41.1): one
@@ -92,7 +95,9 @@ func (p *Processor) OriginalSweepTask(refs app.ImageOriginalReferences, report f
 // the digest's key lock, and the directories a batch touched are flushed
 // once after it. A failed reference query or a cancelled ctx ends the pass;
 // a move or deletion the platform refuses is counted in RemoveErrors and left
-// to a later pass.
+// to a later pass. While the store holds originals and the database has no
+// item_images row at all, the pass moves and deletes nothing and reports
+// Skipped.
 func SweepOriginals(ctx context.Context, store *Store, refs app.ImageOriginalReferences, releaseAge, reclaimAge time.Duration) (OriginalSweep, error) {
 	var result OriginalSweep
 	if ctx == nil || store == nil || refs == nil || releaseAge <= 0 || reclaimAge <= 0 {
@@ -105,6 +110,22 @@ func SweepOriginals(ctx context.Context, store *Store, refs app.ImageOriginalRef
 		return result, err
 	}
 	defer store.leave()
+	// A database without a single image row cannot tell which originals are
+	// still wanted: it is a fresh or wrong database, or a metadata import
+	// has not run yet. Against it every original would look unreferenced,
+	// be released and be deleted a week later, so nothing moves; the
+	// originals keep their mtimes, and the grace period starts only once the
+	// database knows images.
+	if store.originalEntries.Load() > 0 {
+		present, err := refs.HasItemImages(ctx)
+		if err != nil {
+			return result, err
+		}
+		if !present {
+			result.Skipped = true
+			return result, nil
+		}
+	}
 	now := store.now()
 	releaseCutoff, reclaimCutoff := now.Add(-releaseAge), now.Add(-reclaimAge)
 	touched := make(storeTouched)

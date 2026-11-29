@@ -23,13 +23,15 @@ import (
 
 // sweepRefs is a fake reference index: a digest is referenced while it is in
 // the set. hook, when set, runs at the start of every query with its call
-// number, outside the fake's lock.
+// number, outside the fake's lock. noImages makes it a database without any
+// item_images row.
 type sweepRefs struct {
 	mu         sync.Mutex
 	referenced map[[32]byte]bool
 	calls      int
 	fail       error
 	hook       func(call int, candidates [][32]byte)
+	noImages   bool
 }
 
 func newSweepRefs(referenced ...[32]byte) *sweepRefs {
@@ -64,6 +66,24 @@ func (r *sweepRefs) UnreferencedImageOriginals(ctx context.Context, candidates [
 	}
 	slices.SortFunc(result, func(a, b [32]byte) int { return bytes.Compare(a[:], b[:]) })
 	return result, nil
+}
+
+func (r *sweepRefs) HasItemImages(ctx context.Context) (bool, error) {
+	if ctx == nil {
+		return false, domain.ErrInvalid
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.fail != nil {
+		return false, r.fail
+	}
+	return !r.noImages, nil
+}
+
+func (r *sweepRefs) setImages(present bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.noImages = !present
 }
 
 func (r *sweepRefs) set(digest [32]byte, referenced bool) {
@@ -376,6 +396,54 @@ func TestStoreSweepClaimAfterTheRecheckKeepsTheOriginal(t *testing.T) {
 			sweepAccounting(t, fixture.root, store)
 		})
 	}
+}
+
+// A database without a single item_images row cannot tell which originals
+// are still wanted: it is a fresh or wrong database, or a metadata import has
+// not run yet. A pass against it releases and deletes nothing and reports
+// that it skipped, while the store holds originals; the originals keep their
+// mtimes, so the grace period starts only once the database knows images. A
+// store without originals is not a reason to skip.
+func TestStoreSweepSkipsADatabaseWithoutImages(t *testing.T) {
+	fixture := newStoreFixture(t)
+	clock := newSweepClock()
+	store := sweepStore(t, fixture, clock)
+	refs := newSweepRefs()
+	refs.setImages(false)
+	if got := sweepPass(t, store, refs); got != (OriginalSweep{}) {
+		t.Errorf("a pass over an empty store %+v", got)
+	}
+	upload, orphan := sweepPut(t, store, "an upload a metadata import will reference"), sweepPut(t, store, "an original nothing references")
+	written := clock.get()
+	clock.add(48 * time.Hour)
+	if got := sweepPass(t, store, refs); got != (OriginalSweep{Skipped: true}) || refs.queries() != 0 {
+		t.Errorf("a pass against a database without images %+v (%d queries)", got, refs.queries())
+	}
+	clock.add(8 * 24 * time.Hour)
+	sweepPass(t, store, refs)
+	for _, digest := range [][32]byte{upload, orphan} {
+		if sweepArea(t, fixture.root, digest) != "originals" || !sweepModified(t, fixture.root, storeOriginalsDir, digest).Equal(written) {
+			t.Error("a pass against a database without images moved or stamped an original")
+		}
+	}
+	// The import writes the upload's row: only the orphan is released, and
+	// only the released one waits a week again.
+	refs.setImages(true)
+	refs.set(upload, true)
+	if got := sweepPass(t, store, refs); got.Skipped || got.Released != 1 || sweepArea(t, fixture.root, orphan) != "released" || sweepArea(t, fixture.root, upload) != "originals" {
+		t.Errorf("the first pass once the database knows images %+v", got)
+	}
+	// A database that loses every row later (a wrong database URL) keeps the
+	// released original too.
+	refs.setImages(false)
+	clock.add(8 * 24 * time.Hour)
+	if got := sweepPass(t, store, refs); !got.Skipped || sweepArea(t, fixture.root, orphan) != "released" {
+		t.Errorf("a released original was deleted against a database without images %+v", got)
+	}
+	if stats := store.Stats(); stats.Reclaimed != 0 || stats.Released != 1 {
+		t.Errorf("store after the skipped passes %+v", stats)
+	}
+	sweepAccounting(t, fixture.root, store)
 }
 
 // A put claims an original under the same key lock the release takes: a put

@@ -794,3 +794,20 @@ func TestUnreferencedImageOriginalsCountsStoreBackedRows(t *testing.T) {
 		t.Fatalf("every schema-valid row shape must be checked: %v", shapes)
 	}
 }
+
+// HasItemImages tells the image store whether the database knows any image
+// at all: a fresh database has no item_images row, and any row counts, a
+// library file's row included, since it shows the catalog is in place.
+func TestHasItemImagesPostgres(t *testing.T) {
+	f, item := itemImageFixture(t)
+	if present, err := f.s.HasItemImages(f.ctx); err != nil || present {
+		t.Fatal("a database without image rows reported images", present, err)
+	}
+	itemImageUpsert(t, f, itemImageLocal(f, item, "poster.jpg"))
+	if present, err := f.s.HasItemImages(f.ctx); err != nil || !present {
+		t.Fatal("a database with a library image row reported none", present, err)
+	}
+	if _, err := f.s.HasItemImages(nil); !errors.Is(err, domain.ErrInvalid) {
+		t.Fatal("a nil context", err)
+	}
+}

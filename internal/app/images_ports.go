@@ -70,6 +70,11 @@ type ImageOriginalReferences interface {
 	// store-backed row references, in ascending order. More than
 	// domain.ImageOriginalReferenceLimit candidates are ErrInvalid.
 	UnreferencedImageOriginals(ctx context.Context, candidates [][32]byte) ([][32]byte, error)
+	// HasItemImages reports whether any item_images row exists, of any
+	// source. A database without one (a fresh or wrong database, or one
+	// whose metadata import has not run yet) cannot tell which stored
+	// originals are still wanted, so the store does not reclaim against it.
+	HasItemImages(ctx context.Context) (bool, error)
 }
 
 type ImageResult struct {

@@ -710,6 +710,22 @@ func (s *Store) UnreferencedImageOriginals(ctx context.Context, candidates [][32
 	return scanImageDigests(rows)
 }
 
+// HasItemImages reports whether any item_images row exists. The image store
+// reclaims originals only against a database that knows images at all: one
+// without a single row is fresh or the wrong one, or its metadata import has
+// not run yet. Like UnreferencedImageOriginals it takes no actor; the answer
+// carries no catalog data.
+func (s *Store) HasItemImages(ctx context.Context) (bool, error) {
+	if ctx == nil {
+		return false, domain.ErrInvalid
+	}
+	var present bool
+	if err := s.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM item_images)`).Scan(&present); err != nil {
+		return false, storageError(err)
+	}
+	return present, nil
+}
+
 // scanImageDigests reads one bytea digest column and closes rows.
 func scanImageDigests(rows pgx.Rows) ([][32]byte, error) {
 	defer rows.Close()
