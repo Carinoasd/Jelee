@@ -1174,3 +1174,83 @@ func TestStoreCorruptOriginalIsQuarantinedNotDeleted(t *testing.T) {
 		t.Error("the fresh copy replaced the quarantine copy", got)
 	}
 }
+
+// Damage found under an original's name is never deleted and never blocks
+// the correct bytes: startup counts an empty file as damaged and keeps it,
+// an open refuses to serve it, and a put of the right bytes sets a copy of
+// the wrong length aside before storing them. A put never replaces a name
+// the store did not write.
+func TestStoreOriginalPutSetsDamagedCopiesAsideAndRefusesForeignNames(t *testing.T) {
+	fixture := newStoreFixture(t)
+	create := func(content []byte, written []byte) (digest [32]byte, path string) {
+		t.Helper()
+		digest = sha256.Sum256(content)
+		name := hex.EncodeToString(digest[:])
+		path = filepath.Join(fixture.root, "originals", name[:2], name)
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if written == nil {
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := os.WriteFile(path, written, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return digest, path
+	}
+	// Left by an interrupted older version or a damaged disk, before startup.
+	truncatedContent := bytes.Repeat([]byte("truncated original "), 300)
+	truncated, truncatedPath := create(truncatedContent, truncatedContent[:100])
+	emptyContent := []byte("empty original")
+	empty, emptyPath := create(emptyContent, []byte{})
+	foreignContent := []byte("a directory took this name")
+	foreign, foreignPath := create(foreignContent, nil)
+	store := openTestStore(t, fixture.options(1<<20, 1<<20, 16))
+	if usage, entries, _, damaged := store.OriginalUsage(); usage != 100 || entries != 2 || damaged != 1 {
+		t.Errorf("startup accounting: %d bytes in %d files, %d damaged", usage, entries, damaged)
+	}
+	if stats := store.Stats(); stats.Corrupt != 1 || stats.Foreign != 1 {
+		t.Errorf("startup counted %+v", stats)
+	}
+	if _, err := store.OpenOriginal(context.Background(), empty, true); !errors.Is(err, domain.ErrImageUnavailable) {
+		t.Error("an empty original was not refused", err)
+	}
+	for _, path := range []string{truncatedPath, emptyPath, foreignPath} {
+		if _, err := os.Lstat(path); err != nil {
+			t.Fatal("startup or an open removed a damaged original", err)
+		}
+	}
+	for name, test := range map[string]struct {
+		digest           [32]byte
+		content, damaged []byte
+		path             string
+	}{
+		"truncated": {truncated, truncatedContent, truncatedContent[:100], truncatedPath},
+		"empty":     {empty, emptyContent, []byte{}, emptyPath},
+	} {
+		if got, _, err := store.PutOriginal(context.Background(), bytes.NewReader(test.content), 1<<20); err != nil || got != test.digest {
+			t.Fatal("put the correct bytes over a damaged copy", name, err)
+		}
+		if data, err := os.ReadFile(test.path); err != nil || !bytes.Equal(data, test.content) {
+			t.Error("the correct bytes were not stored over the damaged copy", name, err)
+		}
+		kept := storeQuarantined(t, fixture.root, test.digest)
+		if len(kept) != 1 {
+			t.Fatal("the damaged copy was not set aside", name, kept)
+		}
+		if data, err := os.ReadFile(filepath.Join(fixture.root, "tmp", kept[0])); err != nil || !bytes.Equal(data, test.damaged) {
+			t.Error("the quarantine copy does not hold the damaged bytes", name, err)
+		}
+	}
+	if _, _, err := store.PutOriginal(context.Background(), bytes.NewReader(foreignContent), 1<<20); !errors.Is(err, domain.ErrImageUnavailable) {
+		t.Error("a put replaced a foreign name", err)
+	}
+	if info, err := os.Lstat(foreignPath); err != nil || !info.IsDir() || store.HasOriginal(foreign) {
+		t.Error("the foreign name changed", err)
+	}
+	usage, entries, _, _ := store.OriginalUsage()
+	if stats := store.Stats(); stats.Corrupt != 3 || usage != int64(len(truncatedContent)+len(emptyContent)) || entries != 2 {
+		t.Errorf("accounting after the puts: %d bytes in %d files, %+v", usage, entries, stats)
+	}
+}
