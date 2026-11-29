@@ -751,6 +751,10 @@ func (r *Runner) executeInventory(ctx context.Context, lease domain.JobLease) (r
 		if errors.Is(err, domain.ErrNotFound) {
 			return nil, false
 		}
+		if errors.Is(err, domain.ErrScanRestartPending) {
+			// The restart committed part of its cleanup; ask again.
+			continue
+		}
 		if err != nil {
 			return err, true
 		}
@@ -805,6 +809,9 @@ func (r *Runner) executeInventoryConcurrent(ctx context.Context, lease domain.Jo
 				if active == 0 {
 					return nil, false
 				}
+			case errors.Is(err, domain.ErrScanRestartPending):
+				// The restart committed part of its cleanup; ask again.
+				continue
 			case ctx.Err() != nil:
 				fail(outcome{ctx.Err(), false})
 			default:

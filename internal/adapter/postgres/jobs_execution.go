@@ -190,7 +190,55 @@ func (s *Store) releaseJob(ctx context.Context, l domain.JobLease, planned bool)
 	}
 	return storageError(tx.Commit(ctx))
 }
+
+// scanRestartRows bounds the earlier-observation rows (inventory, then
+// unvisited child directories, then ignore exclusions) one transaction
+// removes while it restarts a directory; scanRestartRounds bounds the restart
+// transactions of one call.
+const (
+	scanRestartRows   = 20000
+	scanRestartRounds = 8
+)
+
+// errScanRestartPending reports a restart transaction that used its whole row
+// budget: the caller commits it and goes round again.
+var errScanRestartPending = errors.New("scan restart pending")
+
+// restartExtra removes at most limit rows of another per-directory
+// observation of d (the ignore exclusions) and reports how many it removed.
+type restartExtra func(ctx context.Context, tx pgx.Tx, l domain.JobLease, d domain.ScanDirectory, limit int64) (int64, error)
+
+// restartBatch is the row budget of one restart transaction.
+func (s *Store) restartBatch() int64 {
+	if s.restartRows > 0 {
+		return s.restartRows
+	}
+	return scanRestartRows
+}
+
+// restartRounds runs round, which commits its own transaction, until it
+// hands out a directory or fails, at most scanRestartRounds times. A restart
+// still pending after them returns domain.ErrScanRestartPending; the
+// committed progress stays and the caller asks again at once.
+func restartRounds(ctx context.Context, round func() (domain.ScanDirectory, error)) (domain.ScanDirectory, error) {
+	for n := 1; ; n++ {
+		d, err := round()
+		if !errors.Is(err, errScanRestartPending) {
+			return d, err
+		}
+		if n == scanRestartRounds || ctx.Err() != nil {
+			return domain.ScanDirectory{}, domain.ErrScanRestartPending
+		}
+	}
+}
+
 func (s *Store) NextScanDirectory(ctx context.Context, l domain.JobLease) (domain.ScanDirectory, error) {
+	return restartRounds(ctx, func() (domain.ScanDirectory, error) { return s.scanDirectoryRound(ctx, l, false) })
+}
+
+// scanDirectoryRound is one transaction of NextScanDirectory (exclusive
+// false) or ClaimScanDirectory (exclusive true).
+func (s *Store) scanDirectoryRound(ctx context.Context, l domain.JobLease, exclusive bool) (domain.ScanDirectory, error) {
 	tx, err := s.jobTransaction(ctx)
 	if err != nil {
 		return domain.ScanDirectory{}, err
@@ -206,11 +254,15 @@ func (s *Store) NextScanDirectory(ctx context.Context, l domain.JobLease) (domai
 	if err = requireInventoryPhase(ctx, tx, l.Job.ID); err != nil {
 		return domain.ScanDirectory{}, err
 	}
-	d, err := nextScanDirectory(ctx, tx, current)
-	if err != nil {
+	d, err := claimScanDirectory(ctx, tx, current, exclusive, s.restartBatch(), nil)
+	if err != nil && !errors.Is(err, errScanRestartPending) {
 		return d, err
 	}
-	return d, storageError(tx.Commit(ctx))
+	// A pending restart keeps the rows it removed.
+	if e := tx.Commit(ctx); e != nil {
+		return d, storageError(e)
+	}
+	return d, err
 }
 
 // ClaimScanDirectory hands one ready directory to one concurrent scan slot of
@@ -219,30 +271,7 @@ func (s *Store) NextScanDirectory(ctx context.Context, l domain.JobLease) (domai
 // generation are void: such a directory restarts from its beginning. NotFound
 // means no directory is ready now; unfinished claims may still add children.
 func (s *Store) ClaimScanDirectory(ctx context.Context, l domain.JobLease) (domain.ScanDirectory, error) {
-	tx, err := s.jobTransaction(ctx)
-	if err != nil {
-		return domain.ScanDirectory{}, err
-	}
-	defer tx.Rollback(ctx)
-	current, err := fencedJob(ctx, tx, l)
-	if err != nil {
-		return domain.ScanDirectory{}, err
-	}
-	if current.Job.CancelRequested {
-		return domain.ScanDirectory{}, context.Canceled
-	}
-	if err = requireInventoryPhase(ctx, tx, l.Job.ID); err != nil {
-		return domain.ScanDirectory{}, err
-	}
-	d, err := claimScanDirectory(ctx, tx, current, true)
-	if err != nil {
-		return d, err
-	}
-	return d, storageError(tx.Commit(ctx))
-}
-
-func nextScanDirectory(ctx context.Context, tx pgx.Tx, current domain.JobLease) (domain.ScanDirectory, error) {
-	return claimScanDirectory(ctx, tx, current, false)
+	return restartRounds(ctx, func() (domain.ScanDirectory, error) { return s.scanDirectoryRound(ctx, l, true) })
 }
 
 // directoryClaimsAvailable reports whether the catalog-sync migration's claim
@@ -254,7 +283,12 @@ func directoryClaimsAvailable(ctx context.Context, tx pgx.Tx) (bool, error) {
 	return available, storageError(err)
 }
 
-func claimScanDirectory(ctx context.Context, tx pgx.Tx, current domain.JobLease, exclusive bool) (domain.ScanDirectory, error) {
+// claimScanDirectory selects the next ready directory and restarts it: it
+// removes at most limit rows of its earlier observation and, when that leaves
+// nothing, claims it. errScanRestartPending means the budget ran out first;
+// the removed rows and the matching counters are written, nothing is
+// claimed, and the caller commits and asks again.
+func claimScanDirectory(ctx context.Context, tx pgx.Tx, current domain.JobLease, exclusive bool, limit int64, extra restartExtra) (domain.ScanDirectory, error) {
 	l := current
 	var d domain.ScanDirectory
 	claims, err := directoryClaimsAvailable(ctx, tx)
@@ -277,27 +311,54 @@ func claimScanDirectory(ctx context.Context, tx pgx.Tx, current domain.JobLease,
 	// Restart a directory from its beginning. Remove its incomplete observation,
 	// including children never visited while their parent was unfinished. This
 	// avoids keeping files that disappeared between attempts. Completed siblings
-	// remain durable and are not scanned again.
-	var files, bytes int64
-	if err = tx.QueryRow(ctx, `SELECT count(*),COALESCE(sum(size),0)::bigint FROM job_inventory WHERE job_id=$1::uuid AND root_id=$2::uuid AND parent_path=$3`, l.Job.ID, d.RootID, d.Path).Scan(&files, &bytes); err != nil {
+	// remain durable and are not scanned again. The counts come from the rows
+	// really removed, at most limit of them in this transaction.
+	var files, bytes, dirs int64
+	if err = tx.QueryRow(ctx, `WITH gone AS (DELETE FROM job_inventory WHERE id IN (SELECT id FROM job_inventory WHERE job_id=$1::uuid AND root_id=$2::uuid AND parent_path=$3 LIMIT $4) RETURNING size) SELECT count(*),COALESCE(sum(size),0)::bigint FROM gone`, l.Job.ID, d.RootID, d.Path, limit).Scan(&files, &bytes); err != nil {
 		return d, storageError(err)
 	}
-	if _, err = tx.Exec(ctx, `DELETE FROM job_inventory WHERE job_id=$1::uuid AND root_id=$2::uuid AND parent_path=$3`, l.Job.ID, d.RootID, d.Path); err != nil {
-		return d, storageError(err)
+	removed := files
+	if removed < limit {
+		// Unvisited children were never scanned: nothing cascades below them.
+		tag, err := tx.Exec(ctx, `DELETE FROM job_directories WHERE (job_id,root_id,path) IN (SELECT job_id,root_id,path FROM job_directories WHERE job_id=$1::uuid AND root_id=$2::uuid AND parent_path=$3 AND NOT done LIMIT $4)`, l.Job.ID, d.RootID, d.Path, limit-removed)
+		if err != nil {
+			return d, storageError(err)
+		}
+		dirs = tag.RowsAffected()
+		removed += dirs
 	}
-	tag, err := tx.Exec(ctx, `DELETE FROM job_directories WHERE job_id=$1::uuid AND root_id=$2::uuid AND parent_path=$3 AND NOT done`, l.Job.ID, d.RootID, d.Path)
-	if err != nil {
-		return d, storageError(err)
+	if extra != nil && removed < limit {
+		n, err := extra(ctx, tx, l, d, limit-removed)
+		if err != nil {
+			return d, err
+		}
+		removed += n
 	}
-	if claims {
+	pending := removed >= limit
+	if claims && !pending {
 		if err = tx.QueryRow(ctx, `UPDATE job_directories SET claim_generation=$4,claim_token=gen_random_uuid() WHERE job_id=$1::uuid AND root_id=$2::uuid AND path=$3 RETURNING claim_token::text`, l.Job.ID, d.RootID, d.Path, l.Generation).Scan(&d.ClaimToken); err != nil {
 			return d, storageError(err)
 		}
 	}
-	if err = guardedJobUpdate(ctx, tx, l, `UPDATE jobs SET files=files-$2,bytes=bytes-$3,directory_total=directory_total-$4 WHERE id=$1::uuid`, l.Job.ID, files, bytes, tag.RowsAffected()); err != nil {
+	if err = guardedJobUpdate(ctx, tx, l, `UPDATE jobs SET files=files-$2,bytes=bytes-$3,directory_total=directory_total-$4 WHERE id=$1::uuid`, l.Job.ID, files, bytes, dirs); err != nil {
 		return d, err
 	}
+	if pending {
+		return d, errScanRestartPending
+	}
 	return d, nil
+}
+
+// restartExclusions is the restartExtra of an ignore scan's exclusion table
+// (job_ignore_exclusions or job_ignore_family_exclusions): the removed rows
+// leave the scan's exclusion counters too.
+func restartExclusions(table string) restartExtra {
+	query := `WITH removed AS (DELETE FROM ` + table + ` WHERE (job_id,root_id,path) IN (SELECT job_id,root_id,path FROM ` + table + ` WHERE job_id=$1::uuid AND root_id=$2::uuid AND parent_path=$3 LIMIT $4) RETURNING kind),counts AS (SELECT count(*) FILTER(WHERE kind<>'directory') f,count(*) FILTER(WHERE kind='directory') d FROM removed),state AS (UPDATE job_ignore_scan_state SET excluded_files=excluded_files-counts.f,excluded_directories=excluded_directories-counts.d FROM counts WHERE job_id=$1::uuid) SELECT f+d FROM counts`
+	return func(ctx context.Context, tx pgx.Tx, l domain.JobLease, d domain.ScanDirectory, limit int64) (int64, error) {
+		var n int64
+		err := tx.QueryRow(ctx, query, l.Job.ID, d.RootID, d.Path, limit).Scan(&n)
+		return n, storageError(err)
+	}
 }
 func validScanPath(value string, root bool) bool {
 	if value == "." {

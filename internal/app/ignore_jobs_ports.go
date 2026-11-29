@@ -20,6 +20,8 @@ type IgnoreBaselineObserver interface {
 
 // IgnoreExecutionRepository retains all source evidence under a live job lease.
 // Root paths are trusted private values from the job's current library scope.
+// NextIgnoreScanDirectory may return domain.ErrScanRestartPending, as
+// NextScanDirectory does.
 type IgnoreExecutionRepository interface {
 	ReadIgnoreProgress(context.Context, domain.JobLease) (domain.IgnoreExecutionProgress, error)
 	ReadIgnoreRequest(context.Context, domain.JobLease) (*domain.IgnoreRequest, error)

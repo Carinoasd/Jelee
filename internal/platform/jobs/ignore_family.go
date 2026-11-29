@@ -201,6 +201,9 @@ func (r *Runner) executeFamilyInventory(ctx context.Context, l domain.JobLease, 
 		if errors.Is(err, domain.ErrNotFound) {
 			return nil, false
 		}
+		if errors.Is(err, domain.ErrScanRestartPending) {
+			continue
+		}
 		if err != nil {
 			return err, true
 		}
