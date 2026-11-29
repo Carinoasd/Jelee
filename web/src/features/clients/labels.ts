@@ -1,7 +1,7 @@
 // Catalog keys of the client control enumerations. Keys are spelled out in
 // full so scripts/check-i18n.mjs can see that every one is used.
 import { ApiError, networkError } from "@/api/errors";
-import type { HitMode, RuleAction, RuleDimension, RuleIntent, RuleMatch, UnknownClientsPolicy } from "./api";
+import type { HitMode, RuleAction, RuleDimension, RuleIntent, RuleMatch, RuleScopeKind, UnknownClientsPolicy } from "./api";
 
 export const dimensionKeys: Readonly<Record<RuleDimension, string>> = {
   user_agent: "clients.dimension.user_agent",
@@ -48,6 +48,14 @@ export const intentKeys: Readonly<Record<RuleIntent, string>> = {
   rate_limit: "clients.action.rate_limit",
   force_relogin: "clients.action.force_relogin",
   restrict_libraries: "clients.action.restrict_libraries",
+};
+
+export const scopeKeys: Readonly<Record<RuleScopeKind, string>> = {
+  global: "clients.scope.global",
+  user: "clients.scope.user",
+  user_group: "clients.scope.user_group",
+  library: "clients.scope.library",
+  client_kind: "clients.scope.client_kind",
 };
 
 export const unknownClientsKeys: Readonly<Record<UnknownClientsPolicy, { label: string; impact: string }>> = {

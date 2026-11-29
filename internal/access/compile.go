@@ -3,6 +3,7 @@ package access
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/netip"
 	"regexp"
@@ -49,6 +50,9 @@ type dimKey struct {
 type compiledScope struct {
 	kind   ScopeKind
 	values map[string]struct{}
+	// list holds the values sorted, for library scopes whose values become
+	// Outcome.HiddenLibraries.
+	list []string
 }
 
 type compiledWindow struct {
@@ -426,6 +430,11 @@ func compileRule(r *Rule, lim Limits) (*compiledRule, dimKey, error) {
 		return nil, key, err
 	}
 	c.scope = scope
+	if scope.kind == ScopeLibrary && effective != ActionDeny {
+		// The gate cannot refuse, restrict or allow a request for one
+		// library before routing; a library-scoped deny hides libraries.
+		return nil, key, invalid("library scope is only valid for deny rules")
+	}
 	if r.Window != nil {
 		w, err := compileWindow(*r.Window)
 		if err != nil {
@@ -524,6 +533,9 @@ func compileScope(s Scope, lim Limits) (compiledScope, error) {
 			return c, fmt.Errorf("%w: empty scope value", ErrInvalidRule)
 		}
 		c.values[v] = struct{}{}
+	}
+	if c.kind == ScopeLibrary {
+		c.list = slices.Sorted(maps.Keys(c.values))
 	}
 	return c, nil
 }

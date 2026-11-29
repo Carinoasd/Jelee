@@ -105,6 +105,7 @@
 | 112 | Webhook 会话到期事件（G12.1）：单列表 `session_expiry_watermark`（到期扫描的水位 `through_at`／`through_id`，升级时从当下起算，不为升级前已到期的会话补发；行锁避免多实例重复）与索引 `sessions_expiry_idx(expires_at,id)`；不导出：可重建的派生状态；降级删表与索引；见[Webhook](webhooks.md) |
 | 113 | 无新表：`user_preferences.display`（jsonb，≤1024 字节，网页的配色预设、整体密度、海报比例与尺寸、列表密度、默认视图，成员可个别为 null；未保存时为 NULL；随元数据备份与个人资料导出；降级删栏）；见[前端架构](frontend-adr.md#主題密度與-tokeng331g332g336) |
 | 114 | 无新表：`site_appearance.default_display`（jsonb，≤1024 字节，未自选用户的全站默认显示，成员与 113 相同的允许清单；随全站外观与元数据备份导出；降级删栏）；见[前端架构](frontend-adr.md#主題密度與-tokeng331g332g336) |
+| 115 | 客户端管控的按库与用户组作用范围（G47.4）：`user_groups`、`user_group_members`（管理员建立与删除；成员随用户软删除或永久删除、组删除而清除；**导出**为 `user_group`，名称已被目标的另一个组使用时略过），`client_rules.scope_kind` 加入 `user_group`、`library`（按库只允许 `deny`／意图为 `deny` 的观察，值须为 ID）；降级时仍有这两种作用范围的规则（启用与否）即拒绝，否则删除两表；见[客户端管控](client-control.md#按媒體庫作用範圍g474) |
 
 数据量上限、回收与降级的细节分别写在 [探测缓存](probe-cache.md)、[NFO 缓存](nfo-cache.md)、[任务](jobs-worker.md)、[ignore 存储](ignore-family-storage.md)、[NFO commit 恢复租约](nfo-commit-recovery-lease.md)。回滚说明在各迁移对应的文档里；降级会丢失该迁移之后的状态，但不会改动媒体目录。
 

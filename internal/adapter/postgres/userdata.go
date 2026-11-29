@@ -76,6 +76,8 @@ var userDataSections = []userDataSection{
  FROM share_links sl WHERE created_by=$1::uuid AND (sl.library_id IS NULL OR ` + exportLibraryVisible("sl.library_id") + `) AND (sl.item_id IS NULL OR ` + exportItemVisible("sl.item_id") + `)`, `"createdAt","id"`},
 	{"clientControlHit", `SELECT bucket AS "bucket",action AS "action",surface AS "surface",mode AS "mode",host(ip) AS "ip",user_agent AS "userAgent",
  app_name AS "appName",hits AS "hits" FROM client_control_hits WHERE user_id=$1::uuid`, `"bucket","action","surface"`},
+	// User groups the user belongs to (G47.4), by name; not their other members.
+	{"userGroup", `SELECT g.id::text AS "groupId",g.name AS "name",m.added_at AS "addedAt" FROM user_group_members m JOIN user_groups g ON g.id=m.group_id WHERE m.user_id=$1::uuid`, `"groupId"`},
 	// Audit events name the event, not its states: a state may describe
 	// another user. The IP is the user's own only when they were the actor.
 	{"auditEvent", `SELECT id AS "id",category AS "category",event AS "event",occurred_at AS "occurredAt",

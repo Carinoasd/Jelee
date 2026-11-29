@@ -382,6 +382,11 @@ func (s *Store) DeleteUser(ctx context.Context, actor domain.Actor, userID strin
 	if _, err = tx.Exec(ctx, `DELETE FROM user_favorites WHERE user_id=$1::uuid`, userID); err != nil {
 		return storageError(err)
 	}
+	// Group memberships (G47.4) go too and do not come back on restore: a
+	// restored account rejoins groups only by an administrator's choice.
+	if _, err = tx.Exec(ctx, `DELETE FROM user_group_members WHERE user_id=$1::uuid`, userID); err != nil {
+		return storageError(err)
+	}
 	if err = auditAccount(ctx, tx, actor, "user.deleted", userID, old, u); err != nil {
 		return err
 	}
