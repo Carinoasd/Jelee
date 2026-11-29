@@ -40,7 +40,7 @@ Jellyfin Android TV 以标头完成登录与 PlaybackInfo，但它的 ExoPlayer�
 ## 守门
 
 - `internal/adapter/compat/ticket_test.go`：`TestTicketFormat`、`TestTicketRejectsTampering`、`TestTicketExpiryWindow`
-- `internal/adapter/compat/ticket_delivery_test.go`：`TestDeliveryTicketsAndroidTVReplay`、`TestDeliveryTicketsExtractedTracks`、`TestDeliveryTicketsAdditionalParts`、`TestDeliveryTicketRefusals`、`TestDeliveryTicketsDisabledByDefault`、`TestPlaybackInfoTicketsGolden`（黄金文件 `playback_info_tickets.json`）、`TestImageTicketsReplay`；`playback_test.go` 的 `TestVideoStreamAcceptsKotlinSDKStreamURL`
+- `internal/adapter/compat/ticket_delivery_test.go`：`TestDeliveryTicketsAndroidTVReplay`、`TestDeliveryTicketsExtractedTracks`、`TestDeliveryTicketsAdditionalParts`、`TestDeliveryTicketRefusals`、`TestDeliveryTicketsOnlyOnDeliveryRoutes`（逐条走访全部路由，只有第 5 条列出的路由接受票据）、`TestDeliveryTicketsDisabledByDefault`、`TestPlaybackInfoTicketsGolden`（黄金文件 `playback_info_tickets.json`）、`TestImageTicketsReplay`；`playback_test.go` 的 `TestVideoStreamAcceptsKotlinSDKStreamURL`
 - `internal/adapter/media/guard_params_test.go`：`TestGuardAcceptsUpstreamDefaultAudioVbrEncoding`
 - `internal/platform/logging/devlog_test.go`：`TestMaskSecretsRedactsDeliveryTickets`
 - `internal/adapter/http`：`TestTicketRequestsMatchAPIKeyFingerprintRules`、`TestCompatTicketSessionRecordsOnlyVerifiedTickets`、`TestCompatTicketPepper`；`internal/platform/config`：`TestCompatEnvironment`

@@ -20,6 +20,7 @@ import (
 
 	"github.com/MoYuanCN/Jelee/internal/access"
 	"github.com/MoYuanCN/Jelee/internal/domain"
+	"github.com/go-chi/chi/v5"
 )
 
 // fakeTicketSessions resolves delivery tickets like the server's ticket
@@ -446,6 +447,146 @@ func TestDeliveryTicketsDisabledByDefault(t *testing.T) {
 		WriteRejection: func(http.ResponseWriter, *http.Request, error) {}, ServerID: testServerID, Timeout: time.Second, Tickets: &TicketOptions{}}
 	if r, err := NewRouter(base); err == nil || r != nil {
 		t.Fatal("tickets without a session lookup accepted")
+	}
+}
+
+// countingPlaystate is a play state service that counts its writes.
+type countingPlaystate struct{ writes int }
+
+func (p *countingPlaystate) ReportPlayback(context.Context, domain.Actor, domain.PlaybackReport) error {
+	p.writes++
+	return nil
+}
+
+func (p *countingPlaystate) UserItemData(context.Context, string, []string) (map[string]domain.UserItemData, error) {
+	return map[string]domain.UserItemData{}, nil
+}
+
+func (p *countingPlaystate) SetPlayed(context.Context, string, string, bool, *time.Time) (domain.UserItemData, error) {
+	p.writes++
+	return domain.UserItemData{}, nil
+}
+
+func (p *countingPlaystate) Resume(context.Context, string, domain.ResumeQuery) (domain.ResumePage, error) {
+	return domain.ResumePage{}, nil
+}
+
+func (p *countingPlaystate) SetFavorite(context.Context, string, string, bool) (domain.UserItemData, error) {
+	p.writes++
+	return domain.UserItemData{}, nil
+}
+
+// Every registered route, with every module on, answers a request that
+// carries nothing but a ticket (a source or an image ticket, in any
+// spelling of tag, alone or in an image tag, beside other members) exactly
+// like one that carries nothing, and looks no session up, except GET and
+// HEAD of the delivery routes of ADR 0015 decision 5: each of those accepts
+// the tickets of its scope and answers every other one like no ticket. So
+// a route registered with handleDelivery by mistake, a delivery route that
+// lost it or takes the other scope, and a route that starts reading tag as
+// a credential all fail here. Every route but the public ones refuses a
+// request without credentials, and none of these requests writes anything.
+func TestDeliveryTicketsOnlyOnDeliveryRoutes(t *testing.T) {
+	sessions, now := &fakeTicketSessions{}, testTicketNow
+	playstate, collections, accounts := &countingPlaystate{}, newFakeCollections(), &fakeAccounts{}
+	h := newPlaybackHarnessOptions(t, http.StatusNotFound, func(o *Options) {
+		withTickets(sessions, &now)(o)
+		o.Library.Images = &fakeImages{available: map[string]bool{"Primary/0": true}}
+		o.Library.Extracted = &compatExtracted{root: t.TempDir(), available: true}
+		o.Library.Collections = collections
+		o.Library.Playstate = playstate
+		o.Users = &UserOptions{Accounts: accounts, Admit: func() (func(), bool) { return func() {}, true },
+			AllowLogin: func(string, string) (bool, time.Duration) { return true, 0 }, ClientIP: func(*http.Request) string { return testClientIP }}
+	})
+	key := testTicketKey(nativeToken)
+	source, _ := sealTicket(key, ticketScopeSource, ticketExpiry(now, sourceTicketPeriod), testSessionID, testMovieID, testSourceID)
+	image, _ := sealTicket(key, ticketScopeImage, ticketExpiry(now, imageTicketPeriod), testSessionID, testMovieID, "")
+	// scope is the delivery routes that accept the request; none accepts
+	// an image ticket outside an image tag, or any ticket as a credential.
+	tickets := []struct {
+		name, query string
+		scope       ticketScope
+	}{
+		{"source ticket in tag", "?tag=" + source, ticketScopeSource},
+		{"source ticket in Tag", "?Tag=" + source, ticketScopeSource},
+		{"image ticket in TAG", "?TAG=" + image, 0},
+		{"image tag with its ticket", "?tag=" + strings.Repeat("ab", 32) + "." + image, ticketScopeImage},
+		{"source ticket of a static stream", "?static=true&tag=" + source, ticketScopeSource},
+		{"source ticket beside an empty ApiKey", "?ApiKey=&tag=" + source, ticketScopeSource},
+		{"source ticket as api_key", "?api_key=" + source, 0},
+	}
+	// The delivery route patterns, each registered for GET and HEAD.
+	delivery := map[string]ticketScope{
+		"/Videos/{itemId}/stream":                                                                 ticketScopeSource,
+		"/Videos/{itemId}/stream.{container}":                                                     ticketScopeSource,
+		"/Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/Stream.{format}":                      ticketScopeSource,
+		"/Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/{startPositionTicks}/Stream.{format}": ticketScopeSource,
+		"/Videos/{itemId}/{mediaSourceId}/Audio/{index}/Stream.{format}":                          ticketScopeSource,
+		"/Videos/{itemId}/{mediaSourceId}/Attachments/{index}":                                    ticketScopeSource,
+		"/Items/{itemId}/Images/{imageType}":                                                      ticketScopeImage,
+		"/Items/{itemId}/Images/{imageType}/{imageIndex}":                                         ticketScopeImage,
+	}
+	public := map[string]bool{"GET /System/Info/Public": true, "GET /System/Ping": true, "POST /System/Ping": true, "POST /Users/AuthenticateByName": true, "GET /Users/Public": true}
+	fill := strings.NewReplacer("{itemId}", wire(testMovieID), "{mediaSourceId}", wire(testSourceID), "{index}", "0", "{startPositionTicks}", "0",
+		"{format}", "srt", "{container}", "mkv", "{imageType}", "Primary", "{imageIndex}", "0")
+	send := func(method, path, query string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "http://localhost/compat"+path+query, nil)
+		if method != http.MethodGet && method != http.MethodHead {
+			r = httptest.NewRequest(method, "http://localhost/compat"+path+query, strings.NewReader("{}"))
+			r.Header.Set("Content-Type", "application/json")
+		}
+		w := httptest.NewRecorder()
+		h.handler.ServeHTTP(w, r)
+		return w
+	}
+	routes, deliveries, publics := 0, 0, 0
+	err := chi.Walk(h.handler.(chi.Routes), func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
+		route = strings.TrimSuffix(route, "/")
+		name := method + " " + route
+		path := fill.Replace(route)
+		// Every other parameter (a user, series, playlist or position) gets
+		// an identifier.
+		for strings.Contains(path, "{") {
+			i, j := strings.IndexByte(path, '{'), strings.IndexByte(path, '}')
+			path = path[:i] + wire(testMovieID) + path[j+1:]
+		}
+		routes++
+		bare := send(method, path, "")
+		if public[name] {
+			publics++
+		} else if bare.Code != http.StatusUnauthorized {
+			t.Errorf("%s without credentials: %d", name, bare.Code)
+		}
+		scope := delivery[route]
+		if method != http.MethodGet && method != http.MethodHead {
+			scope = 0
+		}
+		if scope != 0 {
+			deliveries++
+		}
+		lookups := sessions.calls
+		for _, ticket := range tickets {
+			w := send(method, path, ticket.query)
+			switch {
+			case scope != 0 && ticket.scope == scope:
+				if w.Code == http.StatusUnauthorized {
+					t.Errorf("%s refuses the %s", name, ticket.name)
+				}
+			case w.Code != bare.Code || w.Body.String() != bare.Body.String():
+				t.Errorf("%s, %s: %d, %d without it", name, ticket.name, w.Code, bare.Code)
+			}
+		}
+		if scope == 0 && sessions.calls != lookups {
+			t.Errorf("%s looked the session of a ticket up", name)
+		}
+		return nil
+	})
+	if err != nil || routes < 64 || deliveries != 2*len(delivery) || publics != len(public) {
+		t.Fatalf("walk: %v, %d routes, %d of %d delivery and %d of %d public routes", err, routes, deliveries, 2*len(delivery), publics, len(public))
+	}
+	if playstate.writes != 0 || len(collections.created) != 0 || len(collections.deleted) != 0 || len(collections.moves) != 0 || len(collections.removed) != 0 || len(accounts.revokes) != 0 {
+		t.Fatalf("requests without credentials wrote: play state %d, playlists %d %d %d %d, revocations %d", playstate.writes,
+			len(collections.created), len(collections.deleted), len(collections.moves), len(collections.removed), len(accounts.revokes))
 	}
 }
 
