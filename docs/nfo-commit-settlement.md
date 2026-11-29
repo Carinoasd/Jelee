@@ -78,7 +78,7 @@ Store 方法：
 | 前進替換（phase 1 之後） | `-output` ↔ 目標 | 目標＝輸出，`-output`＝原文物件 | 身分＝計畫的目標身分，位元組＝原文 | 移除 `-output`（原文物件仍由 `-original-pin` 與最新 `.jelee.bak` 連結）→ 目錄 sync → 核對 → phase 2 |
 | 回滾（替換後失敗與 abort 共用） | `-rollback` ↔ 目標 | 目標＝回滾物件，`-rollback`＝輸出 | 身分＝輸出身分，位元組＝替換內容 | 移除 `-rollback`（輸出仍由 `-output-pin` 連結）→ 目錄 sync → 核對 → phase 3 |
 
-- 交換時兩個物件都以唯讀 handle 持有（身分不會被重用），結果只看觀察到的名稱，不看回傳的錯誤：什麼都沒動（EINVAL、ENOSYS、EOPNOTSUPP、seccomp 的 EPERM 等）就退回一般 rename；換出的是已核對的物件且位元組不變才算完成；換出的是外來物件（任何型別，符號連結也是）或已被原地改寫的物件就立刻再交換一次換回，條目以 `ErrChanged` 拒絕：外來物件回到目標，輸出回到 `-output`，備份輪替撤回。換回無法證明時回 `ErrRollback`（indeterminate），什麼都不刪，也不撤回備份輪替：目標可能已是輸出，保留備份時最新 `.jelee.bak` 仍連結原文物件。流程從不 unlink 目標上的物件；移除的只有自己的交換留下、而且該物件的 pin 仍在的那個私有名稱，移除前核對 native 鎖。
+- 交換時兩個物件都以唯讀 handle 持有（身分不會被重用），結果只看觀察到的名稱，不看回傳的錯誤：什麼都沒動（EINVAL、ENOSYS、EOPNOTSUPP、seccomp 的 EPERM 等）就退回一般 rename；換出的是已核對的物件且位元組不變才算完成；換出的是外來物件（任何型別，符號連結也是）或已被原地改寫的物件就立刻再交換一次換回。前進替換時條目以 `ErrChanged` 拒絕：外來物件回到目標，輸出回到 `-output`，備份輪替撤回；回滾交換時同樣換回、不取代外來物件，但回 `ErrRollback`（indeterminate），留給恢復與人工判斷。換回無法證明時回 `ErrRollback`（indeterminate），什麼都不刪，也不撤回備份輪替：目標可能已是輸出，保留備份時最新 `.jelee.bak` 仍連結原文物件。流程從不 unlink 目標上的物件；移除的只有自己的交換留下、而且該物件的 pin 仍在的那個私有名稱，移除前核對 native 鎖。
 - 移除殘留名稱後，各名稱的終態與一般 rename 完全相同，所以資料庫 phase、cleanup 與既有恢復路徑都不變，沒有新遷移；不變式延伸為「沒有 phase 1 ⇒ 這個 token 從未 rename 或交換目標」。
 - 退回一般 rename（Windows、BSD、macOS，以及 NFS、CIFS/SMB、多數 FUSE 等不支援交換的檔案系統）時，前進替換在 rename 前一刻重核目標身分，回滾在 rename 前要求目標仍是輸出、位元組等於替換內容；窗口縮到幾個系統呼叫，但不能消除。
 
