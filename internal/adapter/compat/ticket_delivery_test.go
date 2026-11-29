@@ -364,6 +364,17 @@ func TestDeliveryTicketsDisabledByDefault(t *testing.T) {
 	}
 	image, _ := sealTicket(key, ticketScopeImage, ticketExpiry(time.Now(), imageTicketPeriod), testSessionID, testMovieID, "")
 	assertEmpty(t, "image ticket", images.do(http.MethodGet, "/compat/Items/"+item+"/Images/Primary?tag="+strings.Repeat("ab", 32)+"."+image, nil), http.StatusUnauthorized)
+	// With credentials, the tag member is read as before tickets existed:
+	// only a tag that is itself a content tag reaches the pipeline (and may
+	// select the long cache policy); a composite one, such as a tag listed
+	// while tickets were on, selects none.
+	content := hex.EncodeToString(testImageDigest(0x11))
+	for tag, want := range map[string]string{content: content, content + "." + image: "", content + ".anything": ""} {
+		n := len(images.images.deliveries)
+		if w := images.get("/compat/Items/"+item+"/Images/Primary?tag="+tag, nativeToken); w.Code != http.StatusOK || len(images.images.deliveries) != n+1 || images.images.deliveries[n].Tag != want {
+			t.Fatalf("tag %q without tickets: %d, pipeline got %+v, want tag %q", tag, w.Code, images.images.deliveries[n:], want)
+		}
+	}
 
 	// Tickets need a session lookup.
 	base := Options{Authenticate: func(context.Context, string) (access.Principal, error) { return access.Principal{}, nil },

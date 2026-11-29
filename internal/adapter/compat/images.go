@@ -162,7 +162,7 @@ func (rt *router) itemImage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	delivery, err := parseImageQuery(q)
+	delivery, err := parseImageQuery(q, rt.opts.Tickets != nil)
 	if err != nil {
 		writeError(w, http.StatusBadRequest)
 		return
@@ -214,11 +214,13 @@ func imageIndex(raw string) (int, error) {
 // Content-Type states what was sent. The overlay and effect members
 // (PercentPlayed, UnplayedCount, Blur, BackgroundColor, ForegroundLayer)
 // are checked for syntax and ignored: the picture is delivered without
-// them. Tag is the content tag of a listed image tag: the part before the
-// first dot, where a listing with delivery tickets puts the image ticket
-// after it. Other members are ignored like upstream; transformation
-// parameters never reach here (media.GuardImage).
-func parseImageQuery(q browseQuery) (ImageDelivery, error) {
+// them. Tag is the content tag of a listed image tag. With delivery tickets
+// (composite), listings put the image ticket after the content tag, so the
+// content tag is the part before the first dot; without them, the member is
+// read exactly as before tickets existed, and a composite tag is no content
+// tag (ADR 0015 decision 8). Other members are ignored like upstream;
+// transformation parameters never reach here (media.GuardImage).
+func parseImageQuery(q browseQuery, composite bool) (ImageDelivery, error) {
 	var d ImageDelivery
 	bound := func(names ...string) (int, error) {
 		result := 0
@@ -281,7 +283,11 @@ func parseImageQuery(q browseQuery) (ImageDelivery, error) {
 			return d, errBadQuery
 		}
 	}
-	if tag, _, _ := strings.Cut(q.get("tag"), "."); validImageTag(tag) {
+	tag := q.get("tag")
+	if composite {
+		tag, _, _ = strings.Cut(tag, ".")
+	}
+	if validImageTag(tag) {
 		d.Tag = tag
 	}
 	return d, nil
