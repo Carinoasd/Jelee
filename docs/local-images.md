@@ -39,11 +39,11 @@ JELEE_IMAGE_TEMP_ROOT=/var/lib/jelee/image-work
 | 設定 | 預設 |
 | --- | ---: |
 | `JELEE_IMAGE_STORE_ROOT` | 空（停用） |
-| `JELEE_IMAGE_STORE_ORIGINAL_BYTES` | 4294967296（4 GiB，64 MiB–4 TiB） |
-| `JELEE_IMAGE_STORE_VARIANT_BYTES` | 1073741824（1 GiB，16 MiB–1 TiB） |
-| `JELEE_IMAGE_STORE_ENTRIES` | 131072（每類索引筆數，1024–2097152） |
+| `JELEE_IMAGE_STORE_ORIGINAL_BYTES` | 4294967296（4 GiB，64 MiB–4 TiB；原圖的軟上限） |
+| `JELEE_IMAGE_STORE_VARIANT_BYTES` | 1073741824（1 GiB，16 MiB–1 TiB；變體的硬上限） |
+| `JELEE_IMAGE_STORE_ENTRIES` | 131072（變體索引筆數，1024–2097152） |
 
-存放區根目錄的規則與 `image-work` 相同：已存在、私有、無符號連結別名、不在媒體根目錄內也不是其祖先，且不得與 `image-work` 重疊。版面為 `originals/<sha256 前兩碼>/<sha256>`、`variants/<世代>/<來源 sha256>/<變體 key>`（世代為 16 位十六進位）與私有 `tmp/`；寫入先寫 `tmp`、fsync 後原子 rename。原圖與變體各自有位元組與筆數上限，以記憶體 LRU 淘汰，最近使用時間以檔案 mtime（至多每分鐘更新一次）保存，重啟時以固定批次讀目錄重建索引。讀取一律核對大小，變體另核對標頭內的 SHA-256，原圖可選擇重算雜湊；損壞視為未命中並只刪除該檔。`variants` 可整個清空並按需重建：`ClearVariants` 不改名任何目錄（Windows 不允許改名含開啟中檔案的目錄），而是建立下一個世代目錄作為持久提交點、同時切換現役世代並清空索引，再逐檔刪除舊世代中自己命名的檔案。正被讀取的變體不受影響（Linux 與 NTFS 上讀取者仍讀到完整舊內容；`os.Root` 以 FILE_SHARE_DELETE 開檔、以 POSIX 語意刪除）。一時刪不掉的檔案（他程序以不共享刪除的方式開著、或檔案系統不支援 POSIX 刪除）留在舊世代，由之後的清除與每次啟動重試；重啟時只有編號最大的世代會被收錄，舊世代與舊版無世代的 `variants/<來源 sha256>/` 一律視為已清除，絕不重新收錄。單一變體的淘汰只刪檔不改名目錄，開啟中的檔案在 NTFS 上同樣可刪。存放區只刪除自己命名格式的檔案，其他檔案只計數不處理，也從不碰媒體根目錄。
+存放區根目錄的規則與 `image-work` 相同：已存在、私有、無符號連結別名、不在媒體根目錄內也不是其祖先，且不得與 `image-work` 重疊。版面為 `originals/<sha256 前兩碼>/<sha256>`、`released/<sha256 前兩碼>/<sha256>`（原圖的寬限區，留給依資料庫引用回收，目前沒有寫入者）、`variants/<世代>/<來源 sha256>/<變體 key>`（世代為 16 位十六進位）與私有 `tmp/`；寫入先寫 `tmp`、fsync 後原子 rename；新建的目錄先同步父目錄，原圖改名後再同步所在目錄與 `originals/`，同步失敗時回報錯誤而不是成功。原圖與變體語意相反。原圖只有無法從媒體庫重新讀到的內容（管理員上傳、抓取到的遠端圖片、內嵌封面、章節圖），以名稱查找、沒有記憶體索引，從不被淘汰；`JELEE_IMAGE_STORE_ORIGINAL_BYTES` 只是軟上限，超過時啟動日誌記 WARN（`image_store_originals_over_limit`），不刪除也不拒絕寫入；重啟只統計 `originals/` 與 `released/` 的檔數與位元組，空檔或超過 64 MiB 的檔案記為損壞（WARN `image_store_originals_damaged`）但保留。變體有位元組與筆數上限，以記憶體 LRU 淘汰，最近使用時間以檔案 mtime（至多每分鐘更新一次）保存，重啟時以固定批次讀目錄重建索引。讀取原圖時核對型別與大小上限並重算雜湊：內容不符時把檔案移到 `tmp/corrupt-<sha256>-<亂數>` 保留供檢查並視為未命中，讀取錯誤只讓這次請求改用下一個來源，檔案原封不動；變體核對大小與標頭內的 SHA-256，損壞視為未命中並只刪除該檔。`variants` 可整個清空並按需重建：`ClearVariants` 不改名任何目錄（Windows 不允許改名含開啟中檔案的目錄），而是建立下一個世代目錄作為持久提交點、同時切換現役世代並清空索引，再逐檔刪除舊世代中自己命名的檔案。正被讀取的變體不受影響（Linux 與 NTFS 上讀取者仍讀到完整舊內容；`os.Root` 以 FILE_SHARE_DELETE 開檔、以 POSIX 語意刪除）。一時刪不掉的檔案（他程序以不共享刪除的方式開著、或檔案系統不支援 POSIX 刪除）留在舊世代，由之後的清除與每次啟動重試；重啟時只有編號最大的世代會被收錄，舊世代與舊版無世代的 `variants/<來源 sha256>/` 一律視為已清除，絕不重新收錄。單一變體的淘汰只刪檔不改名目錄，開啟中的檔案在 NTFS 上同樣可刪。存放區只刪除自己命名格式的變體與暫存檔，從不刪除原圖，其他檔案只計數不處理，也從不碰媒體根目錄。
 
 ### 圖片資產表（schema 58）
 
@@ -80,9 +80,9 @@ GET /images/Logo/{itemID}?fillWidth=400&fillHeight=150&format=webp
 
 `tag`：1–128 位十六進位字元。等於原圖內容 SHA-256（大小寫不拘）時，回應改為 `Cache-Control: private, max-age=31536000, immutable`；不相符則維持 `private, no-cache, must-revalidate`，不會因此拒絕。兩種情況都保留強 ETag、`If-None-Match` 304 與 `Vary: Authorization, Cookie`（網頁端以 Cookie 驗證時同樣按憑證區分快取）。長快取用 `private`：圖片需要登入才能取得，共用快取（代理、CDN）不得保存；只有使用者自己的瀏覽器會保存一年。撤權後，該使用者瀏覽器裡已快取的副本無法收回，這是長快取的取捨。
 
-持久存放區（`JELEE_IMAGE_STORE_ROOT`）：啟動時列出現有媒體庫 root 做重疊檢查（未有媒體庫亦可啟動），之後每個讀取媒體庫檔案的請求再以 `CheckMediaRoot` 檢查該 root，重疊即回 unavailable。查詢順序為記憶體快取 → 存放區變體 → 解碼。變體 key 綁定管線版本、輸出上限、格式、寬高與品質。解碼後：原圖以內容雜湊入庫（已存在則略過）、變體寫入存放區，再 `PutImageVariant` 更新 `image_variants`；命中變體時 `TouchImageVariant`，索引缺列（寫入失敗或存放區重建）則補回。存放區或索引寫入失敗只計數，不影響已驗證的回應。
+持久存放區（`JELEE_IMAGE_STORE_ROOT`）：啟動時列出現有媒體庫 root 做重疊檢查（未有媒體庫亦可啟動），之後每個讀取媒體庫檔案的請求再以 `CheckMediaRoot` 檢查該 root，重疊即回 unavailable。查詢順序為記憶體快取 → 存放區變體 → 解碼。變體 key 綁定管線版本、輸出上限、格式、寬高與品質。解碼後：變體寫入存放區（媒體庫檔案在原處讀取，不複製到原圖區），再 `PutImageVariant` 更新 `image_variants`；命中變體時 `TouchImageVariant`，索引缺列（寫入失敗或存放區重建）則補回。存放區或索引寫入失敗只計數，不影響已驗證的回應。
 
-淘汰：變體用量達上限 90%（位元組或筆數）時喚醒單一背景工作，依 `ListOldestImageVariants` 由舊到新，`DeleteImageVariant` 回 true（列出後未被使用）才刪除對應檔案，降到 80% 停止；被觸碰過的列保留，檔案已不存在的過期列一併刪除。列刪除後即使停止中也完成刪檔。存放區自身的 LRU 仍是硬上限保險；索引缺列的孤兒檔由它處理。原圖不在此淘汰範圍內。停止時先等此工作結束，再關閉存放區與資料庫連線池。
+淘汰：變體用量達上限 90%（位元組或筆數）時喚醒單一背景工作，依 `ListOldestImageVariants` 由舊到新，`DeleteImageVariant` 回 true（列出後未被使用）才刪除對應檔案，降到 80% 停止；被觸碰過的列保留，檔案已不存在的過期列一併刪除。列刪除後即使停止中也完成刪檔。存放區自身的 LRU（只對變體）仍是硬上限保險；索引缺列的孤兒檔由它處理。原圖不在任何淘汰範圍內。停止時先等此工作結束，再關閉存放區與資料庫連線池。
 
 ## 相容層圖片路由（G24.2／G40.8）
 

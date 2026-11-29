@@ -52,13 +52,17 @@
 
 | 位置 | 内容 | 可否重建 |
 | --- | --- | --- |
-| `JELEE_IMAGE_STORE_ROOT/originals/<sha256 前两位>/<sha256>` | 原图，按内容寻址，相同内容只存一份 | 本地、NFO、内嵌来源可以重建；**锁定的远程图片与管理员上传的图片原图只存在这里**，见[备份与还原](backup-restore.md) |
+| `JELEE_IMAGE_STORE_ROOT/originals/<sha256 前两位>/<sha256>` | 只有无法从媒体库重新读到的原图：管理员上传、抓取到的远程图片（锁定与否都一样：已有内容的行不会再抓）、内嵌封面与章节图；按内容寻址，相同内容只存一份。本地与 NFO 图片在媒体库原处读取，从不复制到这里 | **不可重建，必须备份**，见[备份与还原](backup-restore.md)。不参与 LRU 淘汰，调低上限或重启都不会删除 |
+| `JELEE_IMAGE_STORE_ROOT/released/<sha256 前两位>/<sha256>` | 原图的宽限区：存放按数据库引用回收时已无由存放区供图的行引用的原图（目前没有写入者，启动时建立） | 不可重建；与 `originals/` 一样计入原图用量、一起备份，启动时从不删除 |
 | `JELEE_IMAGE_STORE_ROOT/variants/<世代>/<原图 sha256>/<变体键>` | 缩放后的变体，只有最新世代有效 | 可以重建 |
 | `JELEE_IMAGE_STORE_ROOT/tmp/` | 写入暂存，fsync 后原子重命名 | 不需要备份 |
+| `JELEE_IMAGE_STORE_ROOT/tmp/corrupt-<sha256>-<随机>` | 校验失败的原图，移开保留供人工检查 | 存放区从不删除；确认后可手动删除 |
 | `JELEE_IMAGE_TEMP_ROOT` | 处理过程中的临时文件 | 不需要备份，启动时清扫 |
 | 数据库 `item_images`、`image_variants`、`item_embedded_cover_attempts`、`item_chapter_image_attempts` | 槽位与来源、变体索引（含 LRU 时间）、内嵌封面与章节图尝试记录 | 随 `pg_dump` 备份；元数据导出只包含锁定的图片行 |
 
 未设置 `JELEE_IMAGE_STORE_ROOT` 时不启用持久存放区，只使用内存缓存。存放区目录不能与媒体根目录或 `JELEE_IMAGE_TEMP_ROOT` 重叠；存放区不认识的文件只计数，不读、不移动、不删除。各目录的创建者与清理者见[存储布局](storage-layout.md)。
+
+原图与变体的语义相反：原图是唯一副本，按名称查找、没有内存索引，所以不受条目数上限约束，也不会因为索引未命中而被当成不存在。`JELEE_IMAGE_STORE_ORIGINAL_BYTES` 只是软上限：超过时启动日志记 WARN `image_store_originals_over_limit`，启动扫描发现空文件或超过 64 MiB 的原图时记 WARN `image_store_originals_damaged`，两者都不删除、不拒绝写入任何原图。读取原图时内容与摘要不符，才把文件移到 `tmp/corrupt-*` 并当作未命中；读取错误（例如磁盘或网络文件系统的暂时性错误）只让本次请求改用下一个来源，文件原样保留。原图写入时先同步新建的目录与其父目录，改名后再同步所在目录与 `originals/`，同步失败时上传返回 `image_unavailable` 而不是假装成功。变体是可重建的缓存，按 LRU 淘汰，见[清理与修复](#清理与修复g4011g363g504)。
 
 ## HTTP 接口（G40.8）
 
@@ -105,7 +109,7 @@
 - 删除手动行（包括上传）后不会自动恢复；同一槽位同一来源若有扫描能识别的文件，下次扫描会以扫描行的身份加入。
 - 删除不会影响同一槽位的其他来源；删除上传后，槽位按选图顺序退回扫描行。
 
-删除与更换只动 `item_images` 的引用（G40.11）：媒体目录中的用户原图从不写入、移动或删除，持久存放区中的原图也保留（由存放区自己的淘汰处理）。不再被任何行引用的内容，Jelee 生成的变体会被清除（变体索引行与存放区文件），其他内容的变体不受影响；本地与 NFO 图片的行被删除后，下次扫描会重新发现它们。
+删除与更换只动 `item_images` 的引用（G40.11）：媒体目录中的用户原图从不写入、移动或删除；删除与更换本身也不删除持久存放区中的原图，原图不参与淘汰。不再被任何行引用的内容，Jelee 生成的变体会被清除（变体索引行与存放区文件），其他内容的变体不受影响；本地与 NFO 图片的行被删除后，下次扫描会重新发现它们。
 
 审计：上传写 `image.added`（该槽位此前没有上传行）或 `image.replaced`（替换之前的上传），锁的移交写 `image.unlocked`，锁定与解锁写 `image.locked`／`image.unlocked`，删除每行写一条 `image.deleted`。审计状态只含行 ID、槽位、来源、`reference`、锁与内容摘要，不含路径或网址。
 
@@ -157,9 +161,9 @@
 | `JELEE_IMAGE_OUTPUT_FORMATS` | `jpeg,webp` | `jpeg`、`webp` 的组合；列 `avif` 启动失败 |
 | `JELEE_IMAGE_DEFAULT_FORMAT` | `jpeg` | 必须在 `JELEE_IMAGE_OUTPUT_FORMATS` 中 |
 | `JELEE_IMAGE_CROP` | `smart` | `smart`、`center`、`off` |
-| `JELEE_IMAGE_STORE_ORIGINAL_BYTES` | 4 GiB | 64 MiB–4 TiB |
-| `JELEE_IMAGE_STORE_VARIANT_BYTES` | 1 GiB | 16 MiB–1 TiB |
-| `JELEE_IMAGE_STORE_ENTRIES` | 131072（每类） | 1024–2097152 |
+| `JELEE_IMAGE_STORE_ORIGINAL_BYTES` | 4 GiB | 64 MiB–4 TiB；软上限：超过时启动日志警告（`image_store_originals_over_limit`），从不删除原图 |
+| `JELEE_IMAGE_STORE_VARIANT_BYTES` | 1 GiB | 16 MiB–1 TiB；变体的硬上限 |
+| `JELEE_IMAGE_STORE_ENTRIES` | 131072（变体索引条目数） | 1024–2097152 |
 | `JELEE_ENABLE_EMBEDDED_COVERS` | `false` | 布尔值 |
 | `JELEE_ENABLE_CHAPTER_IMAGES` | `false` | 布尔值；需要探测、图片与 `JELEE_IMAGE_STORE_ROOT` |
 | `JELEE_ENABLE_IMAGE_FETCH` | `false`（仅本地图片） | 布尔值；需要 jobs、图片与 `JELEE_IMAGE_STORE_ROOT` |
@@ -193,12 +197,14 @@ rate(jelee_images_variants_generated_total[5m])
 ## 清理与修复（G40.11、G36.3、G50.4）
 
 - 变体按 LRU 淘汰：变体字节数或条目数达到 `JELEE_IMAGE_STORE_VARIANT_BYTES`／`JELEE_IMAGE_STORE_ENTRIES` 的 90% 时，后台循环通过数据库索引删除最久未用的变体，直到降到 80%；期间被访问过的变体会保留。
-- 通过[管理接口](#管理接口g4010g4011)删除或更换图片后，不再被引用的内容的变体立即清除；原图不删除。
+- 原图从不被淘汰；校验失败的原图移到 `tmp/corrupt-*` 保留，不会被删除。
+- 通过[管理接口](#管理接口g4010g4011)删除或更换图片后，不再被引用的内容的变体立即清除；删除操作本身不删除原图。
 - `jelee-cli repair image-variants`（或管理员接口 `POST /api/v1/admin/repairs`）以新世代整体作废现有变体，之后按需重新生成；`orphans` 修复动作清理没有对应文件的变体索引行。见[修复](repair.md)。
 - 一致性检查会比对 `item_images` 的引用与存放区清单，见[一致性检查](consistency.md)。
 
 ## 尚未完成
 
+- 不再被任何行引用的原图（已删除或更换的上传、被替换的远程与内嵌内容，以及旧版本绘制本地与 NFO 图片时复制进 `originals/` 的副本）目前不会自动删除，只计入原图用量与启动时的软上限警告；按数据库引用回收（经 `released/` 宽限区）尚未实现。
 - 图片管理只有 HTTP 接口，没有 CLI 命令，前端条目页也还没有操作入口。删除扫描写入的行只删除引用，文件仍在时下次扫描会重新加入；没有“不再采用此文件”的记录。
 - 手动或锁定、但还没有内容的 `remote` 行不会被刷新任务抓取，请求时不可用；图片刷新可用通用任务排程定期执行，但没有 CLI 命令。
 - 不支持 AVIF 输出与解码；WebP 只有无损输出（没有可靠的纯 Go 有损编码器，见 [ADR 0010](adr/0010-image-output-formats.md)），也不按 `Accept` 自动协商。

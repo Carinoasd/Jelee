@@ -19,8 +19,8 @@ PostgreSQL 是唯一的持久狀態（服務不寫本機狀態檔），所以「
 | `JELEE_WEBHOOK_MASTER_KEY`（或 `_FILE` 指向的檔） | **必須，與資料庫分開保存** | 密碼管理器／保管庫 | 所有 webhook 端點的簽章密鑰與自訂標頭永遠無法解開，見[密鑰](#密鑰) |
 | 部署設定（`.env`、Compose 覆寫檔、`JELEE_CONFIG` 指向的設定檔、反向代理設定） | 必須 | 版本控制或保管庫（含密碼的檔案只放保管庫） | 需要重新設定 |
 | 媒體目錄（影片、外掛字幕與音軌、`.jeleeignore`、NFO、`.jelee.bak`） | 使用者自行備份 | 使用者既有的媒體備份 | 不屬於 Jelee；Jelee 不會改動，也無法重建 |
-| `JELEE_IMAGE_STORE_ROOT` 的 `originals/` | 選用 | 檔案備份（停機或接受不一致） | 只是快取；但**鎖定的遠端圖片**原圖只存在這裡，見[本機卷](#本機卷) |
-| `JELEE_IMAGE_STORE_ROOT` 的 `variants/`、`tmp/` | 不備份 | — | 會重新產生 |
+| `JELEE_IMAGE_STORE_ROOT` 的 `originals/` 與 `released/` | **啟用存放區時必須** | 與 `pg_dump` 一起做檔案備份（停機時最一致），見[本機卷](#本機卷) | 管理員上傳、抓取到的遠端圖片（鎖定與否都一樣）、內嵌封面與章節圖的原圖只存在這裡，遺失後無法重建，對應的槽位退回下一個可用的圖片 |
+| `JELEE_IMAGE_STORE_ROOT` 的 `variants/`、`tmp/` | 不備份（`tmp/corrupt-*` 選用） | — | 變體會重新產生；`tmp/corrupt-*` 是校驗失敗而移開的原圖，只供人工檢查 |
 | `JELEE_IMAGE_TEMP_ROOT`、`$TMPDIR/jelee-service-*`、`jelee-probe-check-*`、Compose 的 `/tmp` tmpfs | 不備份 | — | 暫存，啟動清掃會清掉殘留 |
 | `.jelee-nfo-*.lock`、`.jelee-nfo-stage-*`、`.jelee-nfo-commit-*` | 不單獨備份 | 隨媒體備份即可 | 見[儲存佈局 NFO 旁車檔](storage-layout.md#nfo-旁车文件) |
 | 資料庫內的探測快取、NFO 快取、盤點、任務、統計 | 隨 `pg_dump` | — | 可重建：重新掃描與探測即可（耗時） |
@@ -86,7 +86,7 @@ chmod 600 backups/*
 
 - **資料庫卷**（`data/postgres`）：只透過 `pg_dump` 備份，見上節。
 - **媒體卷**（以 `:ro` 掛載到 `/media`）：使用者資產。Jelee 在資料庫裡只存媒體根的絕對路徑和相對路徑，所以**還原後媒體必須出現在相同的容器內路徑**（例如仍然掛載在 `/media`）。宿主機上的實際位置可以不同，只要掛載點一樣。
-- **圖片持久存放區**（`JELEE_IMAGE_STORE_ROOT`）：是快取，整個目錄在停機時可以刪除。唯一的例外是**鎖定的遠端圖片**：請求路徑不會抓取遠端網址，資料庫列只記得內容的 SHA-256，原圖只存在 `originals/`。不備份 `originals/` 時，還原後這些槽位會退回下一個可用的圖片，直到管理員重新整理圖片。需要完全一致時，在停機時連同 `originals/` 一起備份（`variants/` 與 `tmp/` 不需要）。
+- **圖片持久存放區**（`JELEE_IMAGE_STORE_ROOT`）：`originals/` 與 `released/` 不是快取，而是唯一副本。管理員上傳、抓取到的遠端圖片（已有內容的列不會再抓，鎖定與否都一樣；預設的「只用本機圖片」模式完全不抓）、內嵌封面與章節圖（擷取結果按媒體檔指紋記住，檔案不變就不會再擷取）都只存在這裡；請求路徑不會抓取遠端網址，資料庫列只記得內容的 SHA-256。啟用存放區時必須把 `originals/` 與 `released/` 和 `pg_dump` 一起備份，最好在停機時進行，讓資料庫與檔案一致；遺失時這些槽位只會退回下一個可用的圖片，無法自動重建。本地與 NFO 圖片在媒體庫原處讀取，不在存放區裡。`variants/` 與 `tmp/` 不需要備份（變體會重新產生；`tmp/corrupt-*` 是校驗失敗而移開的原圖，只供人工檢查），可以在停機時刪除；`originals/` 與 `released/` 不可刪除。
 - **暫存**：`JELEE_IMAGE_TEMP_ROOT`、`$TMPDIR` 下的服務暫存、Compose 的 `/tmp`、開發用的 `.testdata/` 都不備份；啟動清掃會處理殘留（[儲存佈局](storage-layout.md#暂存与崩溃残留)）。
 
 ## 密鑰
