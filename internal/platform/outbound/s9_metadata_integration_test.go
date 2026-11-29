@@ -95,8 +95,16 @@ func TestConfiguredTMDBBudgetThroughActualTLS(t *testing.T) {
 		active.Add(-1)
 		_, _ = fmt.Fprintf(w, `{"id":%s,"title":"Movie","release_date":"2024-02-29"}`, strings.TrimPrefix(r.URL.Path, "/3/movie/"))
 	})
-	if err := provider.WithGovernance(metadata.Governance{RequestInterval: 100 * time.Millisecond, MaxConcurrent: 1, DailyLimit: 3}); err != nil {
+	if err := provider.WithGovernance(metadata.Governance{RequestInterval: 100 * time.Millisecond, MaxConcurrent: 1, DailyLimit: 4}); err != nil {
 		t.Fatal(err)
+	}
+	// The governor spaces request starts before the connection is set up,
+	// so a request that also pays for the TCP and TLS handshake reaches the
+	// server later than one on a pooled connection. One governed request
+	// first opens the connection; the gaps between the three concurrent
+	// requests then measure the configured interval itself.
+	if _, err := provider.Movie(context.Background(), 100, "en-US"); err != nil {
+		t.Fatal("warm-up request", err)
 	}
 	var wg sync.WaitGroup
 	for id := int32(1); id <= 3; id++ {
@@ -107,21 +115,21 @@ func TestConfiguredTMDBBudgetThroughActualTLS(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if peak.Load() != 1 || calls.Load() != 3 {
+	if peak.Load() != 1 || calls.Load() != 4 {
 		t.Fatalf("peak=%d calls=%d", peak.Load(), calls.Load())
 	}
 	mu.Lock()
-	for i := 1; i < len(starts); i++ {
+	for i := 2; i < len(starts); i++ {
 		// Server-side arrival can trail the governed start slightly.
 		if gap := starts[i].Sub(starts[i-1]); gap < 80*time.Millisecond {
 			t.Fatalf("configured interval not enforced: gap=%v", gap)
 		}
 	}
 	mu.Unlock()
-	if _, err := provider.Movie(context.Background(), 4, "en-US"); err == nil || calls.Load() != 3 {
+	if _, err := provider.Movie(context.Background(), 4, "en-US"); err == nil || calls.Load() != 4 {
 		t.Fatalf("daily limit reached the network: err=%v calls=%d", err, calls.Load())
 	}
-	if value, err := provider.Movie(context.Background(), 2, "en-US"); err != nil || value.ProviderID != 2 || calls.Load() != 3 {
+	if value, err := provider.Movie(context.Background(), 2, "en-US"); err != nil || value.ProviderID != 2 || calls.Load() != 4 {
 		t.Fatal("cached answer unavailable after the daily limit")
 	}
 }
