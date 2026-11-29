@@ -282,7 +282,7 @@ func (s *Store) FinishNFOWriteJob(ctx context.Context, lease domain.JobLease, st
 	if err != nil {
 		return false, err
 	}
-	resolved, err := finishNFOWriteJob(ctx, tx, s.webhooksOn(), lease, current, facts, state, code, "")
+	resolved, err := finishNFOWriteJob(ctx, tx, s.webhooksOn(), lease, facts, state, code, "")
 	if err != nil {
 		return false, err
 	}
@@ -339,7 +339,7 @@ func (s *Store) StopNFOWriteJob(ctx context.Context, lease domain.JobLease, plan
 		if err = guardedJobUpdate(ctx, tx, lease, `UPDATE jobs SET state='queued',error_code='',finished_at=NULL,attempts=CASE WHEN $2 THEN GREATEST(attempts-1,0) ELSE attempts END,owner=NULL,lease_until=NULL WHERE id=$1::uuid`, lease.Job.ID, planned); err != nil {
 			return "", false, err
 		}
-	} else if resolved, err = finishNFOWriteJob(ctx, tx, s.webhooksOn(), lease, current, facts, state, code, endedJobReason(planned)); err != nil {
+	} else if resolved, err = finishNFOWriteJob(ctx, tx, s.webhooksOn(), lease, facts, state, code, endedJobReason(planned)); err != nil {
 		return "", false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -367,7 +367,7 @@ func readNFOWriteFinishFacts(ctx context.Context, tx pgx.Tx, job string, generat
 // transaction. reason, when not empty, names in the job.finished audit the
 // interruption that ended the run (see endedJobReason). It reports whether
 // the job needs no recovery.
-func finishNFOWriteJob(ctx context.Context, tx pgx.Tx, webhooks bool, lease, current domain.JobLease, f nfoWriteFinishFacts, state, code, reason string) (bool, error) {
+func finishNFOWriteJob(ctx context.Context, tx pgx.Tx, webhooks bool, lease domain.JobLease, f nfoWriteFinishFacts, state, code, reason string) (bool, error) {
 	if state == domain.JobSucceeded && (!f.journaled || f.pending || !f.complete) {
 		return false, domain.ErrConflict
 	}
