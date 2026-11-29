@@ -69,6 +69,14 @@ Runtime 的圖片處理器取得同一 budget。來源暫存取得 I/O；快取�
 
 探測既有 BusyReleasesBeforeBackoff 矩陣亦使用真共用限額器，驗證 lookup/acquire/process 三類忙碌退避前 total/CPU/IO 歸零，恢復成功後仍無配額殘留；Windows及Linuxrace通過。
 
+## 內嵌封面取色
+
+目錄同步的內嵌封面段（G40.4）每張封面以一個 I/O 配額執行沙箱提取、驗證與寫入存放區，返回時釋放；之後才呼叫圖片處理器的 `DescribeStoredImage` 取色（G40.7），由處理器自己取得 CPU 配額。取色有自己的單檔期限（與提取相同，預設 30 秒）；取色失敗或逾時只是不記顏色，任務被取消時整段照常立即停止。取色之後只剩寫入資料庫，不需要重新取得 I/O。
+
+第 15 階段之前取色在 I/O 配額的範圍內進行，形成巢狀持有：total=1（設定值，或自適應控制器在壓力下壓到 1）時，CPU 請求排隊等待自己持有的 I/O，每張封面都等到單檔期限、顏色永久遺失（該次嘗試仍記為已存放，檔案不變就不再重試）；等待期間總量滿額，掃描、NFO、直投、Webhook 與元資料外連等其他消費者全部排隊。
+
+驗證：`internal/platform/jobs/resources_test.go` 的 `TestSharedBudgetEmbeddedCoverDescribesWithoutNesting`（真 Budget CPU1／IO1／total1／queue1：提取時 IO 與 total 各 1、取色時不持有任何共用配額、兩張封面都記下顏色、結束後配額歸零）。
+
 ## 忽略目錄掃描
 
 兩種目錄遍歷路徑 ScanIgnoreDirectory／ScanFamilyIgnoreDirectory 都使用 runner 既有 acquireWork 取得 I/O，掃描與同步 SaveBatch 回呼返回後釋放。因為範圍只包單一目錄，沒有把整個工作或基線階段包在配額內；佇列滿與取消沿用共用 worker 的有界等待。

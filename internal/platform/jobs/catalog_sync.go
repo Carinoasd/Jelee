@@ -326,7 +326,28 @@ const (
 // embeddedCover runs one extraction and turns it into a recordable result.
 // Skip is an outcome that must not be remembered; stop ends the pass when the
 // sandboxed tool is unavailable. err is set only when the job is cancelled.
+// A stored cover is described after storeEmbeddedCover returned its IO
+// permit: the describer takes its own CPU permit, and shared permits never
+// nest (app.WorkBudget), so a total quota of one cannot wait on itself.
 func (r *Runner) embeddedCover(ctx context.Context, options *EmbeddedCoverOptions, candidate domain.EmbeddedCoverCandidate, timeout time.Duration) (domain.EmbeddedCoverResult, embeddedCoverStep, error) {
+	result, step, err := r.storeEmbeddedCover(ctx, options, candidate, timeout)
+	if err != nil || step != embeddedCoverRecord || result.Outcome != domain.EmbeddedCoverStored || options.Describer == nil {
+		return result, step, err
+	}
+	describeCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	digest := [32]byte(result.Content.SHA256)
+	if described, err := options.Describer.DescribeStoredImage(describeCtx, digest); err == nil {
+		result.Content.AverageColor, result.Content.DominantColor = described.AverageColor, described.DominantColor
+	} else if ctx.Err() != nil {
+		return domain.EmbeddedCoverResult{}, embeddedCoverStop, ctx.Err()
+	}
+	return result, embeddedCoverRecord, nil
+}
+
+// storeEmbeddedCover extracts one cover and stores its bytes under one IO
+// permit, released when it returns.
+func (r *Runner) storeEmbeddedCover(ctx context.Context, options *EmbeddedCoverOptions, candidate domain.EmbeddedCoverCandidate, timeout time.Duration) (domain.EmbeddedCoverResult, embeddedCoverStep, error) {
 	release, err := r.acquireWork(ctx, app.WorkIO)
 	if err != nil {
 		return domain.EmbeddedCoverResult{}, embeddedCoverStop, ctx.Err()
@@ -368,12 +389,5 @@ func (r *Runner) embeddedCover(ctx context.Context, options *EmbeddedCoverOption
 	}
 	result.Outcome = domain.EmbeddedCoverStored
 	result.Content = &domain.ItemImageContent{SHA256: digest[:], Width: cover.Width, Height: cover.Height, Format: cover.Format, Bytes: size, FetchedAt: time.Now().UTC().Truncate(time.Microsecond)}
-	if options.Describer != nil {
-		if described, err := options.Describer.DescribeStoredImage(fileCtx, digest); err == nil {
-			result.Content.AverageColor, result.Content.DominantColor = described.AverageColor, described.DominantColor
-		} else if ctx.Err() != nil {
-			return domain.EmbeddedCoverResult{}, embeddedCoverStop, ctx.Err()
-		}
-	}
 	return result, embeddedCoverRecord, nil
 }

@@ -202,3 +202,69 @@ func TestSharedBudgetProbeWaitDoesNotHoldChildLease(t *testing.T) {
 		}
 	}
 }
+
+// budgetDescriber samples colors under its own CPU permit, the way the
+// image processor's DescribeStoredImage does, and records the shared
+// permits its caller held when it was called.
+type budgetDescriber struct {
+	budget *resources.Budget
+	held   []resources.Stats
+	err    error
+}
+
+func (d *budgetDescriber) DescribeStoredImage(ctx context.Context, digest [32]byte) (domain.ItemImageContent, error) {
+	d.held = append(d.held, d.budget.Stats())
+	// Bound the wait so a nested caller fails here instead of hanging; a
+	// caller holding no permit is granted at once.
+	wait, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	release, err := d.budget.Acquire(wait, app.WorkCPU)
+	if err != nil {
+		d.err = err
+		return domain.ItemImageContent{}, err
+	}
+	defer release()
+	average, dominant := 0x102030, 0x405060
+	return domain.ItemImageContent{SHA256: digest[:], AverageColor: &average, DominantColor: &dominant}, nil
+}
+
+// P2-4: with total=1 the cover pass extracts and stores under the IO permit
+// and returns it before the describer takes CPU; nesting them would wait on
+// itself until the per-file deadline and lose the colors.
+func TestSharedBudgetEmbeddedCoverDescribesWithoutNesting(t *testing.T) {
+	b, _ := resources.New(resources.Limits{CPU: 1, IO: 1, Total: 1, Queue: 1})
+	io := resources.Stats{IO: 1, Total: 1}
+	extractor := &coverExtractor{hook: func() {
+		if s := b.Stats(); s != io {
+			t.Errorf("extract class: %+v", s)
+		}
+	}}
+	describer := &budgetDescriber{budget: b}
+	repository := &coverRepository{pages: [][]domain.EmbeddedCoverCandidate{{coverJobCandidate("a"), coverJobCandidate("b")}}}
+	r := coverRunner(&EmbeddedCoverOptions{Repository: repository, Extractor: extractor, Store: &coverStore{}, Describer: describer, FileTimeout: 30 * time.Second})
+	r.options.Budget = b
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if storage, err := r.extractEmbeddedCovers(ctx, domain.JobLease{}); err != nil || storage {
+		t.Fatal("pass", err, storage)
+	}
+	if len(describer.held) != 2 || describer.err != nil {
+		t.Fatalf("describer: %d calls, err %v, held %+v", len(describer.held), describer.err, describer.held)
+	}
+	for _, held := range describer.held {
+		if held != (resources.Stats{}) {
+			t.Fatalf("described while holding %+v", held)
+		}
+	}
+	if len(repository.recorded) != 2 {
+		t.Fatal("recorded", len(repository.recorded))
+	}
+	for _, recorded := range repository.recorded {
+		if recorded.Outcome != domain.EmbeddedCoverStored || recorded.Content == nil || recorded.Content.AverageColor == nil || *recorded.Content.AverageColor != 0x102030 {
+			t.Fatal("cover colors lost", recorded.Outcome)
+		}
+	}
+	if b.Stats() != (resources.Stats{}) {
+		t.Fatal("cover pass leaked a permit", b.Stats())
+	}
+}
