@@ -380,6 +380,7 @@ func TestSettleNFOCommitFilesExchangeNeverDisplacesForeignTarget(t *testing.T) {
 	t.Run("swap_back_failed", func(t *testing.T) {
 		s := settleFixture(t, 1)
 		names := s.files.plan.names()
+		before := settleSnapshot(t, s)
 		p := newExchangeProbe()
 		p.beforeExchange = func(call int, root *os.Root, _, _ string) error {
 			if call == 1 {
@@ -402,6 +403,12 @@ func TestSettleNFOCommitFilesExchangeNeverDisplacesForeignTarget(t *testing.T) {
 			t.Fatal("foreign object lost")
 		}
 		checkSettleObject(t, s, "movie.nfo", s.files.output, s.replacement)
+		// The target may hold the output, so the rotation is kept: the newest
+		// backup still links the original and the evicted backup is retained.
+		checkSettleObject(t, s, nfoBackupName("movie.nfo", 0), s.files.plan.target, s.original)
+		if settleSnapshot(t, s)[nfoSettleEvictedName(s.files.plan)] != before[nfoBackupName("movie.nfo", 0)] {
+			t.Fatal("the evicted backup was not retained")
+		}
 	})
 	t.Run("swap_back_reported_failure", func(t *testing.T) {
 		// The swap back took effect but reported a failure: the foreign object

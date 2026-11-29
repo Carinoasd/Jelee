@@ -78,7 +78,7 @@ Store 方法：
 | 前進替換（phase 1 之後） | `-output` ↔ 目標 | 目標＝輸出，`-output`＝原文物件 | 身分＝計畫的目標身分，位元組＝原文 | 移除 `-output`（原文物件仍由 `-original-pin` 與最新 `.jelee.bak` 連結）→ 目錄 sync → 核對 → phase 2 |
 | 回滾（替換後失敗與 abort 共用） | `-rollback` ↔ 目標 | 目標＝回滾物件，`-rollback`＝輸出 | 身分＝輸出身分，位元組＝替換內容 | 移除 `-rollback`（輸出仍由 `-output-pin` 連結）→ 目錄 sync → 核對 → phase 3 |
 
-- 交換時兩個物件都以唯讀 handle 持有（身分不會被重用），結果只看觀察到的名稱，不看回傳的錯誤：什麼都沒動（EINVAL、ENOSYS、EOPNOTSUPP、seccomp 的 EPERM 等）就退回一般 rename；換出的是已核對的物件且位元組不變才算完成；換出的是外來物件（任何型別，符號連結也是）或已被原地改寫的物件就立刻再交換一次換回，條目以 `ErrChanged` 拒絕：外來物件回到目標，輸出回到 `-output`，備份輪替撤回。換回無法證明時回 `ErrRollback`（indeterminate），什麼都不刪。流程從不 unlink 目標上的物件；移除的只有自己的交換留下、而且該物件的 pin 仍在的那個私有名稱，移除前核對 native 鎖。
+- 交換時兩個物件都以唯讀 handle 持有（身分不會被重用），結果只看觀察到的名稱，不看回傳的錯誤：什麼都沒動（EINVAL、ENOSYS、EOPNOTSUPP、seccomp 的 EPERM 等）就退回一般 rename；換出的是已核對的物件且位元組不變才算完成；換出的是外來物件（任何型別，符號連結也是）或已被原地改寫的物件就立刻再交換一次換回，條目以 `ErrChanged` 拒絕：外來物件回到目標，輸出回到 `-output`，備份輪替撤回。換回無法證明時回 `ErrRollback`（indeterminate），什麼都不刪，也不撤回備份輪替：目標可能已是輸出，保留備份時最新 `.jelee.bak` 仍連結原文物件。流程從不 unlink 目標上的物件；移除的只有自己的交換留下、而且該物件的 pin 仍在的那個私有名稱，移除前核對 native 鎖。
 - 移除殘留名稱後，各名稱的終態與一般 rename 完全相同，所以資料庫 phase、cleanup 與既有恢復路徑都不變，沒有新遷移；不變式延伸為「沒有 phase 1 ⇒ 這個 token 從未 rename 或交換目標」。
 - 退回一般 rename（Windows、BSD、macOS，以及 NFS、CIFS/SMB、多數 FUSE 等不支援交換的檔案系統）時，前進替換在 rename 前一刻重核目標身分，回滾在 rename 前要求目標仍是輸出、位元組等於替換內容；窗口縮到幾個系統呼叫，但不能消除。
 
@@ -124,7 +124,7 @@ S3／S6 是「外部競態＋恰好在換回前當機」的雙重故障：恢復
 - worker：runner 端到端兩筆、單筆被拒其餘照寫、取消在 Rename 後生效時回滾、worker 當機後新 runner 的 claim sweep＋恢復迴圈接手。
 - 中斷（第 15 階段 S15-3）：第 1 筆替換後關窗 → 不到一個租約就 failed（`job_timeout`）且已收尾，第 2 筆維持原文；尚無 journal 時關窗 → queued、attempt 退還，開窗後 succeeded；`Runner.Stop` → Stop 返回時已 failed（`job_timeout`）並收尾；worker 當機後租約過期且時段關閉 → 恢復迴圈的過期回收＋恢復 → succeeded；`StopNFOWriteJob` 的各種結果（暫停退還、釋放照計、用完、取消、pending token 交給恢復、全部替換即成功、舊租約重放拒絕）；`StopExpiredNFOWriteJobs` 只停止租約過期的 nfo_write。
 
-- 原子交換（S15-4，nfo 套件，linux）：`TestSettleNFOCommitFilesExchangeNeverDisplacesForeignTarget`（正常交換、四種不支援交換的錯誤退回一般 rename、退回後 rename 失敗、交換前一刻外來檔案／原地改寫／符號連結被換回、換回失敗、以交換回滾、回滾退回一般 rename、退回時拒絕覆蓋被改寫的輸出、回滾交換換回外來或被改寫的目標、交換已生效卻回報錯誤時仍依觀察到的名稱判定：前進照常完成、換回照常拒絕、回滾照常還原）、`TestSettleNFOCommitFilesResumesInterruptedExchange`（S1、S4 的續作與 abort，pin 不在或外來物件時保留）、`TestSettleNFOCommitFilesAbruptExchange`（真子程序在交換一返回就 `os.Exit`，新程序續作並正規化），以及原語本身的 `TestNativeNFOExchangeSwapsOnlyPlainEntries`（只交換同目錄的單一元件名稱，其他情況什麼都不動）。修正前以掛在 rename 的競態測試重現：外來寫入者的物件被取代而遺失，結算仍回報 replaced。
+- 原子交換（S15-4，nfo 套件，linux）：`TestSettleNFOCommitFilesExchangeNeverDisplacesForeignTarget`（正常交換、四種不支援交換的錯誤退回一般 rename、退回後 rename 失敗、交換前一刻外來檔案／原地改寫／符號連結被換回、換回失敗（備份輪替保留）、以交換回滾、回滾退回一般 rename、退回時拒絕覆蓋被改寫的輸出、回滾交換換回外來或被改寫的目標、交換已生效卻回報錯誤時仍依觀察到的名稱判定：前進照常完成、換回照常拒絕、回滾照常還原）、`TestSettleNFOCommitFilesResumesInterruptedExchange`（S1、S4 的續作與 abort，pin 不在或外來物件時保留）、`TestSettleNFOCommitFilesAbruptExchange`（真子程序在交換一返回就 `os.Exit`，新程序續作並正規化），以及原語本身的 `TestNativeNFOExchangeSwapsOnlyPlainEntries`（只交換同目錄的單一元件名稱，其他情況什麼都不動）。修正前以掛在 rename 的競態測試重現：外來寫入者的物件被取代而遺失，結算仍回報 replaced。
 
 回歸：`^(TestNFOCommit.*|TestNFOWrite.*|TestStage.*|TestJob.*|TestJobs.*|.*Migrat.*|TestSettle.*|TestCommitNFOWrite.*)$` 於 postgres／nfo／app 套件，`-p 1 -parallel 2`，排除寫入 GB 級資料的配額測試（`TestNFOCommitAttemptGlobalQuotaSnapshots`、`TestNFOCommitAttemptMigrationRefusesHistoricalExcess`、`TestNFOWriteNativeReceipt*ExactBytes*`、`TestNFOQuota*`）：828 PASS；唯一失敗 `TestNFOWriteNativeReceiptPlanSQLBinding/deferred/*` 在基底 eaa0b32473 同樣失敗（catalog v53 觸發器先拒絕），與本批無關。
 
