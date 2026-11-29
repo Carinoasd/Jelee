@@ -254,7 +254,7 @@ PlaybackInfo 隨媒體庫模組掛載；串流、字幕與音訊路由只在直�
 
 - `MediaSourceId` 選來源（32 位 hex 或帶連字號），也可以是多分片版本的後續片（G21.1），省略則最佳版本（多分片版本即其第一片）；來源不屬於該條目、條目不存在或無權限一律回隱藏狀態、空主體。格式錯誤 400。
 - `Static=true`：原檔直投，上游同樣忽略的定位成員（`AudioStreamIndex`、`SubtitleStreamIndex`、`StartTimeTicks`…）一併忽略。沒有 `Static` 時上游會走編碼器，所以只允許 `MediaSourceId`、`DeviceId`、`PlaySessionId`、`Tag`、`Container`、`api_key`／`ApiKey`；多帶任何其他成員（例如 `AudioStreamIndex`、`StartTimeTicks`、`Context`）視為要求不同的串流，409。
-- 轉換參數（`VideoCodec`、`AudioCodec`——含與原始相同的值與 `copy`、`MaxStreamingBitrate`、`TranscodingMaxAudioChannels`、`SegmentContainer`、`Width`、`Static=false` 或空值、`<codec>-level`…）不論有無 `Static` 都由 `GuardProduction` 回 409，連直投模組都不會進入。
+- 轉換參數（`VideoCodec`、`AudioCodec`——含與原始相同的值與 `copy`、`MaxStreamingBitrate`、`TranscodingMaxAudioChannels`、`SegmentContainer`、`Width`、`Static=false` 或空值、`<codec>-level`…）不論有無 `Static` 都由 `GuardProduction` 回 409，連直投模組都不會進入。Kotlin SDK 1.8.12 的 `getVideoStreamUrl`（Jellyfin Android TV 直投用）在每個網址附上預設的 `streamOptions={}` 與 `enableAudioVbrEncoding=true`，兩者都不是轉換要求，搭配 `Static=true` 照常直投；`enableAudioVbrEncoding` 的其他值（`false`、`0`…）仍 409。
 - 路徑的 `.{container}` 或 query `Container` 必須等於原檔容器（接受 `matroska`、`ts`、`m2ts`、`m4v` 別名），否則是 remux 要求，409；原檔容器未知時帶容器一律 409。
 - 驗證：與其他路由相同，只接受 native 工作階段；播放器常把 token 放在 `api_key`／`ApiKey` query，照樣接受，但 web 工作階段一律 401。
 - 查詢目錄失敗依瀏覽模組的錯誤格式（空主體 404／403／503）；進入直投模組後的錯誤（429 並發上限、416 Range、412…）沿用自有 envelope，與 409 一致。成功回應不受相容層請求逾時限制，由直投模組的寫入期限控制。

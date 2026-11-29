@@ -371,6 +371,45 @@ func TestVideoStreamServesOriginal(t *testing.T) {
 	}
 }
 
+// TestVideoStreamAcceptsKotlinSDKStreamURL replays, with credentials, the
+// direct play URL Jellyfin Android TV builds through the Kotlin SDK 1.8.12
+// (VideosApi.getVideoStreamUrl with static=true): the SDK appends its
+// defaults streamOptions={} and enableAudioVbrEncoding=true to every URL,
+// and neither asks for a conversion. Another enableAudioVbrEncoding value
+// still does.
+func TestVideoStreamAcceptsKotlinSDKStreamURL(t *testing.T) {
+	h := newPlaybackHarness(t, http.StatusNotFound)
+	base := "/compat/Videos/" + wire(testMovieID) + "/stream?container=mkv&static=true"
+	defaults := "&mediaSourceId=" + wire(testSourceID) + "&streamOptions=%7B%7D&enableAudioVbrEncoding=true"
+	sum := sha256.Sum256(testMovieBytes)
+	for _, target := range []string{base + defaults, base + "&tag=x" + defaults} {
+		header := authHeader(nativeToken)
+		header.Set("Range", "bytes=1024-2047")
+		header.Set("User-Agent", "Jellyfin-AndroidTV/0.19.4 ExoPlayerLib/1.11.1")
+		w := h.do(http.MethodGet, target, header)
+		if w.Code != http.StatusPartialContent || !bytes.Equal(w.Body.Bytes(), testMovieBytes[1024:2048]) {
+			t.Fatalf("range %s: %d %q", target, w.Code, w.Body.Bytes()[:min(w.Body.Len(), 64)])
+		}
+		if w := h.get(target, nativeToken); w.Code != http.StatusOK || sha256.Sum256(w.Body.Bytes()) != sum {
+			t.Fatalf("full %s: %d %d bytes", target, w.Code, w.Body.Len())
+		}
+		if w := h.do(http.MethodHead, target, authHeader(nativeToken)); w.Code != http.StatusOK || w.Header().Get("Content-Length") != strconv.Itoa(len(testMovieBytes)) {
+			t.Fatalf("head %s: %d %v", target, w.Code, w.Header())
+		}
+	}
+	if h.rejections != 0 {
+		t.Fatalf("the SDK defaults were refused %d times", h.rejections)
+	}
+	refused := len(h.resolver.sources)
+	for _, value := range []string{"false", "0", "x"} {
+		target := base + strings.Replace(defaults, "enableAudioVbrEncoding=true", "enableAudioVbrEncoding="+value, 1)
+		assertStatus(t, target, h.get(target, nativeToken), http.StatusConflict)
+	}
+	if len(h.resolver.sources) != refused {
+		t.Fatal("a refused encoder switch reached delivery")
+	}
+}
+
 // Every request to change the bytes is 409 and never reaches delivery.
 func TestVideoStreamRefusesTransformations(t *testing.T) {
 	h := newPlaybackHarness(t, http.StatusNotFound)

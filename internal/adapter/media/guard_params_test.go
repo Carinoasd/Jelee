@@ -2,6 +2,7 @@ package media
 
 import (
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -109,6 +110,54 @@ func TestGuardRejectsDisabledDirectSwitches(t *testing.T) {
 		if err := guardQuery(t, key, "FALSE"); err != nil {
 			t.Errorf("query %s=FALSE blocked: %v", key, err)
 		}
+	}
+}
+
+// TestGuardAcceptsUpstreamDefaultAudioVbrEncoding pins the upstream default
+// of the encoder switch enableAudioVbrEncoding: the upstream Kotlin SDK
+// 1.8.12 (VideosApi.getVideoStreamUrl) writes it as true into every stream
+// URL it builds, and true asks the encoder for nothing. It, an empty value
+// and JSON null pass; any other value still asks for the encoder.
+func TestGuardAcceptsUpstreamDefaultAudioVbrEncoding(t *testing.T) {
+	for _, key := range keyVariants("enableAudioVbrEncoding") {
+		for _, value := range []string{"true", "TRUE", "True", "1", ""} {
+			if err := guardQuery(t, key, value); err != nil {
+				t.Errorf("query %s=%q blocked: %v", key, value, err)
+			}
+		}
+		for _, value := range []string{"true", "null", `"true"`} {
+			if err := guardBody(t, "application/json", `{"`+key+`":`+value+`}`); err != nil {
+				t.Errorf("json %s=%s blocked: %v", key, value, err)
+			}
+		}
+		if err := guardBody(t, "application/x-www-form-urlencoded", url.QueryEscape(key)+"=true"); err != nil {
+			t.Errorf("form %s=true blocked: %v", key, err)
+		}
+		for _, value := range []string{"false", "FALSE", "0", "no", "x"} {
+			if err := guardQuery(t, key, value); !errors.Is(err, ErrTranscodeDisabled) {
+				t.Errorf("query %s=%q: error=%v", key, value, err)
+			}
+		}
+		for _, value := range []string{"false", "0", "1", `"no"`, "{}", "[]"} {
+			if err := guardBody(t, "application/json", `{"`+key+`":`+value+`}`); !errors.Is(err, ErrTranscodeDisabled) {
+				t.Errorf("json %s=%s: error=%v", key, value, err)
+			}
+		}
+		if err := guardBody(t, "application/x-www-form-urlencoded", url.QueryEscape(key)+"=false"); !errors.Is(err, ErrTranscodeDisabled) {
+			t.Errorf("form %s=false: error=%v", key, err)
+		}
+	}
+	// The direct play URL the SDK builds for the upstream Android TV client,
+	// verbatim: its defaults streamOptions={} and enableAudioVbrEncoding=true
+	// follow the caller's members.
+	sdk := "/Videos/c000000000004000800000000000000c/stream?container=mkv&static=true&tag=x&mediaSourceId=e000000000004000800000000000000e&streamOptions=%7B%7D&enableAudioVbrEncoding=true"
+	for name, guard := range map[string]func(*http.Request) error{"production": GuardProduction, "image": GuardImage, "playback info": GuardPlaybackInfo, "report": GuardPlaybackReport} {
+		if err := guard(httptest.NewRequest(http.MethodGet, sdk, nil)); err != nil {
+			t.Errorf("%s guard blocks the SDK stream URL: %v", name, err)
+		}
+	}
+	if err := GuardProduction(httptest.NewRequest(http.MethodGet, strings.Replace(sdk, "enableAudioVbrEncoding=true", "enableAudioVbrEncoding=false", 1), nil)); !errors.Is(err, ErrTranscodeDisabled) {
+		t.Errorf("SDK stream URL with enableAudioVbrEncoding=false: %v", err)
 	}
 }
 
