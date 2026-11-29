@@ -93,7 +93,8 @@ An expired or replaced owner cannot checkpoint, complete or release the job.
 | Persistent cancellation from heartbeat or directory persistence | Cancel scanning; join heartbeat; finish as `cancelled` with a fresh bounded context. |
 | Cancellation arrives during completion | On completion conflict, confirm the flag and valid lease once, then finish as `cancelled`. |
 | Heartbeat fails or lease is lost | Cancel scanning, join heartbeat and leave recovery to the repository; never claim successful completion or retry persistence with an old lease. |
-| Service stops | Cancel and join scanning/heartbeat, then release the valid lease to the queue while retaining checkpoints. A persisted cancellation is completed as cancelled by the repository. |
+| Work window closes | Cancel and join, then refund the claim with `PauseJob`, keeping checkpoints; a real failure that raced the closure still fails. An export step that yielded still yields. |
+| Service stops | Cancel and join scanning/heartbeat, then release the valid lease to the queue while retaining checkpoints. A persisted cancellation is completed as cancelled by the repository. An export step that yielded still yields. |
 | Maximum runtime expires | Finish as `failed` with `job_timeout`; do not compare missing entries. |
 | Scanner returns an error | Finish with a safe code; do not compare missing entries. |
 

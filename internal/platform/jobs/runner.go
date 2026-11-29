@@ -565,18 +565,23 @@ func (r *Runner) run(serviceCtx context.Context, lease domain.JobLease) {
 		r.logger.WarnContext(serviceCtx, "job ownership could not be retained", "component", "jobs", "taskId", lease.Job.ID, "code", "job_lease_lost")
 		return
 	}
+	// A closed work window and a stopping service interrupt a run; neither is
+	// a failure, a cancellation or a runtime limit of the job.
+	windowClosed := errors.Is(cause, errWindowClosed)
+	stopping := serviceCtx.Err() != nil && !errors.Is(cause, errCancelRequested)
 	// An export that submitted a child write job (or found one running) hands
 	// its worker back; the gate in the claim keeps it queued until the child is
-	// terminal. A cancel or runtime limit that raced the yield takes the
-	// normal finish below instead.
-	if lease.Job.Kind == domain.JobNFOExport && errors.Is(err, app.ErrNFOExportYield) && cause == nil {
+	// terminal. An interruption that raced the yield does not undo the step it
+	// persisted, so the job still yields; a cancel or runtime limit that raced
+	// it takes the normal finish below instead.
+	if lease.Job.Kind == domain.JobNFOExport && errors.Is(err, app.ErrNFOExportYield) && (cause == nil || windowClosed || stopping) {
 		outcome = "yielded"
 		r.yieldNFOExport(serviceCtx, lease)
 		return
 	}
 	// A planned closure refunds the current claim only after work and monitor
 	// have joined. The repository rechecks persisted cancellation under its lock.
-	if errors.Is(cause, errWindowClosed) && (err == nil || errors.Is(err, context.Canceled)) {
+	if windowClosed && (err == nil || errors.Is(err, context.Canceled)) {
 		dbCtx, cancelDB := context.WithTimeout(context.WithoutCancel(serviceCtx), r.options.DBOperationTimeout)
 		defer cancelDB()
 		if err := r.repository.(app.JobPauseRepository).PauseJob(dbCtx, lease); err != nil {
@@ -585,7 +590,7 @@ func (r *Runner) run(serviceCtx context.Context, lease domain.JobLease) {
 		return
 	}
 	// Cleanup survives service cancellation but always has its own short bound.
-	if serviceCtx.Err() != nil && !errors.Is(cause, errCancelRequested) {
+	if stopping {
 		dbCtx, cancelDB := context.WithTimeout(context.WithoutCancel(serviceCtx), r.options.DBOperationTimeout)
 		defer cancelDB()
 		if err := r.repository.ReleaseJob(dbCtx, lease); err != nil {
