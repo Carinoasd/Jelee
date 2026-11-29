@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -320,10 +321,12 @@ func TestImageAssetsRuntimePostgresIntegration(t *testing.T) {
 	if files := assetVariantFiles(t, storeRoot); indexed == 0 || files != indexed {
 		t.Fatalf("variant files=%d index=%d", files, indexed)
 	}
+	// Library files are read in place: none is copied into the originals,
+	// which hold only bytes that exist nowhere else.
 	for s, digest := range digests {
 		name := hex.EncodeToString(digest[:])
-		if _, err := os.Stat(filepath.Join(storeRoot, "originals", name[:2], name)); err != nil {
-			t.Fatalf("original of %s/%d not stored", s.imageType, s.index)
+		if _, err := os.Stat(filepath.Join(storeRoot, "originals", name[:2], name)); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("library file of %s/%d copied into the originals: %v", s.imageType, s.index, err)
 		}
 	}
 	// Revocation applies to stored variants, tags and conditional requests.
@@ -371,7 +374,7 @@ func TestImageAssetsRuntimePostgresIntegration(t *testing.T) {
 	if err := store.Pool.QueryRow(ctx, `SELECT count(*) FROM image_variants`).Scan(&indexed); err != nil || indexed != 0 || assetVariantFiles(t, storeRoot) != 0 {
 		t.Fatal("eviction left variants", indexed)
 	}
-	if !reopened.HasOriginal(remoteDigest) || !reopened.HasOriginal(digests[slots[0]]) {
-		t.Fatal("eviction removed originals")
+	if !reopened.HasOriginal(remoteDigest) || reopened.HasOriginal(digests[slots[0]]) {
+		t.Fatal("eviction removed the stored original, or a library file was copied")
 	}
 }

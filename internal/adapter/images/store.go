@@ -42,11 +42,12 @@ import (
 //	                                          kept for inspection
 //
 // The two classes have opposite semantics. An original is the only copy of
-// an upload, a fetched remote image, an embedded cover or a chapter image. No
-// bound, restart or failed read ever deletes an original. Originals are found
-// by name, not through an index, so no entry bound applies to them and an
-// index miss can never pose as absence; their byte limit is a soft limit that
-// is only reported. A variant is derived data that a miss rebuilds: a bounded
+// an upload, a fetched remote image, an embedded cover or a chapter image;
+// library files are read in place and never copied here. No bound, restart
+// or failed read ever deletes an original. Originals are found by name, not
+// through an index, so no entry bound applies to them and an index miss can
+// never pose as absence; their byte limit is a soft limit that is only
+// reported. A variant is derived data that a miss rebuilds: a bounded
 // in-memory LRU (bytes and MaxEntries) evicts variants, and their recency
 // persists as file mtime.
 //
