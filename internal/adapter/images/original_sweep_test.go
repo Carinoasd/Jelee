@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -625,6 +626,114 @@ func TestStoreSweepRestoreRehashesTheCopyItWouldKeep(t *testing.T) {
 	}
 	if stats := store.Stats(); stats.Corrupt != 1 || stats.OriginalEntries != 1 || stats.RemoveErrors != 0 {
 		t.Errorf("accounting after the restore %+v", stats)
+	}
+	sweepAccounting(t, fixture.root, store)
+}
+
+// A release never destroys the copy that may be the good one: when released/
+// already holds a copy, the copy below originals/ is rehashed before it
+// replaces it. A damaged copy below originals/, truncated or of the same
+// length, is quarantined and the released copy stays as the original's copy,
+// its grace period starting now; a matching copy moves over a damaged
+// released one, which is quarantined. Either way a database that references
+// the original again gets its right bytes back.
+func TestStoreSweepReleaseNeverOverwritesTheGoodCopy(t *testing.T) {
+	good := []byte(strings.Repeat("good original bytes ", 64))
+	flipped := bytes.Clone(good)
+	flipped[300] ^= 1
+	for name, test := range map[string]struct {
+		original, released, quarantined []byte
+	}{
+		"truncated copy below originals/":         {good[:100], good, good[:100]},
+		"same-length damage below originals/":     {flipped, good, flipped},
+		"released copy of another length damaged": {good, []byte("damaged"), []byte("damaged")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fixture := newStoreFixture(t)
+			clock := newSweepClock()
+			digest := sha256.Sum256(good)
+			sweepWrite(t, fixture.root, storeOriginalsDir, digest, test.original, clock.get())
+			sweepWrite(t, fixture.root, storeReleasedDir, digest, test.released, clock.get())
+			store := sweepStore(t, fixture, clock)
+			clock.add(48 * time.Hour)
+			refs := newSweepRefs()
+			if got := sweepPass(t, store, refs); got.Released != 1 || got.Reclaimed != 0 || sweepArea(t, fixture.root, digest) != "released" {
+				t.Errorf("release over an existing released copy %+v, %q", got, sweepArea(t, fixture.root, digest))
+			}
+			data, err := os.ReadFile(filepath.Join(fixture.root, storeOriginalName(storeReleasedDir, digest)))
+			if err != nil || !bytes.Equal(data, good) {
+				t.Fatalf("the released copy holds %d bytes, not the %d good ones (%v)", len(data), len(good), err)
+			}
+			if got := sweepModified(t, fixture.root, storeReleasedDir, digest); !got.Equal(clock.get()) {
+				t.Errorf("the release did not start the grace period of the kept copy: %v", got)
+			}
+			kept := storeQuarantined(t, fixture.root, digest)
+			if len(kept) != 1 {
+				t.Fatal("the damaged copy was not set aside", storeFiles(t, fixture.root))
+			}
+			if data, err := os.ReadFile(filepath.Join(fixture.root, "tmp", kept[0])); err != nil || !bytes.Equal(data, test.quarantined) {
+				t.Error("the quarantine copy does not hold the damaged bytes", err)
+			}
+			if stats := store.Stats(); stats.Corrupt != 1 || stats.RemoveErrors != 0 {
+				t.Errorf("release accounting %+v", stats)
+			}
+			sweepAccounting(t, fixture.root, store)
+
+			refs.set(digest, true)
+			if got := sweepPass(t, store, refs); got.Restored != 1 || sweepArea(t, fixture.root, digest) != "originals" {
+				t.Errorf("restore of the referenced original %+v", got)
+			}
+			object, err := store.OpenOriginal(context.Background(), digest, true)
+			if err != nil {
+				t.Fatal("the referenced original cannot be served after the restore", err)
+			}
+			if !bytes.Equal(storeRead(t, object), good) {
+				t.Error("the restored original does not hold the good bytes")
+			}
+			sweepAccounting(t, fixture.root, store)
+		})
+	}
+}
+
+// A copy below originals/ that cannot be read cannot prove it is the good
+// one: the release keeps both copies as they are, the original's mtime
+// included, and the next pass, once the copy reads again, releases it over
+// the released duplicate.
+func TestStoreSweepReleaseKeepsBothCopiesOnAReadError(t *testing.T) {
+	fixture := newStoreFixture(t)
+	clock := newSweepClock()
+	content := []byte(strings.Repeat("an original on a flaky disk ", 64))
+	digest := sha256.Sum256(content)
+	sweepWrite(t, fixture.root, storeOriginalsDir, digest, content, clock.get())
+	sweepWrite(t, fixture.root, storeReleasedDir, digest, content, clock.get())
+	written := clock.get()
+	name := storeOriginalName(storeOriginalsDir, digest)
+	var failReads atomic.Bool
+	store := sweepStore(t, fixture, clock, func(s *Store) {
+		next := s.openName
+		s.openName = func(opened string) (*os.File, error) {
+			if failReads.Load() && filepath.Clean(opened) == name {
+				// A handle whose reads fail, as with EIO from a flaky disk.
+				return os.OpenFile(filepath.Join(fixture.root, opened), os.O_WRONLY, 0)
+			}
+			return next(opened)
+		}
+	})
+	clock.add(48 * time.Hour)
+	refs := newSweepRefs()
+	failReads.Store(true)
+	if got := sweepPass(t, store, refs); got.Released != 0 || sweepArea(t, fixture.root, digest) != "both" {
+		t.Errorf("a release over a copy it could not read %+v, %q", got, sweepArea(t, fixture.root, digest))
+	}
+	if !sweepModified(t, fixture.root, storeOriginalsDir, digest).Equal(written) || len(storeQuarantined(t, fixture.root, digest)) != 0 {
+		t.Error("a read error changed the mtime or quarantined a copy")
+	}
+	if stats := store.Stats(); stats.Corrupt != 0 {
+		t.Errorf("a read error was counted as corruption %+v", stats)
+	}
+	failReads.Store(false)
+	if got := sweepPass(t, store, refs); got.Released != 1 || sweepArea(t, fixture.root, digest) != "released" {
+		t.Errorf("the next pass did not release the original %+v, %q", got, sweepArea(t, fixture.root, digest))
 	}
 	sweepAccounting(t, fixture.root, store)
 }

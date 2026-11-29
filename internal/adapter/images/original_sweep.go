@@ -222,7 +222,8 @@ func (s *Store) eachOriginalBatch(ctx context.Context, area string, cutoff time.
 // the same key lock, so a put since the reference query is seen here. The
 // new mtime then marks the release and starts the grace period. A move the
 // platform refuses (Windows: a file pinned by another process) keeps the
-// original with its old mtime, so the next pass retries it.
+// original with its old mtime, so the next pass retries it. A copy already
+// in released/ is replaced only by a copy that matches the digest.
 func (s *Store) releaseOriginal(ctx context.Context, digest [32]byte, cutoff time.Time) (bool, error) {
 	unlock, err := s.lockKey(ctx, storeKey{class: storeOriginals, source: digest})
 	if err != nil {
@@ -243,6 +244,27 @@ func (s *Store) releaseOriginal(ctx context.Context, digest [32]byte, cutoff tim
 		return false, nil
 	case err != nil:
 		replaced = nil
+	default:
+		// A released copy is already there (left by a crash, a put that
+		// could not drop it, or an operator); it may be the good one. Only a
+		// copy that rehashes to the digest may replace it.
+		switch _, err := s.verifyOriginal(ctx, digest, name, info); {
+		case err == nil:
+			if replaced.Size() != info.Size() {
+				// A released copy of another length is damaged: set it aside.
+				s.corrupt.Add(1)
+				if s.quarantine(digest, target, replaced) != nil {
+					return false, nil
+				}
+				replaced = nil
+			}
+		case errors.Is(err, errStoreMismatch):
+			return s.releaseOverDamaged(digest, name, target, info), nil
+		case ctx.Err() != nil:
+			return false, ctx.Err()
+		default:
+			return false, nil // A read error keeps both copies for the next pass.
+		}
 	}
 	bucket := filepath.Dir(target)
 	if s.ensureDir(storeReleasedDir) != nil || s.ensureDir(bucket) != nil {
@@ -269,6 +291,27 @@ func (s *Store) releaseOriginal(ctx context.Context, digest [32]byte, cutoff tim
 	_ = s.syncOriginalName(bucket)
 	s.released.Add(1)
 	return true, nil
+}
+
+// releaseOverDamaged releases an original whose copy at name, below
+// originals/, failed verification while released/ holds another copy at
+// target: that copy stays as the original's copy, and the damaged one is
+// quarantined. It runs under the digest's key lock. The released copy's mtime
+// is stamped first, so its grace period starts with this release and a phase
+// two in the same pass cannot delete it; a refused step keeps both copies,
+// and the next pass retries.
+func (s *Store) releaseOverDamaged(digest [32]byte, name, target string, info fs.FileInfo) bool {
+	now := s.now()
+	if s.root.Chtimes(target, now, now) != nil {
+		s.removeErrors.Add(1)
+		return false
+	}
+	s.corrupt.Add(1)
+	if s.quarantine(digest, name, info) != nil {
+		return false
+	}
+	s.released.Add(1)
+	return true
 }
 
 // reclaimReleased deletes one released original that has been in released/
