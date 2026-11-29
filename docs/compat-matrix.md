@@ -27,7 +27,7 @@ G05仍部分完成：舊C#的直播與Channel控制器已刪除並提供[明確�
 
 ## 第三方客戶端相容層（`/compat`，G24.1～G24.4、G10.4）
 
-目前有骨架、系統模組、使用者／登入模組、媒體庫瀏覽模組（只讀）、播放模組（播放資訊含 DeviceProfile 完整評估、原檔直投串流、外掛字幕與 Jelee 擴充路由上的外掛音軌原樣直投、擷取的內嵌字幕與字型、OCR 衍生字幕；不提供 Remux，見 [ADR 0013](adr/0013-no-remux-no-keyframe-table.md)）、播放狀態模組（含收藏）、圖片模組（條目海報／背景圖與列表圖片 tag）與合集／播放清單模組；下表以外的路由一律回 404。尚未做真實客戶端驗收（G24.5），不能宣稱任何客戶端已可使用。
+目前有骨架、系統模組、使用者／登入模組、媒體庫瀏覽模組（只讀）、播放模組（播放資訊含 DeviceProfile 完整評估、原檔直投串流、外掛字幕與 Jelee 擴充路由上的外掛音軌原樣直投、擷取的內嵌字幕與字型、OCR 衍生字幕；不提供 Remux，見 [ADR 0013](adr/0013-no-remux-no-keyframe-table.md)）、播放狀態模組（含收藏）、圖片模組（條目海報／背景圖與列表圖片 tag）、劇集模組（季、集、接著看）與最新加入，以及合集／播放清單模組；下表以外的路由一律回 404。尚未做真實客戶端驗收（G24.5），不能宣稱任何客戶端已可使用。
 
 ### 掛載與開關
 
@@ -67,6 +67,10 @@ G05仍部分完成：舊C#的直播與Channel控制器已刪除並提供[明確�
 | `GET /compat/UserViews`、`GET /compat/Users/{userId}/Views` | native 工作階段（目錄開啟時才掛載） | 可見媒體庫的 `QueryResult`（`CollectionFolder`） |
 | `GET /compat/Items`、`GET /compat/Users/{userId}/Items` | 同上 | 篩選／排序／分頁後的 `QueryResult<BaseItemDto>` |
 | `GET /compat/Items/{itemId}`、`GET /compat/Users/{userId}/Items/{itemId}` | 同上 | 單一條目或媒體庫的 `BaseItemDto`；可播放條目附直投 `MediaSources` |
+| `GET /compat/Shows/{seriesId}/Seasons` | 同上；`userId` 自己或管理員 | 影集的季，依季號排序（特別篇 0 在前、無季號在後），`QueryResult<BaseItemDto>`；見「劇集模組與最新加入」 |
+| `GET /compat/Shows/{seriesId}/Episodes` | 同上 | 整部影集或一季的單集，依季號、集號排序；`season`、`seasonId`、`startItemId`、`adjacentTo`、分頁 |
+| `GET /compat/Shows/NextUp` | 同上 | 每部影集的下一集（最近觀看的影集在前） |
+| `GET /compat/Items/Latest`、`GET /compat/Users/{userId}/Items/Latest` | 同上 | 最新加入的 `BaseItemDto` **陣列**（不是 QueryResult），同一影集的單集合併成影集 |
 | `GET`、`POST /compat/Items/{itemId}/PlaybackInfo` | 同上 | `PlaybackInfoResponse`：只列客戶端可直投的來源；沒有則 `ErrorCode`=`NoCompatibleStream` |
 | `GET /compat/Videos/{itemId}/AdditionalParts` | native 工作階段 | `QueryResult<BaseItemDto>`：預設版本的第 2..n 片（G21.1），每片一個條目、唯一的 `MediaSource` 就是該片；單檔條目為空列表 |
 | `GET`、`HEAD /compat/Videos/{itemId}/stream`、`…/stream.{container}` | native 工作階段（直投開啟時才掛載） | 原檔位元組（交給伺服器的直投模組，Range／HEAD／限流／撤銷斷流同自有 API） |
@@ -148,14 +152,14 @@ G05仍部分完成：舊C#的直播與Channel控制器已刪除並提供[明確�
 | 無 `ParentId` | 非遞迴：上游列使用者根資料夾的子項，即媒體庫資料夾（依名稱排序，可用 `SearchTerm` 過濾）；遞迴：所有可見條目 |
 | `Recursive` | `true`／`false`（大小寫不敏感），其他值 400。未指定且 `ParentId` 是媒體庫並有 `IncludeItemTypes` 時，比照上游預設遞迴 |
 | `IncludeItemTypes`、`ExcludeItemTypes` | `Movie`、`Series`、`Season`、`Episode`、`Video`（Jelee 的 HomeVideo）、`CollectionFolder`；合集服務接上時另有 `BoxSet`（合集）與 `Playlist`（播放清單），只在類型篩選**只有**這兩者時列出（見「合集與播放清單模組」），與其他類型混用時忽略；其他合法名稱（`Audio`、`Folder`…）不匹配任何條目；非英數字 400 |
-| `SortBy` | `SortName`／`Name`（排序標題，否則標題；不分大小寫）、`PremiereDate`、`ProductionYear`（年份事實，否則上映日期的年）；可多個，ID 為最後的穩定排序。`DateCreated`、`Random` 等 Jelee 沒有資料的鍵忽略。預設依 `SortName` 升冪 |
+| `SortBy` | `SortName`、`IndexNumber`、`ParentIndexNumber`：季依季號、單集依季號再集號（上游季與集的 SortName 就是編號），其他條目與沒有編號者在後、依排序標題（否則標題；不分大小寫）；`Name`：只依排序標題；`PremiereDate`；`ProductionYear`（年份事實，否則上映日期的年）；`DateCreated`：加入時間（NFO `dateadded`，否則同步記錄的檔案修改時間；都沒有者升冪在前、降冪在後）。可多個，ID 為最後的穩定排序。`Random` 等其他鍵忽略。未指定時同 `SortName` 升冪 |
 | `SortOrder` | `Ascending`／`Descending`，逐鍵對應；不足者沿用第一個（上游 `GetOrderBy` 規則）。升冪時無值者在前、降冪時在後 |
 | `StartIndex` | ≥0，上限 1,000,000；超出結尾回空 `Items` 但保留 `TotalRecordCount` |
 | `Limit` | 未指定或大於 500 一律以 500 計（上游無上限）；`0` 只回 `TotalRecordCount` |
 | `SearchTerm` | 標題不分大小寫的子字串比對，`%`、`_`、`\` 按字面比對；最多 128 字元，否則 400 |
-| `Fields` | `Overview`、`SortName`、`ParentId` 依上游只在要求時輸出；其他值忽略。列表不輸出 `MediaSources` |
+| `Fields` | `Overview`、`SortName`、`ParentId`、`DateCreated`（有加入時間時）依上游只在要求時輸出；其他值忽略。列表不輸出 `MediaSources` |
 | `Ids` | 最多 100 個；只回可見者（依要求順序，仍套用類型過濾），不存在與無權限者同樣略過；合集與播放清單的 ID 也可查（受 `BoxSet`／`Playlist` 類型過濾） |
-| `IsFavorite`、`Filters` | 收藏篩選（G24.2）：`IsFavorite=true` 或 `Filters` 含 `IsFavorite`／`IsFavoriteOrLikes`（Jelee 沒有「喜歡」，兩者相同）只列讀取身分的收藏；`IsFavorite=false` 只列非收藏；兩者矛盾（`IsFavorite=false` 加 `Filters=IsFavorite`）回空結果。`IsFavorite` 只接受 `true`／`false`，其他值 400。媒體庫資料夾、合集與播放清單不會是收藏，所以要求收藏時不列它們；篩選同樣套用到 `Ids` 查詢與合集／清單的成員。`Filters` 的其他值（`IsPlayed`、`IsResumable`…）仍忽略 |
+| `IsFavorite`、`Filters` | 收藏篩選（G24.2）：`IsFavorite=true` 或 `Filters` 含 `IsFavorite`／`IsFavoriteOrLikes`（Jelee 沒有「喜歡」，兩者相同）只列讀取身分的收藏；`IsFavorite=false` 只列非收藏；兩者矛盾（`IsFavorite=false` 加 `Filters=IsFavorite`）回空結果。`IsFavorite` 只接受 `true`／`false`，其他值 400。媒體庫資料夾、合集與播放清單不會是收藏，所以要求收藏時不列它們；篩選同樣套用到 `Ids` 查詢與合集／清單的成員。`Filters` 的其他值（`IsPlayed`、`IsResumable`…）與 `IsPlayed` 參數在 `/Items` 仍忽略（只有最新加入讀 `isPlayed`，見「劇集模組與最新加入」） |
 
 回應 `QueryResult`：`Items`、`TotalRecordCount`（符合條件的總數，不受分頁影響）、`StartIndex`。
 
@@ -167,7 +171,20 @@ G05仍部分完成：舊C#的直播與Channel控制器已刪除並提供[明確�
 
 **圖片欄位**：`ImageTags`、`BackdropImageTags`、`PrimaryImageAspectRatio`（`Fields` 要求時；單一條目一律），見「圖片模組」。圖片功能未開啟時 `ImageTags` 為空物件、`BackdropImageTags` 為空陣列。
 
-**省略**（上游的 null）：`SeriesId`／`SeasonId`／`SeriesName`、`IndexNumber`／`ParentIndexNumber`、`ChildCount`（合集與清單除外）、`DateCreated`、人物、類型、片商、外部 ID、評分、`Path`。列表不提供 `RunTimeTicks`。
+**季與單集的成員**：季帶 `IndexNumber`（季號，特別篇為 0）、`SeriesId`、`SeriesName`；單集帶 `IndexNumber`（集號）、`IndexNumberEnd`（多集檔的最後一集）、`ParentIndexNumber`（季號；單集本身沒有時取所連季）、`SeasonId`、`SeasonName`、`SeriesId`、`SeriesName`。編號依[目錄同步](catalog-sync.md)記載的讀取優先序（G21.2）：鎖定的校正，否則 NFO 事實，否則檔名；不知道的編號省略。影集與季只有在讀取身分看得到它們時才出現（單集可能因條目規則單獨可見）。與上游相同，這些成員不受 `Fields` 控制。`DateCreated` 在 `Fields` 要求（或單一條目）且有加入時間時才有。
+
+**省略**（上游的 null）：`ChildCount`（合集、清單與最新加入的影集分組除外）、`SeriesPrimaryImageTag`、`ParentBackdropImageTags`、`UserData.UnplayedItemCount`、人物、類型、片商、外部 ID、評分、`Path`。列表不提供 `RunTimeTicks`。
+
+### 劇集模組與最新加入（G24.2）
+
+隨媒體庫模組掛載。相容層只呼叫目錄服務的 `Browse`／`BrowseItem`／`Episodes`／`NextUp`；每一列（季、單集、影集）都在同一條 SQL 以統一權限過濾器綁定讀取身分（含客戶端管控限制的媒體庫）。這些列表語句在關閉 JIT 的唯讀交易中執行（見[存取控制](access-control.md)的「已知成本」）。讀取身分（`userId` 或舊路由的 `{userId}`）規則同媒體庫模組；`Fields`、`EnableImages`／`ImageTypeLimit`／`EnableImageTypes`、`UserData` 與圖片 tag 也與 `/Items` 相同。
+
+- **`/Shows/{seriesId}/Seasons`**：影集看不到或不存在回隱藏狀態（預設 404、空主體）；看得到但不是影集回空列表（上游 404）。`isSpecialSeason=true` 只列季號 0、`false` 去掉；`isMissing=true` 為空（Jelee 沒有缺集）；`adjacentTo` 只留該季與前後各一（找不到時全部保留）。沒有分頁，最多 500 季，`TotalRecordCount` 為列出的季數。
+- **`/Shows/{seriesId}/Episodes`**：有 `seasonId` 時只看該季（季看不到、不存在或不是季回隱藏狀態，與上游「找不到季」相同），包含直接掛在影集下且季號相符的單集；否則整部影集，`season` 依季號過濾（大於任何可能季號時為空）。`startItemId` 從該集開始（找不到時為空），`adjacentTo` 只留該集與前後各一（找不到時全部保留），兩者之後才分頁；`TotalRecordCount` 為過濾後總數。`Limit` 未指定或大於 500 以 500 計，`Limit=0` 只回總數。`isMissing=true` 為空；`sortBy` 忽略（上游只有 `Random` 有作用）。
+- **`/Shows/NextUp`**：候選影集是讀取身分有任何單集播放紀錄的影集（最多最近 1000 部），依最近觀看降冪；指定 `seriesId` 時只看該影集，沒看過也會給第一集。候選影集本身必須看得到。每部影集取「最後看完的那一集」之後第一個未播放的單集（依季號、集號；多集檔以最後一集計；季號 0 的特別篇與沒有編號的單集不參與），沒有看完的就取第一個未播放的。`enableResumable=false` 時下一集有續播點的影集不列（不往後找）。`parentId` 可以是媒體庫、影集或季（取其影集；與 `seriesId` 不同時為空），其他類型或看不到時為空；`nextUpDateCutoff`（ISO 8601 或 `yyyyMMddHHmmss`）剔除更早觀看的影集；`enableRewatching` 不支援（視為 false），`disableFirstEpisode` 忽略（上游已廢止），`enableTotalRecordCount`、`enableUserData` 只檢查格式。
+- **`/Items/Latest`**：回應是陣列。預設只列未播放的電影、單集與家庭影片（`UserConfiguration.HidePlayedInLatest`=true；`isPlayed` 可覆寫）；`includeItemTypes` 可改類型（只有不支援的類型時為空陣列）；`parentId` 可以是媒體庫、影集或季，其他（合集、播放清單、虛擬資料夾、單一條目）或看不到時回空陣列。依加入時間（NFO `dateadded`，否則同步記錄的檔案修改時間）、編號、年份降冪，先讀 `limit`×5 筆（最多 500）；`groupItems`（預設 true）時同一影集（讀取身分看得到的）的單集合併為一組，組的位置是最新那一集，組裡多於一集時回影集條目並帶 `ChildCount`，只有一集時回該集；與上游相同，湊滿 `limit` 組就停，之後的單集不再併入已有的組。`limit` 預設 20、最多 100，`0` 回空陣列。沒有任何加入時間證據的條目（明確匯入且無 NFO）排在最後。
+
+刻意與上游不同之處：可見但不是影集的 `seriesId` 回空列表；季集列表最多 500 項（`TotalRecordCount` 會告知，可分頁）；`NextUp` 不支援重看；沒有「直接掛在影集下的單集」的虛擬季；以檔案修改時間代表加入時間（保留時間戳的複製會讓新檔看起來較舊，NFO `<dateadded>` 永遠優先）；`SeriesPrimaryImageTag`、`ParentBackdropImageTags`、`UserData.UnplayedItemCount`、季的 `ChildCount` 與列表的 `RunTimeTicks` 仍不提供。
 
 ### 合集與播放清單模組（G24.2、G02.1、G48.3）
 
@@ -343,18 +360,20 @@ PlaybackInfo 隨媒體庫模組掛載；串流、字幕與音訊路由只在直�
 
 ### 契約與測試
 
-- 黃金檔：`internal/adapter/compat/testdata/golden/`（`system_info_public.json`、`system_info.json`、`system_ping.json`、`users_authenticate_by_name.json`、`users_me.json`、`users_by_id_admin.json`、`library_user_views.json`、`library_user_views_admin.json`、`library_items.json`、`library_items_root.json`、`library_item_detail.json`、`library_item_folder.json`、`playback_info.json`、`playback_info_no_compatible.json`、`playback_info_codec_conditions.json`、`device_profile_matrix.json`、`library_items_images.json`、`library_item_detail_images.json`、`collections_user_views.json`、`collections_view_detail.json`、`collections_boxsets.json`、`collections_boxset_detail.json`、`collections_boxset_members.json`、`playlists_items.json`、`playlists_detail.json`），以 `go test ./internal/adapter/compat -run 'TestGoldenResponses|TestAuthenticateByName$|TestCurrentUser|TestUserByID|TestUserViews|TestItems|TestItemByID|TestItemImageTags|TestPlaybackInfoAcceptsCapabilityDeclarations|TestPlaybackInfoRefusals|TestPlaybackInfoCodecConditions|TestDeviceProfileMatrix|Collection|BoxSet|Playlist' -update` 重產。`playback_info.json` 同時是「帶真實客戶端形狀的 DeviceProfile（含 TranscodingProfiles、CodecProfiles、編碼清單）的 POST」、「GET」與「空主體 POST」三種請求的預期回應。`device_profile_matrix.json` 是 `testdata/profiles/` 五個仿客戶端 DeviceProfile（瀏覽器、Android ExoPlayer、Apple 原生播放器、mpv、近乎全收）對六種來源（HEVC 10-bit HDR10、DV 8.1＋TrueHD Atmos、DV 5 MP4、H.264＋PGS、H.264 4K60 Level 5.2、AV1 位元深度未知）的原因碼矩陣；範本依各客戶端公開的 profile 建構方式手寫，驗的是評估規則，不代表真實客戶端（真實客戶端見 D44）。`FuzzDeviceProfileDeclaration` 對 DeviceProfile 解析與評估做模糊測試。
-- SDK 契約（`sdk_contract_test.go`）：`TestGoldenResponsesDecodeWithSDK` 依 SDK 1.8.12 模型表逐檔、逐層（陣列與巢狀物件）檢查全部黃金檔：必填成員存在且不為 null、型別正確、必填列舉為已知值、`Int` 成員在 32 位元內、UUID 成員為 32 位小寫 hex；新黃金檔必須登記模型或豁免理由，`checkGolden`／`TestGoldenResponses` 在比對或 `-update` 寫入前先做同樣檢查，有問題即停止。`TestGoldenResponsesCoverSDKModels` 要求每個模型至少出現在一個黃金檔（預設電影因此帶兩個章節），否則須在 `goldenUncovered` 註明由哪些測試涵蓋；`TestSDKRequiredMembersAreUnconditional` 以各 DTO 的零值確認必填成員不會被省略；`TestPublicSystemInfoPassesSDKDiscovery` 重演 SDK 伺服器探索的評分；`TestMediaSourceDropsOutOfRangeBitRates`、`TestKotlinIntRange` 確認超出 32 位元的位元率被省略；`TestTextSubtitleFlagFollowsFormat` 確認 `IsTextSubtitleStream` 不受直投開關影響。
+- 黃金檔：`internal/adapter/compat/testdata/golden/`（`system_info_public.json`、`system_info.json`、`system_ping.json`、`users_authenticate_by_name.json`、`users_me.json`、`users_by_id_admin.json`、`library_user_views.json`、`library_user_views_admin.json`、`library_items.json`、`library_items_root.json`、`library_item_detail.json`、`library_item_folder.json`、`playback_info.json`、`playback_info_no_compatible.json`、`playback_info_codec_conditions.json`、`device_profile_matrix.json`、`library_items_images.json`、`library_item_detail_images.json`、`collections_user_views.json`、`collections_view_detail.json`、`collections_boxsets.json`、`collections_boxset_detail.json`、`collections_boxset_members.json`、`playlists_items.json`、`playlists_detail.json`、`shows_seasons.json`、`shows_episodes.json`、`shows_next_up.json`、`items_latest.json`），以 `go test ./internal/adapter/compat -run 'TestGoldenResponses|TestAuthenticateByName$|TestCurrentUser|TestUserByID|TestUserViews|TestItems|TestItemByID|TestItemImageTags|TestPlaybackInfoAcceptsCapabilityDeclarations|TestPlaybackInfoRefusals|TestPlaybackInfoCodecConditions|TestDeviceProfileMatrix|Collection|BoxSet|Playlist|TestSeasons|TestEpisodes$|TestNextUp|TestLatest$' -update` 重產。`playback_info.json` 同時是「帶真實客戶端形狀的 DeviceProfile（含 TranscodingProfiles、CodecProfiles、編碼清單）的 POST」、「GET」與「空主體 POST」三種請求的預期回應。`device_profile_matrix.json` 是 `testdata/profiles/` 五個仿客戶端 DeviceProfile（瀏覽器、Android ExoPlayer、Apple 原生播放器、mpv、近乎全收）對六種來源（HEVC 10-bit HDR10、DV 8.1＋TrueHD Atmos、DV 5 MP4、H.264＋PGS、H.264 4K60 Level 5.2、AV1 位元深度未知）的原因碼矩陣；範本依各客戶端公開的 profile 建構方式手寫，驗的是評估規則，不代表真實客戶端（真實客戶端見 D44）。`FuzzDeviceProfileDeclaration` 對 DeviceProfile 解析與評估做模糊測試。
+- SDK 契約（`sdk_contract_test.go`）：`TestGoldenResponsesDecodeWithSDK` 依 SDK 1.8.12 模型表逐檔、逐層（陣列與巢狀物件）檢查全部黃金檔：必填成員存在且不為 null、型別正確、必填列舉為已知值、`Int` 成員在 32 位元內、UUID 成員為 32 位小寫 hex；新黃金檔必須登記模型或豁免理由（最新加入的陣列回應登記為 `List<BaseItemDto>`，逐元素檢查，`TestSDKListModel` 鎖住），`checkGolden`／`TestGoldenResponses` 在比對或 `-update` 寫入前先做同樣檢查，有問題即停止。`TestGoldenResponsesCoverSDKModels` 要求每個模型至少出現在一個黃金檔（預設電影因此帶兩個章節），否則須在 `goldenUncovered` 註明由哪些測試涵蓋；`TestSDKRequiredMembersAreUnconditional` 以各 DTO 的零值確認必填成員不會被省略；`TestPublicSystemInfoPassesSDKDiscovery` 重演 SDK 伺服器探索的評分；`TestMediaSourceDropsOutOfRangeBitRates`、`TestKotlinIntRange` 確認超出 32 位元的位元率被省略；`TestTextSubtitleFlagFollowsFormat` 確認 `IsTextSubtitleStream` 不受直投開關影響。
 - 播放模組單元測試（`playback_test.go`，用真的 `media.Handler` 與暫存檔）：能力聲明不觸發 409、而同一聲明在串流路由與 `GuardProduction` 上仍是 409；PlaybackInfo 上真正的轉換參數（query、主體頂層、巢狀）409 且不查目錄；直投判定逐項（容器、編碼、別名、數值型別、位元率三個來源與優先順序、`EnableDirectPlay`、`MediaSourceId`、未探測來源）；`Static` 直投 SHA-256 一致、`api_key`、Range 206 精確位元組、HEAD；串流與字幕的每一種轉換要求 409 且沒進直投模組；字幕格式／時間位移／內嵌字幕 409；音訊 404；沒有直投模組時路由不存在。`internal/adapter/media` 的 `TestPlaybackInfoGuardSeparatesDeclarations` 對 `transformParams` 每一項（不在聲明清單者）逐一驗證 query、主體頂層、巢狀與宣告成員底下都仍被拒。
 - 圖片模組單元測試（`images_test.go`）：參數解析（最小上限、2048 上限、0 視同未給、品質範圍、`Format` 名稱、`Tag` 形式、效果參數語法）；經管線的請求內容與 actor、大小寫、HEAD、`api_key`、`Logo`→`ClearLogo` 回退、最終錯誤不再嘗試下一槽、各錯誤對應；看不到、不存在、不可能存在的槽三者回應與標頭相同（404 與 403 兩種設定）；**守衛分離**：圖片路由的尺寸參數不觸發 409，但 `VideoCodec`、`MaxStreamingBitrate`、`SegmentContainer`、`Static=false`、`<codec>-level`… 仍 409，而影片／音訊串流、PlaybackInfo、單一條目與圖片路徑的 POST 帶 `Width`／`MaxWidth`／`MaxHeight` 仍 409；列表 tag 的黃金檔、每次列表一次批次讀取、`EnableImages`／`ImageTypeLimit`／`EnableImageTypes`、資料夾不查、讀取身分。`internal/adapter/media` 的 `TestImageGuardReadsOnlyImageMembers` 對每個圖片成員的各種拼法驗證只在 `GuardImage` 放行、`GuardProduction` 仍拒絕尺寸成員，並對 `transformParams` 其餘每一項驗證 `GuardImage` 仍拒絕。
 - 真 PG：`TestCompatImagesPostgres` 以真實 `item_images` 與授權驗證：五部電影的列表只執行一條讀 `item_images` 的 SQL（以 pgx tracer 計數）、各自的 `Primary` tag 正確、本地列勝過遠端列、背景圖與 `ClearLogo` 回退、長寬比；B 的系列圖片 tag 不出現在 A 的任何回應；有權限可取圖且尺寸參數送到管線、HEAD＋`api_key`、304；無權限、不存在、可見但無此圖三者回應相同（404 與 403 設定）；匿名與 web 工作階段 401；串流帶 `MaxWidth` 仍 409、圖片帶 `VideoCodec` 409；更新原圖內容後列表 tag 變、ETag 變、舊 ETag 不再 304、舊 tag 失去長快取；收回授權後圖片與 tag 立即消失。`internal/adapter/postgres` 的 `TestItemImageSummariesSelectAndAuthorize` 驗證選列順序（鎖定 > local > NFO > remote、未讀內容的本地檔可用、無內容的 URL 不可用）、`Chapter` 與超過上限的背景圖不列、未授權與停用帳號看不到、輸入檢查。
 - OpenAPI：相容路由不屬於自有 API，在 `openapi_contract_test.go` 的 `undocumentedRoutes` 以理由豁免，不寫入 `api/openapi.json`；`leakRouteTable` 已逐條登記。
 - 合集與播放清單單元測試（`collections_test.go`，假服務依原生規則判定可見與擁有者）：`BoxSet` 列表（忽略 `ParentId`、管理員不列空合集、排序／分頁／搜尋／排除、與其他類型混用時忽略）、虛擬資料夾（ID 穩定且依伺服器 ID 而異、無內容時不列）、合集詳情與成員（類型過濾、看不到成員的合集與不存在回應及標頭相同、403 設定）、`Ids` 查合集與清單、清單項目與 `PlaylistItemId`、他人私人清單與不存在相同；建立（JSON 與 query 兩種形式、`Users` 忽略、私人預設、代他人 403、各種 400／413／415、看不到的條目回隱藏狀態且刪回清單）、加入／移除／移動的擁有者規則與位置換算；管理員代他人讀取時不呼叫合集服務。
 - 真 PG：`TestCompatCollectionsPostgres` 以外洩測試的固定資料（混合合集、只有隱藏條目的合集、含看得到與看不到條目的公開清單）在全部七種隱藏機制下驗證：`BoxSet`／`Playlist` 列表、`ChildCount`、成員、清單項目、`Ids`、單筆與 `/UserViews` 都不含隱藏標記；只有隱藏成員的合集與不存在回應相同；加入看不到的條目與不存在相同、看不到的項目無法移動或移除；分享訪客 401。媒體庫授權機制下另驗證擁有者規則（他人公開清單可讀不可改、私人清單對他人與管理員皆隱藏）、建立（私人、帶看不到條目時不留下清單）、附加、移動（含移到最後）、移除後的實際順序。
+- 劇集模組單元測試（`shows_test.go`）：季的編號排序查詢、特別篇與鄰近過濾、可見非影集回空列表、看不到與不存在回應及標頭相同（404 與 403 設定）；單集的成員對應（`seasonId` 優先於 `season`、`startItemId`、`adjacentTo`、分頁與只回總數）與不送出查詢的答覆；接著看的成員對應（`enableResumable` 預設 true、`nextUpDateCutoff` 兩種格式、`parentId` 為庫／影集／季）；最新加入的陣列回應、預設只列未播放、分組與 `ChildCount`、`limit`×5、舊路由、`parentId` 規則、影集查不到時退回單集；`TestLatestGroups`、`TestAdjacentItems` 鎖住分組與鄰近的純函式；`TestItemDtoShowMembers` 鎖住各類型帶哪些成員（`IndexNumber` 0 會輸出、`IndexNumberEnd` 只在大於集號時）。
+- 真 PG：`TestCompatShowsPostgres` 以媒體庫測試的兩個使用者驗證：B 的季與單集依編號排序且成員齊全（含直接掛影集的特別篇、季內列表、`startItemId`）、`/Items` 的影集子項也依編號排序、`Fields=DateCreated`；接著看依 B 的播放紀錄給下一集；最新加入把兩集未播放單集合併為影集並帶 `ChildCount`，`groupItems=false`、`isPlayed=true` 與舊路由；A 對 B 的影集一律 404、接著看與最新加入不含 B 的任何標記、讀作 B 為 403；管理員讀作 B 看到 B 的；對 B 的影集加 `hide`、對一集加 `allow` 後，季與單集回隱藏狀態、接著看為空，單獨可見的那一集在最新加入中不帶影集與季。
 - 真 PG：`TestCompatSessionKindsPostgres` 驗證 native 可用、web（標頭、query、cookie）與已撤銷的 native 都回 401。
 - 真 PG：`TestCompatUsersPostgres` 驗證未開 `allowNative` 時 403 並寫 `login.native_denied`、不簽發；密碼錯與帳號不存在回應相同；開啟後登入簽發 native 工作階段（寫 `session.created`、自有 API 可列出 client 標籤並可直投）；`/Users/Me`、`/Users/{id}` 自己／他人／管理員；`/Users/Public` 為 `[]`；Logout 只撤銷目前工作階段、舊 token 在兩邊皆 401；相容入口五次失敗後兩個入口都被鎖定且失敗審計含用戶端位址。`TestCompatLoginSharesRateLimitPostgres` 驗證相容登入與原生登入雙向共用名稱限速桶。
 - 真 PG：`TestCompatLibraryPostgres` 用兩個使用者、兩個不同授權的媒體庫驗證：各自只看到自己的庫；以 parent、Ids、類型、搜尋或單筆查詢都碰不到對方的庫與條目（不存在與無權限回應相同）；分頁串接等於完整排序、超出結尾保留總數；名稱／年份／上映日期排序與空值位置；搜尋萬用字元按字面；影集／季的子項與遞迴；詳情的直投來源（`SupportsTranscoding`／`SupportsDirectStream` 為 false、不含路徑）；收回授權立即生效；設定 403 時隱藏與不存在皆 403。
-- 存取外洩：`leakRouteTable` 已登記六條媒體庫路由、播放模組全部 19 條路由（PlaybackInfo、`AdditionalParts`、影片串流、字幕、外掛音軌以 ID 查詢模式；音訊條目以無媒體模式）、圖片模組 4 條路由（ID 查詢模式，含管理員對照）與播放清單 5 條路由（項目列表以列表模式含管理員對照，寫入以理由豁免並由 `TestCompatCollectionsPostgres` 覆蓋），三種隱藏狀態都跑，外洩標記同時比對帶連字號與相容層 32 位 hex 兩種 ID 形態。
+- 存取外洩：`leakRouteTable` 已登記六條媒體庫路由、劇集模組 5 條路由（季與單集以 ID 查詢模式含管理員對照——可見對照是可見電影，回空列表；最新加入兩條以列表模式；接著看以理由豁免，由 `TestCompatShowsPostgres` 覆蓋）、播放模組全部 19 條路由（PlaybackInfo、`AdditionalParts`、影片串流、字幕、外掛音軌以 ID 查詢模式；音訊條目以無媒體模式）、圖片模組 4 條路由（ID 查詢模式，含管理員對照）與播放清單 5 條路由（項目列表以列表模式含管理員對照，寫入以理由豁免並由 `TestCompatCollectionsPostgres` 覆蓋），三種隱藏狀態都跑，外洩標記同時比對帶連字號與相容層 32 位 hex 兩種 ID 形態。
 - 播放狀態：`internal/adapter/media` 的 `TestPlaybackReportGuardReadsBodyAsState` 鎖住回報主體只做語法檢查、而路徑／query／表單與 `GuardProduction` 不變；真 PG `TestProgressHTTPPostgres` 以真實客戶端形狀的主體（含 `MaxStreamingBitrate`、`PlayMethod`、`NowPlayingQueue`）走開始 → 進度 → Ping → `Items/{id}` 的 UserData（含未 flush 的位置）→ 停止 → `UserItems/Resume`、舊式 Resume 與 `Items` 列表的續播點 → 看不到的條目回報 204 但不記錄、UserData 與標記回隱藏狀態 → 標記已播放／未播放；存取外洩表登記全部 12 條播放狀態路由（回報以理由豁免，其餘以 ID 查詢與列表模式跑三種隱藏狀態，續播清單的固定資料同時含看得到與看不到的條目）。
 - 真 PG：`TestCompatPlaybackPostgres` 走完整流程：相容登入 → 瀏覽 → 帶 DeviceProfile 的 PlaybackInfo（只列直投、除固定的 `TranscodingSubProtocol`=`http` 外無轉碼欄位、外掛字幕 `DeliveryUrl`）→ 不可直投回 `NoCompatibleStream` → 串流 4 MiB 原檔 SHA-256 一致（標頭與 `api_key` 兩種憑證）、Range、HEAD → 字幕原樣 → 各種轉換要求 409 `transcode_disabled` → web 工作階段（標頭與 `api_key`）401 → 真 TCP 上限速播放中登出，串流在數秒內被切斷且未送完、舊 token 401、另一個工作階段不受影響。
 
@@ -366,6 +385,8 @@ PlaybackInfo 隨媒體庫模組掛載；串流、字幕與音訊路由只在直�
 
 播放狀態同樣尚未用真實客戶端驗證：各客戶端是否帶 `PlaySessionId`／`ItemId`、回報頻率、停止後客戶端畫面上的續播點與「已播放」是否立即更新、「繼續觀看」列是否出現且進度條正確（`PlayedPercentage` 依賴已探測的時長）、斷線後重連是否接回同一工作階段、Seek 後的進度是否正確。
 
-收藏同樣尚未用真實客戶端驗證（[D46](owner-verification-queue.md)）：各客戶端用新式或舊式路由、「我的最愛」頁的查詢參數（常帶 `SortBy=DateCreated`，Jelee 忽略而改依名稱排序）、愛心狀態是否立即更新。
+收藏同樣尚未用真實客戶端驗證（[D46](owner-verification-queue.md)）：各客戶端用新式或舊式路由、「我的最愛」頁的查詢參數（常帶 `SortBy=DateCreated`，現依加入時間排序）、愛心狀態是否立即更新。
+
+劇集模組與最新加入同樣尚未用真實客戶端驗證：各客戶端的影集頁季列表、季頁單集、自動播下一集（依 `SeriesId` 與 `IndexNumber`）、首頁「接著看」與「最新加入」列，以及 Kodi 外掛的電視同步能否依 `ParentIndexNumber`／`IndexNumber` 正確歸位。
 
 合集與播放清單同樣尚未用真實客戶端驗證：各客戶端是否以 `IncludeItemTypes=BoxSet`、`ParentId=虛擬資料夾` 或 `/UserViews` 的 `boxsets`／`playlists` 資料夾找合集與清單；沒有海報時的顯示；清單畫面是否依 `PlaylistItemId` 移除與排序（部分客戶端可能送條目 ID，已兼容）；建立清單時是否依賴 `IsPublic` 預設公開或 `Users` 分享；加入影集時上游會展開為單集而這裡回 400 的呈現；`ChildCount` 與實際可見數一致時客戶端的計數顯示。
