@@ -75,13 +75,13 @@
 
 | 類別 | linux 正式碼 | linux 測試 | windows 正式碼 | windows 測試 |
 | --- | ---: | ---: | ---: | ---: |
-| revive `exported` | 1124 | 0 | 1124 | 0 |
+| revive `exported` | 1123 | 0 | 1123 | 0 |
 | revive 其他 | 102 | 127 | 103 | 126 |
 | errcheck | 159 | 189 | 160 | 184 |
 | gosec G115 | 53 | 0 | 50 | 0 |
-| 小計 | 1438 | 316 | 1437 | 310 |
+| 小計 | 1437 | 316 | 1436 | 310 |
 
-合計：linux 1754（-283）、windows 1747（-250）。這一批清空了 `internal/platform/{process,sandbox,legacyignore,scratch}`、`internal/adapter/{probe,media}`（含 `media/ignore`）、`internal/domain/medianame`、`internal/domain/probe_cache*.go` 與 `tools/` 的全部基線條目（`internal/platform/{tlstrust,buildinfo}` 原本就沒有）。做法：errcheck 能處理的就檢查錯誤（測試中寫入後的 `Close`），確實可忽略的寫成 `_ =` 並在旁註明理由（唯讀句柄、已決定結果的早退路徑、無處可報的 CLI 輸出）；G115 在轉換前加可證明的範圍檢查，或改用不需轉換的等價寫法（快取雜湊的 `binary.Write`，位元組不變）；遮蔽內建函式的名稱改名、未用參數改為 `_`、匯出識別字補註解。沒有新增 `//nolint` 或設定層排除，也沒有改動匯出 API。
+合計：linux 1753（-284）、windows 1746（-251）；其中 `internal/access/rules.go` 的 `ScopeGlobal` 一條是合入第 14 階段 S14-5（客戶端管控作用範圍）後才變成已修正，於合入後再次 `make lint-baseline-prune` 移除。這一批清空了 `internal/platform/{process,sandbox,legacyignore,scratch}`、`internal/adapter/{probe,media}`（含 `media/ignore`）、`internal/domain/medianame`、`internal/domain/probe_cache*.go` 與 `tools/` 的全部基線條目（`internal/platform/{tlstrust,buildinfo}` 原本就沒有）。做法：errcheck 能處理的就檢查錯誤（測試中寫入後的 `Close`），確實可忽略的寫成 `_ =` 並在旁註明理由（唯讀句柄、已決定結果的早退路徑、無處可報的 CLI 輸出）；G115 在轉換前加可證明的範圍檢查，或改用不需轉換的等價寫法（快取雜湊的 `binary.Write`，位元組不變）；遮蔽內建函式的名稱改名、未用參數改為 `_`、匯出識別字補註解。沒有新增 `//nolint` 或設定層排除，也沒有改動匯出 API。
 
 第 14 階段收尾再執行一次 `make lint-baseline-prune`（S14-5 順手修掉的一條）：linux 1753、windows 1746。
 
