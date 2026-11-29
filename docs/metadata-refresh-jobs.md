@@ -24,6 +24,8 @@
 
 `PUT` 三個欄位都必填；`autoApply` 只收 `high`／`medium`／`never`，`sources` 必須是 `nfo`、`tmdb` 的不重複組合且至少有一個遠端提供者，否則 400。沒有設定列的媒體庫回預設值。變更寫稽核 `library.metadata_refresh_changed`（前後值）。
 
+網頁管理頁 `/admin/libraries/{id}` 的「元資料來源」卡片（第 14 階段 S14-6）讀寫這組設定：自動刮削開關、套用門檻，以及可排序、可勾選的來源清單（取消勾選 `nfo`＝不讀本地外部 ID；`tmdb` 取消勾選時前端先擋下並提示至少要一個外部來源，不送請求）。清單內容只有 `domain.metadataRefreshProviders` 已登記的來源，目前就是 `nfo` 與 `tmdb`；網頁端不實作、也不顯示任何未登記的備用源。
+
 ## 送件與觀察
 
 ```http

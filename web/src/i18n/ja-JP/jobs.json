@@ -1,0 +1,137 @@
+{
+  "jobs": {
+    "title": "ジョブ",
+    "intro": "すべてのライブラリで保持されているジョブです。このページが表示されている間、一覧は自動で更新されます。",
+    "filters": {
+      "all": "すべて",
+      "state": "状態",
+      "kind": "種類",
+      "library": "ライブラリ",
+      "pageOnly": "表示中のページだけを絞り込みます"
+    },
+    "unknownLibrary": "不明なライブラリ",
+    "refresh": {
+      "running": "{seconds} 秒ごとに自動更新",
+      "paused": "ページが非表示のため自動更新を一時停止中",
+      "limit": "しばらく経ったため自動更新を停止しました。更新すると再開します",
+      "failed": "失敗が続いたため自動更新を停止しました",
+      "off": "自動更新はオフです",
+      "now": "更新",
+      "resume": "更新して自動更新を再開"
+    },
+    "empty": "該当するジョブはありません。",
+    "columns": {
+      "kind": "種類",
+      "state": "状態",
+      "library": "ライブラリ",
+      "progress": "進捗",
+      "error": "エラーコード",
+      "created": "作成日時"
+    },
+    "priority": {
+      "background": "バックグラウンド",
+      "manual": "手動"
+    },
+    "cancelRequested": "（取り消しを要求済み）",
+    "reviewRequired": "（確認が必要）",
+    "progress": {
+      "counts": "処理 {files}、スキップ {skipped}",
+      "doneOnly": "完了 {done}",
+      "doneOfTotal": "{done} ／ {total}",
+      "percentLabel": "完了率",
+      "percent": "{percent}%"
+    },
+    "noError": "なし",
+    "actions": {
+      "cancel": "取り消す",
+      "cancelConfirm": "取り消しを確定",
+      "cancelPrompt": "待機中のジョブはすぐに、実行中のジョブは現在の処理の後に止まります。",
+      "cancelled": "取り消しを要求しました。",
+      "retry": "再試行",
+      "retried": "新しい実行を登録しました。"
+    },
+    "pager": "ページ",
+    "previous": "前のページ",
+    "next": "次のページ",
+    "background": {
+      "title": "バックグラウンド処理",
+      "body": "Webhook の配信、視聴統計の集計、再生位置の書き込み、字幕 OCR はジョブ実行器のバックグラウンド処理です。サーバーにはまだ HTTP の状態 API がないため、メトリクスの jelee_jobs_background を確認してください。"
+    },
+    "kinds": {
+      "inventory_scan": "ライブラリのスキャン",
+      "catalog_import": "カタログの取り込み",
+      "catalog_sync": "カタログの同期",
+      "consistency_check": "整合性チェック",
+      "nfo_apply": "NFO の適用",
+      "nfo_export": "NFO の書き出し",
+      "image_refresh": "画像の更新",
+      "metadata_refresh": "メタデータの更新",
+      "subtitle_cache_cleanup": "字幕キャッシュの整理",
+      "backup_reminder": "バックアップの通知",
+      "external_metadata_removal": "外部メタデータの削除"
+    },
+    "states": {
+      "queued": "待機中",
+      "running": "実行中",
+      "succeeded": "完了",
+      "failed": "失敗",
+      "cancelled": "取り消し済み"
+    },
+    "eta": {
+      "throughput": "見積もり中",
+      "total_unknown": "残り時間なし：総数がまだ不明",
+      "insufficient_samples": "残り時間なし：サンプル不足",
+      "not_started": "未開始",
+      "paused": "一時停止中（待機列に戻りました）",
+      "cancelling": "取り消し中",
+      "stalled": "2 分間進捗なし",
+      "total_reached": "仕上げ中",
+      "too_slow": "30 日以上かかる見込み",
+      "finished": "終了",
+      "days": "残り約 {days} 日 {hours} 時間",
+      "hours": "残り約 {hours} 時間 {minutes} 分",
+      "minutes": "残り約 {minutes} 分 {seconds} 秒",
+      "seconds": "残り約 {seconds} 秒"
+    },
+    "schedules": {
+      "title": "スケジュール",
+      "intro": "期限が来るとシステムとしてバックグラウンドジョブを登録します。作成と編集は API またはコマンドラインで行います。",
+      "empty": "スケジュールはありません。",
+      "serverWide": "サーバー全体",
+      "columns": {
+        "timing": "タイミング",
+        "next": "次回",
+        "last": "前回"
+      },
+      "on": "有効",
+      "off": "無効",
+      "window": "{start} から {end} の間のみ",
+      "notDue": "予定なし",
+      "retryAfter": "{at} 以降に再試行",
+      "never": "なし",
+      "runNow": "今すぐ実行",
+      "disable": "無効にする",
+      "enable": "有効にする",
+      "queued": "実行を登録しました。",
+      "disabled": "スケジュールを無効にしました。",
+      "enabled": "スケジュールを有効にしました。",
+      "timing": {
+        "minutes": "{minutes} 分ごと",
+        "hours": "{hours} 時間ごと",
+        "cron": "Cron {cron}（{zone}）",
+        "once": "{at} に 1 回"
+      },
+      "errors": {
+        "admission_unavailable": "ライブラリが使用中か待機列が満杯のため再試行します",
+        "kind_unavailable": "このサーバーでは実行できない種類のため、今回はスキップしました",
+        "owner_unavailable": "システムとして実行する方式になる前に無効化されました"
+      }
+    },
+    "errors": {
+      "busy": "このライブラリにはすでに待機中または実行中のジョブがあります。",
+      "queueFull": "ジョブの待機列が満杯です。しばらくしてから再試行してください。",
+      "unavailable": "このサーバーでは現在そのジョブを実行できません。",
+      "kindNotAllowed": "この種類はスケジュールできません。"
+    }
+  }
+}

@@ -1,0 +1,75 @@
+{
+  "libraryAdmin": {
+    "title": "媒体库设置",
+    "intro": "每个媒体库的元数据语言、图片语言与元数据来源。媒体库本身以命令行登记。",
+    "empty": "还没有媒体库。",
+    "settingsTitle": "媒体库设置",
+    "settingsOf": "{name} 的设置",
+    "saved": "设置已保存。",
+    "conflict": "其他人已在这期间修改，已重新显示目前保存的值，请确认后再保存一次。",
+    "language": {
+      "title": "元数据语言",
+      "intro": "向 TMDB 请求文字时使用此语言，缺少时依 zh-CN、zh-TW、ja-JP、en-US 回退。",
+      "text": "文字语言",
+      "textHint": "也用于自动刮削与候选搜索。",
+      "images": "图片语言（依偏好排序）",
+      "imagesHint": "优先提供这些语言的海报与背景图；至少勾选一项。"
+    },
+    "imageLanguages": {
+      "zh": "中文",
+      "ja": "日文",
+      "en": "英文",
+      "untagged": "无语言标记"
+    },
+    "sources": {
+      "title": "元数据来源",
+      "intro": "自动刷新依此顺序配对电影与剧集。TMDB 是目前唯一的外部来源；服务器支持备用来源后会出现在这里。",
+      "auto": "每次同步后自动刷新元数据",
+      "autoHint": "默认关闭；手动刷新一律使用下方设置。",
+      "autoApply": "无需确认即套用",
+      "applyHigh": "只套用外部 ID 精确命中",
+      "applyMedium": "也套用唯一的标题与年份命中",
+      "applyNever": "从不，全部进入待确认",
+      "order": "来源顺序",
+      "orderHint": "取消勾选 NFO 即不读取本地外部 ID；至少需要一个外部来源。",
+      "nfo": "本地 NFO 外部 ID",
+      "tmdb": "TMDB"
+    },
+    "metadata": {
+      "title": "编辑元数据",
+      "intro": "仅管理员可见。人工填写的值与锁定的字段不会被 NFO 或自动刮削覆盖。",
+      "open": "编辑",
+      "close": "关闭编辑",
+      "lock": "锁定{field}",
+      "nothing": "没有任何变更。",
+      "reset": "撤销修改",
+      "saved": "元数据已保存。"
+    },
+    "fields": {
+      "title": "标题",
+      "originalTitle": "原始标题",
+      "sortTitle": "排序标题",
+      "tagline": "标语",
+      "overview": "简介",
+      "outline": "概要",
+      "date": "首映日期",
+      "mpaa": "MPAA 分级",
+      "certification": "分级认证"
+    },
+    "fieldSources": {
+      "existing": "来自扫描",
+      "manual": "人工",
+      "tmdb": "TMDB",
+      "nfo": "NFO"
+    },
+    "errors": {
+      "unavailable": "元数据设置需要服务器配置 TMDB 金钥。",
+      "imageLanguagesEmpty": "请至少勾选一种图片语言。",
+      "sourcesRemote": "请保留勾选 TMDB：至少需要一个外部来源。",
+      "required": "请填写标题。",
+      "tooLong": "最多 {max} 字节。",
+      "date": "请填写真实日期（YYYY-MM-DD）或留空。",
+      "invalid": "请移除控制字符。"
+    }
+  }
+}

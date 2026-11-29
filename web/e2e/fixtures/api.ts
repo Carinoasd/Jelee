@@ -22,6 +22,8 @@ export interface FakeApi {
   readonly unhandled: string[];
   /** Unsafe requests (POST, PUT, PATCH, DELETE) with their JSON bodies. */
   readonly writes: { method: string; path: string; body: unknown }[];
+  /** Jobs the page asked to cancel; later reads report the request. */
+  readonly cancelled: Set<string>;
 }
 
 const csrf = "c".repeat(43);
@@ -151,6 +153,13 @@ function answer(api: FakeApi, method: string, url: URL): Answer | undefined {
       return ok(data.appearance);
     case "GET /api/v1/site/plugins/config":
       return ok(data.sitePlugins);
+    case "GET /api/v1/jobs":
+      return {
+        status: 200,
+        body: { data: { jobs: data.jobs.map((job) => (api.cancelled.has(job.id) ? { ...job, cancelRequested: true } : job)), pagination: { limit: 50, nextCursor: "" } } },
+      };
+    case "GET /api/v1/schedules":
+      return ok({ schedules: data.jobSchedules });
   }
   if (user !== null && method === "GET") {
     const target = data.users.find((entry) => entry.id === user[1]);
@@ -200,6 +209,15 @@ function answer(api: FakeApi, method: string, url: URL): Answer | undefined {
         return ok({ deliveries: data.webhookDeliveries, pagination: { limit: 50, nextCursor: "" } });
     }
   }
+  const cancel = /^\/api\/v1\/jobs\/([^/]+)\/cancel$/.exec(path);
+  if (cancel !== null && method === "POST") {
+    const found = data.jobs.find((entry) => entry.id === cancel[1]);
+    if (found === undefined) {
+      return { status: 404, body: errorBody("not_found") };
+    }
+    api.cancelled.add(found.id);
+    return ok({ ...found, cancelRequested: true });
+  }
   // Unsafe requests the tests drive (two-step confirmations) succeed.
   if (method === "DELETE" || (method === "POST" && /\/(revoke|kick|block|unlock|restore)$/.test(path))) {
     return noContent;
@@ -214,6 +232,7 @@ export async function installFakeApi(page: Page, options: FakeApiOptions = {}): 
     requests: [],
     unhandled: [],
     writes: [],
+    cancelled: new Set(),
   };
   const record = (request: Request) => {
     const url = new URL(request.url());

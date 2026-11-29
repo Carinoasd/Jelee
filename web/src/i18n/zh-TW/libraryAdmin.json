@@ -1,0 +1,75 @@
+{
+  "libraryAdmin": {
+    "title": "媒體庫設定",
+    "intro": "每個媒體庫的元資料語言、圖片語言與元資料來源。媒體庫本身以命令列登記。",
+    "empty": "還沒有媒體庫。",
+    "settingsTitle": "媒體庫設定",
+    "settingsOf": "{name} 的設定",
+    "saved": "設定已儲存。",
+    "conflict": "其他人已在這期間修改，已重新顯示目前儲存的值，請確認後再儲存一次。",
+    "language": {
+      "title": "元資料語言",
+      "intro": "向 TMDB 請求文字時使用此語言，缺少時依 zh-CN、zh-TW、ja-JP、en-US 回退。",
+      "text": "文字語言",
+      "textHint": "也用於自動刮削與候選搜尋。",
+      "images": "圖片語言（依偏好排序）",
+      "imagesHint": "優先提供這些語言的海報與背景圖；至少勾選一項。"
+    },
+    "imageLanguages": {
+      "zh": "中文",
+      "ja": "日文",
+      "en": "英文",
+      "untagged": "無語言標記"
+    },
+    "sources": {
+      "title": "元資料來源",
+      "intro": "自動重新整理依此順序配對電影與劇集。TMDB 是目前唯一的外部來源；伺服器支援備用來源後會出現在這裡。",
+      "auto": "每次同步後自動重新整理元資料",
+      "autoHint": "預設關閉；手動重新整理一律使用下方設定。",
+      "autoApply": "無需確認即套用",
+      "applyHigh": "只套用外部 ID 精確命中",
+      "applyMedium": "也套用唯一的標題與年份命中",
+      "applyNever": "從不，全部進入待確認",
+      "order": "來源順序",
+      "orderHint": "取消勾選 NFO 即不讀取本地外部 ID；至少需要一個外部來源。",
+      "nfo": "本地 NFO 外部 ID",
+      "tmdb": "TMDB"
+    },
+    "metadata": {
+      "title": "編輯元資料",
+      "intro": "僅管理員可見。人工填寫的值與鎖定的欄位不會被 NFO 或自動刮削覆蓋。",
+      "open": "編輯",
+      "close": "關閉編輯",
+      "lock": "鎖定{field}",
+      "nothing": "沒有任何變更。",
+      "reset": "復原修改",
+      "saved": "元資料已儲存。"
+    },
+    "fields": {
+      "title": "標題",
+      "originalTitle": "原始標題",
+      "sortTitle": "排序標題",
+      "tagline": "標語",
+      "overview": "簡介",
+      "outline": "概要",
+      "date": "首映日期",
+      "mpaa": "MPAA 分級",
+      "certification": "分級認證"
+    },
+    "fieldSources": {
+      "existing": "來自掃描",
+      "manual": "人工",
+      "tmdb": "TMDB",
+      "nfo": "NFO"
+    },
+    "errors": {
+      "unavailable": "元資料設定需要伺服器設定 TMDB 金鑰。",
+      "imageLanguagesEmpty": "請至少勾選一種圖片語言。",
+      "sourcesRemote": "請保留勾選 TMDB：至少需要一個外部來源。",
+      "required": "請填寫標題。",
+      "tooLong": "最多 {max} 位元組。",
+      "date": "請填寫真實日期（YYYY-MM-DD）或留空。",
+      "invalid": "請移除控制字元。"
+    }
+  }
+}

@@ -1,0 +1,137 @@
+{
+  "jobs": {
+    "title": "Jobs",
+    "intro": "Retained jobs of every library. The list refreshes on its own while this page is visible.",
+    "filters": {
+      "all": "All",
+      "state": "State",
+      "kind": "Kind",
+      "library": "Library",
+      "pageOnly": "Narrows the page shown"
+    },
+    "unknownLibrary": "Unknown library",
+    "refresh": {
+      "running": "Refreshing every {seconds} s",
+      "paused": "Automatic refresh paused while the page is hidden",
+      "limit": "Automatic refresh stopped after a while; refresh to continue",
+      "failed": "Automatic refresh stopped after repeated failures",
+      "off": "Automatic refresh off",
+      "now": "Refresh",
+      "resume": "Refresh and resume"
+    },
+    "empty": "No jobs match.",
+    "columns": {
+      "kind": "Kind",
+      "state": "State",
+      "library": "Library",
+      "progress": "Progress",
+      "error": "Error code",
+      "created": "Created"
+    },
+    "priority": {
+      "background": "Background",
+      "manual": "Manual"
+    },
+    "cancelRequested": "(cancel requested)",
+    "reviewRequired": "(review required)",
+    "progress": {
+      "counts": "{files} processed, {skipped} skipped",
+      "doneOnly": "{done} done",
+      "doneOfTotal": "{done} of {total}",
+      "percentLabel": "Percent done",
+      "percent": "{percent} %"
+    },
+    "noError": "None",
+    "actions": {
+      "cancel": "Cancel job",
+      "cancelConfirm": "Yes, cancel job",
+      "cancelPrompt": "A queued job stops at once; a running one stops after its current step.",
+      "cancelled": "Cancellation requested.",
+      "retry": "Retry",
+      "retried": "A new run was queued."
+    },
+    "pager": "Pages",
+    "previous": "Previous page",
+    "next": "Next page",
+    "background": {
+      "title": "Background workers",
+      "body": "Webhook delivery, watch statistics aggregation, playback progress flush and subtitle OCR run as background workers of the job runner. The server has no HTTP status for them yet; see the jelee_jobs_background metrics on the metrics endpoint."
+    },
+    "kinds": {
+      "inventory_scan": "Library scan",
+      "catalog_import": "Catalog import",
+      "catalog_sync": "Catalog sync",
+      "consistency_check": "Consistency check",
+      "nfo_apply": "Apply NFO",
+      "nfo_export": "Export NFO",
+      "image_refresh": "Image refresh",
+      "metadata_refresh": "Metadata refresh",
+      "subtitle_cache_cleanup": "Subtitle cache cleanup",
+      "backup_reminder": "Backup reminder",
+      "external_metadata_removal": "Remove external metadata"
+    },
+    "states": {
+      "queued": "Queued",
+      "running": "Running",
+      "succeeded": "Succeeded",
+      "failed": "Failed",
+      "cancelled": "Cancelled"
+    },
+    "eta": {
+      "throughput": "Estimating",
+      "total_unknown": "No ETA: total not known yet",
+      "insufficient_samples": "No ETA yet: too few samples",
+      "not_started": "Not started",
+      "paused": "Paused, back in the queue",
+      "cancelling": "Cancelling",
+      "stalled": "No progress for two minutes",
+      "total_reached": "Finishing up",
+      "too_slow": "More than 30 days left",
+      "finished": "Finished",
+      "days": "About {days} d {hours} h left",
+      "hours": "About {hours} h {minutes} min left",
+      "minutes": "About {minutes} min {seconds} s left",
+      "seconds": "About {seconds} s left"
+    },
+    "schedules": {
+      "title": "Schedules",
+      "intro": "Due occurrences queue a background job as the system. Create and edit schedules with the API or the command line.",
+      "empty": "No schedules.",
+      "serverWide": "Whole server",
+      "columns": {
+        "timing": "When",
+        "next": "Next run",
+        "last": "Last run"
+      },
+      "on": "On",
+      "off": "Off",
+      "window": "Only between {start} and {end}",
+      "notDue": "Not scheduled",
+      "retryAfter": "Retrying after {at}",
+      "never": "Never",
+      "runNow": "Run now",
+      "disable": "Turn off",
+      "enable": "Turn on",
+      "queued": "Queued a run of the schedule.",
+      "disabled": "Schedule turned off.",
+      "enabled": "Schedule turned on.",
+      "timing": {
+        "minutes": "Every {minutes} min",
+        "hours": "Every {hours} h",
+        "cron": "Cron {cron} ({zone})",
+        "once": "Once at {at}"
+      },
+      "errors": {
+        "admission_unavailable": "The library was busy or the queue full; retrying",
+        "kind_unavailable": "This server cannot run the kind; the occurrence was skipped",
+        "owner_unavailable": "Turned off before schedules ran as the system"
+      }
+    },
+    "errors": {
+      "busy": "The library already has a queued or running job.",
+      "queueFull": "The job queue is full. Try again later.",
+      "unavailable": "This server cannot run that job now.",
+      "kindNotAllowed": "This kind cannot be scheduled."
+    }
+  }
+}

@@ -1,0 +1,137 @@
+{
+  "jobs": {
+    "title": "任务",
+    "intro": "所有媒体库保留的任务。页面可见时列表会自动刷新。",
+    "filters": {
+      "all": "全部",
+      "state": "状态",
+      "kind": "种类",
+      "library": "媒体库",
+      "pageOnly": "只筛选当前这一页"
+    },
+    "unknownLibrary": "未知媒体库",
+    "refresh": {
+      "running": "每 {seconds} 秒自动刷新",
+      "paused": "页面不在前台，自动刷新已暂停",
+      "limit": "自动刷新已运行一段时间并停止，按刷新继续",
+      "failed": "连续失败，自动刷新已停止",
+      "off": "自动刷新未开启",
+      "now": "刷新",
+      "resume": "刷新并继续自动刷新"
+    },
+    "empty": "没有符合条件的任务。",
+    "columns": {
+      "kind": "种类",
+      "state": "状态",
+      "library": "媒体库",
+      "progress": "进度",
+      "error": "错误码",
+      "created": "建立时间"
+    },
+    "priority": {
+      "background": "背景",
+      "manual": "手动"
+    },
+    "cancelRequested": "（已请求取消）",
+    "reviewRequired": "（需要确认）",
+    "progress": {
+      "counts": "已处理 {files}，跳过 {skipped}",
+      "doneOnly": "已完成 {done}",
+      "doneOfTotal": "{done} ／ {total}",
+      "percentLabel": "完成百分比",
+      "percent": "{percent}%"
+    },
+    "noError": "无",
+    "actions": {
+      "cancel": "取消任务",
+      "cancelConfirm": "确认取消",
+      "cancelPrompt": "排队中的任务会立刻取消；运行中的任务在当前步骤结束后停止。",
+      "cancelled": "已请求取消。",
+      "retry": "重试",
+      "retried": "已排入新的执行。"
+    },
+    "pager": "分页",
+    "previous": "上一页",
+    "next": "下一页",
+    "background": {
+      "title": "背景工作",
+      "body": "Webhook 投递、观看统计汇总、播放进度写入与字幕 OCR 是任务执行器的背景工作。服务器目前没有它们的 HTTP 状态接口，请查看指标端点上的 jelee_jobs_background 指标。"
+    },
+    "kinds": {
+      "inventory_scan": "媒体库扫描",
+      "catalog_import": "目录导入",
+      "catalog_sync": "目录同步",
+      "consistency_check": "一致性检查",
+      "nfo_apply": "套用 NFO",
+      "nfo_export": "导出 NFO",
+      "image_refresh": "图片刷新",
+      "metadata_refresh": "元数据刷新",
+      "subtitle_cache_cleanup": "字幕缓存清理",
+      "backup_reminder": "备份提醒",
+      "external_metadata_removal": "清除外部元数据"
+    },
+    "states": {
+      "queued": "排队中",
+      "running": "运行中",
+      "succeeded": "已完成",
+      "failed": "失败",
+      "cancelled": "已取消"
+    },
+    "eta": {
+      "throughput": "估算中",
+      "total_unknown": "无预计时间：总量尚未确定",
+      "insufficient_samples": "暂无预计时间：样本不足",
+      "not_started": "尚未开始",
+      "paused": "已暂停，回到队列",
+      "cancelling": "正在取消",
+      "stalled": "两分钟没有进度",
+      "total_reached": "收尾中",
+      "too_slow": "预计超过 30 天",
+      "finished": "已结束",
+      "days": "约剩 {days} 天 {hours} 小时",
+      "hours": "约剩 {hours} 小时 {minutes} 分",
+      "minutes": "约剩 {minutes} 分 {seconds} 秒",
+      "seconds": "约剩 {seconds} 秒"
+    },
+    "schedules": {
+      "title": "排程",
+      "intro": "到期时以系统身分排入背景任务。新增与编辑排程请使用 API 或命令行。",
+      "empty": "没有排程。",
+      "serverWide": "整台服务器",
+      "columns": {
+        "timing": "时机",
+        "next": "下次执行",
+        "last": "上次执行"
+      },
+      "on": "启用",
+      "off": "停用",
+      "window": "只在 {start} 到 {end} 之间",
+      "notDue": "未排定",
+      "retryAfter": "将于 {at} 后重试",
+      "never": "从未",
+      "runNow": "立即执行",
+      "disable": "停用",
+      "enable": "启用",
+      "queued": "已排入一次执行。",
+      "disabled": "排程已停用。",
+      "enabled": "排程已启用。",
+      "timing": {
+        "minutes": "每 {minutes} 分钟",
+        "hours": "每 {hours} 小时",
+        "cron": "Cron {cron}（{zone}）",
+        "once": "于 {at} 执行一次"
+      },
+      "errors": {
+        "admission_unavailable": "媒体库忙碌或队列已满，稍后重试",
+        "kind_unavailable": "此服务器无法执行这种任务，本次已跳过",
+        "owner_unavailable": "在排程改以系统身分执行前已停用"
+      }
+    },
+    "errors": {
+      "busy": "该媒体库已有排队或运行中的任务。",
+      "queueFull": "任务队列已满，请稍后再试。",
+      "unavailable": "此服务器目前无法执行该任务。",
+      "kindNotAllowed": "这种任务不能排程。"
+    }
+  }
+}

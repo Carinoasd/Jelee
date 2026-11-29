@@ -149,3 +149,11 @@ Webhook 投遞、觀看統計彙總、播放進度 flush（G41.1、G41.3、G41.8
 | `jelee_jobs_background_duration_seconds` | histogram | 一次執行的耗時 |
 
 細節與數量見[指標](metrics.md#背景工作指標)。
+
+## 网页任务页（第 14 阶段 S14-6）
+
+管理页 `/admin/jobs`（懒加载 chunk 与 `jobs` 消息命名空间）用本页的 API 列出保留的任务：种类、状态（含「已请求取消」「需要确认」）、媒体库名称、`progress` 的完成数／总数与百分比条、ETA（`etaBasis` 为 `throughput` 时显示剩余时间，其他依据显示原因）、错误码与建立时间。状态筛选交给服务器（`state`），种类与媒体库筛选只作用在目前这一页（列表 API 没有这两个参数）；分页沿用游标，「上一页」由前端保存的游标堆栈提供。排队或运行中的任务可「取消」（两段确认，`POST …/cancel`），失败或已取消的可「重试」（`POST …/retry`，每次一个新的 `Idempotency-Key`）；`job_busy`、`job_queue_full` 与各种 `*_unavailable` 显示本地化消息。
+
+自动刷新有上限（`web/src/features/jobs/polling.ts`）：页面上有排队或运行中的任务时每 5 秒、否则每 30 秒重读目前这一页与排程；页面不可见时不发任何请求，回到前台立即刷新一次；连续 120 轮后停止（全程 5 秒约 10 分钟，全程 30 秒约 60 分钟）；失败后下一轮在 10 秒、再失败在 20 秒，第 3 次连续失败即停止；手动「刷新」就是提前执行下一轮，只发一个请求并重新计数。同一时间最多一个刷新请求；离开页面即停止，第一次加载尚未返回就离开时之后也不会再启动。切换筛选或翻页后，晚到的旧页回应会被丢弃，不会覆盖新页。
+
+背景工作（Webhook 投递、统计汇总、进度写入、字幕 OCR）没有 HTTP 状态接口，页面只说明请看 `jelee_jobs_background_*` 指标。测试：`web/src/features/jobs/jobs.test.ts`、`web/e2e/flows.spec.ts` 的 jobs page。
