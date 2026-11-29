@@ -61,9 +61,9 @@ Webhook 投遞、觀看統計彙總、播放進度 flush、字幕 OCR 派送與�
 | `jelee_jobs_background_wait_seconds` | histogram | 一次執行從到期（間隔、喚醒或整批再跑）到開始的等待，包含取得叢集鎖與共用配額 |
 | `jelee_jobs_background_duration_seconds` | histogram | 一次執行從開始到結束的耗時 |
 
-固定 labels：`kind`（image_original_sweep／playback_progress_flush／subtitle_ocr／watch_stats_aggregation／webhook_delivery）、`priority`（只有 background），runs 另有 `outcome`。五個種類都會輸出，本實例沒有啟用的種類（例如沒開字幕 OCR、沒設圖片存放區）為零。`image_original_sweep` 每個實例每 6 小時執行一次（啟動 6 小時後第一次），一次執行是一輪原圖引用回收；`failed` 是查詢引用的資料庫失敗或存放區無法列出，只會延後回收，不會刪除任何原圖。`subtitle_ocr` 的一次執行是辨識一個來源（佇列空時是一次不做事的成功執行，每 5 秒一次）；`failed` 是該來源辨識失敗（壞檔、工具不可用），與 `jelee_subtitle_ocr_jobs_failed_total` 同步增加；每張圖等共用 CPU 配額的時間算在 `duration` 內。`skipped` 是沒有開始的執行：另一個實例持有叢集鎖，或共用配額滿；服務停止時還沒開始的執行記為 `cancelled`，沒有等待與耗時樣本。兩個 histogram 的上界與共享工作的等待相同（0.1、0.5、1、2.5、5、10、30、60、300、1800、3600、86400 秒、+Inf），因為一次執行通常不到一秒。
+固定 labels：`kind`（image_original_sweep／job_history_trim／playback_progress_flush／subtitle_ocr／watch_stats_aggregation／webhook_delivery）、`priority`（只有 background），runs 另有 `outcome`。六個種類都會輸出，本實例沒有啟用的種類（例如沒開字幕 OCR、沒設圖片存放區，或沒開任務時的 `job_history_trim`）為零。`image_original_sweep` 每個實例每 6 小時執行一次（啟動 6 小時後第一次），一次執行是一輪原圖引用回收；`failed` 是查詢引用的資料庫失敗或存放區無法列出，只會延後回收，不會刪除任何原圖。`job_history_trim` 的一次執行最多刪除 32 個終態任務；`failed` 表示資料庫不可用，單一任務刪除失敗只寫警告並跳過該任務，不算失敗。`subtitle_ocr` 的一次執行是辨識一個來源（佇列空時是一次不做事的成功執行，每 5 秒一次）；`failed` 是該來源辨識失敗（壞檔、工具不可用），與 `jelee_subtitle_ocr_jobs_failed_total` 同步增加；每張圖等共用 CPU 配額的時間算在 `duration` 內。`skipped` 是沒有開始的執行：另一個實例持有叢集鎖，或共用配額滿；服務停止時還沒開始的執行記為 `cancelled`，沒有等待與耗時樣本。兩個 histogram 的上界與共享工作的等待相同（0.1、0.5、1、2.5、5、10、30、60、300、1800、3600、86400 秒、+Inf），因為一次執行通常不到一秒。
 
-這些值在程序記憶體內、隨程序啟動歸零，和 `jelee_jobs_shared_*` 不同：多個副本的數值可以相加。共 4 個家族、175 個系列（5＋20＋75＋75；第 15 階段加入 `image_original_sweep` 前為 140 個，第 13 階段加入 `subtitle_ocr` 前為 105 個）；正式端點因此由 55 個家族變為 59 個，之後加入的種類都不增加家族。
+這些值在程序記憶體內、隨程序啟動歸零，和 `jelee_jobs_shared_*` 不同：多個副本的數值可以相加。共 4 個家族、210 個系列（6＋24＋90＋90；第 15 階段加入 `image_original_sweep` 與 `job_history_trim` 前為 140 個，第 13 階段加入 `subtitle_ocr` 前為 105 個）；正式端點因此由 55 個家族變為 59 個，之後加入的種類都不增加家族。
 
 ## 共用配額等待時長分布（G41.8）
 

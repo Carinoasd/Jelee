@@ -97,10 +97,19 @@ An expired or replaced owner cannot checkpoint, complete or release the job.
 | Service stops | Cancel and join scanning/heartbeat, then release the valid lease to the queue while retaining checkpoints. A persisted cancellation is completed as cancelled by the repository. An export step that yielded still yields. An `nfo_write` run is stopped with `StopNFOWriteJob`, because the generic release refuses the kind. |
 | Maximum runtime expires | Finish as `failed` with `job_timeout`; do not compare missing entries. |
 | Scanner returns an error | Finish with a safe code; do not compare missing entries. |
+| A directory request returns `ErrScanRestartPending` | Ask for the next directory again at once: the restart already committed part of its cleanup. It is not a failure. |
 
 The repository resumes completed directory checkpoints. An interrupted directory
 is restarted with its partial rows cleared, so a file that disappeared before
 recovery is not retained merely because an earlier partial batch saw it.
+Clearing is bounded: one transaction removes at most 20000 rows of the earlier
+observation (inventory, then unvisited child directories, then ignore
+exclusions) and one call commits at most 8 such transactions. While rows
+remain, the repository commits the progress and returns
+`domain.ErrScanRestartPending`; the sequential loop, the concurrent slots and
+the ignore and family-ignore loops ask again at once. A huge directory
+therefore resumes within the job transaction bound instead of failing the
+scan with `scan_unavailable`.
 Recovery is bounded by the attempt policy. Persistence errors during completion
 or release are logged safely and left to lease recovery. A job that lease
 recovery or a generic release ends instead of its kind's own finish
