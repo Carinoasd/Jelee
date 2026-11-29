@@ -98,7 +98,7 @@
 
 - **意義**：有執行中的工作持有已過期的租約超過 15 分鐘，表示持有它的 worker 停了而沒有其他 worker 接手（例如所有實例的 `enableJobs` 都關了，或 worker 卡死）。
 - **確認**：`jelee_jobs_shared_expired_running` 依 `kind` 分組看是哪一類工作；`jelee_jobs_shared_running` 與 `jelee_jobs_shared_queued` 是否也停滯；查服務日誌中的 `job_lease_lost`、`scan_unavailable`。
-- **處置**：確認至少一個實例 `JELEE_ENABLE_JOBS=true` 且正常運作；worker 卡住就重啟該實例。下一次領取時過期租約會被回收（重新排隊或依嘗試次數失敗）。`nfo_write` 帶有提交日誌的工作會轉為失敗並由恢復流程處理，見 [NFO 寫回](nfo-write-jobs.md)。
+- **處置**：確認至少一個實例 `JELEE_ENABLE_JOBS=true` 且正常運作；worker 卡住就重啟該實例。下一次領取時過期租約會被回收（重新排隊或依嘗試次數失敗）。`nfo_write` 帶有提交日誌的工作會轉為失敗並由恢復流程處理（恢復迴圈每輪也會先回收過期的 `nfo_write`，工作時段關閉時亦然），見 [NFO 寫回](nfo-write-jobs.md)。
 - **回復驗證**：`jelee_jobs_shared_expired_running` 歸 0，佇列繼續前進。
 
 ### JeleeBackgroundJobFailing

@@ -579,9 +579,19 @@ func (r *Runner) run(serviceCtx context.Context, lease domain.JobLease) {
 		r.yieldNFOExport(serviceCtx, lease)
 		return
 	}
+	// The generic refund and release below refuse an NFO write: a journaled
+	// job may not return to the queue (schema49). An interrupted run ends its
+	// claim on its own path; a run that ended and a real failure are finished.
+	nfoWrite := lease.Job.Kind == domain.JobNFOWrite
+	if nfoWrite {
+		if stop, planned := nfoWriteInterruption(err, windowClosed, stopping); stop {
+			outcome = r.stopNFOWrite(serviceCtx, lease, planned)
+			return
+		}
+	}
 	// A planned closure refunds the current claim only after work and monitor
 	// have joined. The repository rechecks persisted cancellation under its lock.
-	if windowClosed && (err == nil || errors.Is(err, context.Canceled)) {
+	if !nfoWrite && windowClosed && (err == nil || errors.Is(err, context.Canceled)) {
 		dbCtx, cancelDB := context.WithTimeout(context.WithoutCancel(serviceCtx), r.options.DBOperationTimeout)
 		defer cancelDB()
 		if err := r.repository.(app.JobPauseRepository).PauseJob(dbCtx, lease); err != nil {
@@ -590,7 +600,7 @@ func (r *Runner) run(serviceCtx context.Context, lease domain.JobLease) {
 		return
 	}
 	// Cleanup survives service cancellation but always has its own short bound.
-	if stopping {
+	if !nfoWrite && stopping {
 		dbCtx, cancelDB := context.WithTimeout(context.WithoutCancel(serviceCtx), r.options.DBOperationTimeout)
 		defer cancelDB()
 		if err := r.repository.ReleaseJob(dbCtx, lease); err != nil {

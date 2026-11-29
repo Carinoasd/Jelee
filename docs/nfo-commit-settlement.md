@@ -82,7 +82,7 @@ Store 方法：
 
 - `jobs.Runner` 的 `NFOWriteOptions`：claim 時多帶 `ScanCapabilities.NFOWrite`；`execute` 分派 nfo_write 到 `Run`；`finishJob` 走 `FinishNFOWriteJob`；另起一個服務生命週期的恢復迴圈（預設每 5 秒、每輪 4 個 job），不受工作時段限制，因為它負責安全收尾。
 - 心跳與取消沿用 runner 的 monitor：取消時工作 context 被取消，job 停成 cancelled，必要的回滾由恢復迴圈完成。
-- 服務關閉或時段結束時，nfo_write 不走通用的 `ReleaseJob`／`PauseJob`（仍回 `ErrInvalid`），租約到期後由 claim sweep 處理：有 journal 停成 failed（`job_timeout`）交給恢復；沒有 journal 照一般規則放回佇列或在次數用完時失敗（行為變更：以前會一直停在 running）。
+- 服務關閉或時段結束時，nfo_write 不走通用的 `ReleaseJob`／`PauseJob`（兩者仍回 `ErrInvalid`），改由 `StopNFOWriteJob` 結束這次領取：沒有 journal（尚未碰檔案）時照 `PauseJob`（關窗使這次執行停下，退還本次 attempt）或 `ReleaseJob`（服務關閉，attempt 照計，用完則 `job_attempts_exhausted`）的規則放回佇列；有 journal 時不能重排，立即停成 failed（`job_timeout`），已要求取消則 cancelled，每個 entry 都已替換且沒有停在 phase 1 的 token 時直接 succeeded；沒有 token 停在 phase 1 就在同一交易收尾，否則交給恢復。已完成（`Run` 回 nil）或每筆都已終結（`ErrNFOWritePartial`）的執行照一般結束處理；關窗時遇到真正的錯誤仍記失敗。停止無法寫入時留給租約到期：恢復迴圈每輪先執行 `StopExpiredNFOWriteJobs`（與 claim sweep 相同規則，只處理 nfo_write），不受工作時段限制，所以關窗期間也會停止並恢復。`job.finished` 稽核帶 `reason`：`paused`、`released` 或 `lease_expired`。
 - 設定：`enableNFOWrite`／`JELEE_ENABLE_NFO_WRITE`，預設 false，需要 `enableJobs`，連線數至少 workers+3。
 - 送件：`Store.SubmitNFOWriteJob`（同一 actor 的未過期 preparations，1–100 筆，冪等 key）。尚未接 HTTP／CLI。
 
@@ -96,6 +96,7 @@ Store 方法：
 - Writer（nfo 套件假 repository＋真檔案）：成功替換與備份輪替、Rename 後目錄落盤失敗自動回滾、三種中斷點續作、恢復租約續作、取消只回滾、外來目標拒絕與 abort。
 - 真 PG＋子程序 `os.Exit`：在 phase 1 commit 後、Rename 後 phase 2 commit 前、phase 2 commit 後退出；以新 Store 走恢復租約（三種）或同一租約（兩種）續作，target 為 replacement、最新備份為原文、job succeeded、已收尾且 claims 釋放。
 - worker：runner 端到端兩筆、單筆被拒其餘照寫、取消在 Rename 後生效時回滾、worker 當機後新 runner 的 claim sweep＋恢復迴圈接手。
+- 中斷（第 15 階段 S15-3）：第 1 筆替換後關窗 → 不到一個租約就 failed（`job_timeout`）且已收尾，第 2 筆維持原文；尚無 journal 時關窗 → queued、attempt 退還，開窗後 succeeded；`Runner.Stop` → Stop 返回時已 failed（`job_timeout`）並收尾；worker 當機後租約過期且時段關閉 → 恢復迴圈的過期回收＋恢復 → succeeded；`StopNFOWriteJob` 的各種結果（暫停退還、釋放照計、用完、取消、pending token 交給恢復、全部替換即成功、舊租約重放拒絕）；`StopExpiredNFOWriteJobs` 只停止租約過期的 nfo_write。
 
 回歸：`^(TestNFOCommit.*|TestNFOWrite.*|TestStage.*|TestJob.*|TestJobs.*|.*Migrat.*|TestSettle.*|TestCommitNFOWrite.*)$` 於 postgres／nfo／app 套件，`-p 1 -parallel 2`，排除寫入 GB 級資料的配額測試（`TestNFOCommitAttemptGlobalQuotaSnapshots`、`TestNFOCommitAttemptMigrationRefusesHistoricalExcess`、`TestNFOWriteNativeReceipt*ExactBytes*`、`TestNFOQuota*`）：828 PASS；唯一失敗 `TestNFOWriteNativeReceiptPlanSQLBinding/deferred/*` 在基底 eaa0b32473 同樣失敗（catalog v53 觸發器先拒絕），與本批無關。
 
@@ -103,6 +104,6 @@ Store 方法：
 
 - ~~清理協議~~：已由 schema86 完成，見 [清理與容量回收](nfo-commit-cleanup.md)。收尾後的 token 由清理程序刪除自己保留的物件並釋放 reservation。
 - 外來目標（phase 1 之後目標被換成不明物件）只能人工處理；actor 停用後恢復租約取不到（057 已知缺口）。
-- 恢復只續作既有 token；當機前未開始的 entry 不會被執行，job 最終保持 failed，需要重新送件。
+- 恢復只續作既有 token；當機前未開始的 entry 不會被執行，job 最終保持 failed，需要重新送件。關窗或服務關閉而停止的 job 也一樣。
 - Windows 目錄落盤仍是 stub；Windows 真 PG、完整分片回歸與大批量長測尚未跑。
 - G39.14 三種批次操作見 [requirements-traceability](requirements-traceability.md) G39.14 列與 handoff。

@@ -132,3 +132,23 @@ func recordJobEnded(ctx context.Context, tx pgx.Tx, webhooks bool, job domain.Jo
 	}
 	return nil
 }
+
+// StopExpiredNFOWriteJobs implements app.NFOWriteExecutionRepository: the
+// nfo_write part of the claim sweep, for the recovery loop, which runs while
+// no claim does (work window closed). A journaled job stops for recovery; one
+// without a journal returns to the queue or ends when its attempts are spent.
+func (s *Store) StopExpiredNFOWriteJobs(ctx context.Context, limit int) (int, error) {
+	if ctx == nil || limit < 1 || limit > 100 {
+		return 0, domain.ErrInvalid
+	}
+	tx, err := s.jobTransaction(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+	n, err := sweepExpiredJobs(ctx, tx, s.webhooksOn(), domain.JobNFOWrite, limit)
+	if err != nil {
+		return 0, err
+	}
+	return n, storageError(tx.Commit(ctx))
+}

@@ -20,6 +20,8 @@ schema49 起，job 一旦有 commit journal，就不能換 owner、不能換 gen
 
 worker 當機時：`ClaimJob` 的過期回收會把「租約已過期、而且有 journal」的 nfo_write job 改成 failed（`job_timeout`），已要求取消的改成 cancelled，owner 清空。這樣就能取得恢復租約，不需要人工改狀態。
 
+恢復迴圈每輪開始時也先做同樣的過期回收（`StopExpiredNFOWriteJobs`，只限 nfo_write）：工作時段關閉時沒有任何 claim，只靠 claim sweep 的話，job 會一直停在 running，恢復租約永遠取不到。
+
 Go 端：`domain.JobLease.RecoveryEpoch` 大於 0 時表示恢復租約，Owner 是持有者。
 - 所有 NFO commit 交易都經 `fencedNFOCommitLease` 鎖定。
 - 恢復模式下不開新 journal，不比對 journal 的原 owner，也不因 job 已取消而拒絕（恢復本來就是要收尾已取消的工作）。
