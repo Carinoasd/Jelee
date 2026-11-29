@@ -61,6 +61,10 @@ Windows 使用 `pwsh -File scripts/make.ps1 <目标>`，目标名称相同（部
 
 本机内存有限时，`go test` 加 `-p 1`；竞态测试只针对改动的包；PostgreSQL 测试加 `-parallel 2` 并用 `-run` 限定范围，避开 GB 级的配额测试。迁移相关测试不要假设某个迁移是最新版本，按名称用 `migrationVersion`／`downgradeAboveMigration` 定位（[ADR 0006](adr/0006-migration-version-policy.md)）。
 
+### 运行 git 的测试
+
+Git 钩子与 `git rebase --exec` 会导出 `GIT_DIR`（在 linked worktree 中是主仓库 `.git/worktrees/<名称>` 的绝对路径，钩子另有 `GIT_INDEX_FILE`）。从这里启动的测试会把它们带给自己启动的每个 git 命令：临时仓库的 `git init` 会把调用方仓库的共用设置改成 `core.bare = true`，夹具提交落到调用方的分支上。因此测试会运行 git 的 Go 包以 `func TestMain(m *testing.M) { gittest.Main(m) }`（`tools/internal/gittest`）在测试开始前清除全部 `GIT_*`，并加一个调用 `gittest.RunUnderHook` 的测试：带着钩子的变量重跑其余测试，要求全部通过且调用方仓库不变。Python 测试在 `setUp` 中以 `patch.dict` 去掉 `GIT_*`（见 `scripts/test_images_soak_snapshot.py`）。工具自己给临时仓库用的 git 环境同样去掉 `GIT_*`（`tools/gitignore-check` 的 `scratchGitEnv`）。
+
 ## 提交规则
 
 - 提交信息格式：`类型(范围): 摘要`，类型为 `feat|fix|refactor|perf|chore|docs|test|build|ci`，范围是小写模块名，例如 `feat(media): …`、`docs(adr): …`，破坏性变更加 `!`。摘要说明做了什么以及对应的需求编号（如 `G48.3`）。完整规则、允许的 Git 自动信息与 CI 检查范围见 [Git 流程](git-workflow.md#提交规范)；建议运行一次 `make hooks`，让 commit-msg 钩子在本地检查。

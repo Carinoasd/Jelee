@@ -18,6 +18,14 @@ import start_images_soak as launcher
 
 class SnapshotTests(unittest.TestCase):
     def setUp(self):
+        # Git hooks and `git rebase --exec` export GIT_DIR (absolute in a
+        # linked worktree) and GIT_INDEX_FILE. Git started by these tests, in
+        # the fixtures and in images_soak_snapshot, must act on the scratch
+        # repository, never on the repository the tests were started from.
+        inherited = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+        environment = patch.dict(os.environ, inherited, clear=True)
+        environment.start()
+        self.addCleanup(environment.stop)
         self.temporary = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary.name)
         self.addCleanup(self.cleanup)
@@ -73,7 +81,8 @@ class SnapshotTests(unittest.TestCase):
         workspace.mkdir()
         def git(*args):
             subprocess.run(["git", "-C", str(workspace), *args], stdout=subprocess.DEVNULL,
-                           stderr=subprocess.DEVNULL, check=True)
+                           stderr=subprocess.DEVNULL, check=True,
+                           env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
         git("init")
         (workspace / "file").write_bytes(b"committed")
         git("add", "file")
@@ -87,6 +96,32 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual((owned / "source/file").read_bytes(), b"committed")
         self.assertEqual(len(record["commit"]), 40)
         snapshot.verify(owned / "source", record["files"])
+
+    @unittest.skipUnless(sys.platform == "linux", "native POSIX sealing and Git")
+    def test_git_fixture_leaves_hook_repository_alone(self):
+        # A git hook or `git rebase --exec` in a linked worktree exports the
+        # absolute GIT_DIR of that worktree (hooks also GIT_INDEX_FILE). The
+        # git test above, run with them, must still use its own repository.
+        base = self.root / "caller"
+        base.mkdir()
+        main, admin = base / "main", base / "main/.git/worktrees/linked"
+
+        def git(cwd, *args):
+            return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, check=True,
+                                  env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}).stdout
+        git(base, "init", "-q", str(main))
+        git(main, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-q", "--allow-empty", "-m", "base")
+        git(main, "worktree", "add", "-q", str(base / "linked"))
+
+        def state():
+            return (main / ".git/config").read_bytes(), git(main, "for-each-ref"), (admin / "index").read_bytes()
+        before = state()
+        result = unittest.TestResult()
+        with patch.dict(os.environ, {"GIT_DIR": str(admin), "GIT_INDEX_FILE": str(admin / "index")}):
+            SnapshotTests("test_prepare_uses_commit_even_when_worktree_changes").run(result)
+        self.assertEqual(state(), before)
+        self.assertEqual(result.errors + result.failures, [])
+        self.assertEqual(result.testsRun, 1)
 
     def test_copy_requires_pinned_bytes_and_cleanup_requires_owned_native_path(self):
         source, target = self.root / "input", self.root / "output"
