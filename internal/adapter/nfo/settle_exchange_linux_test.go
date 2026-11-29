@@ -211,9 +211,12 @@ type exchangeProbe struct {
 	exchanges, renames int
 	beforeExchange     func(call int, root *os.Root, staged, target string) error
 	failExchange       func(call int) error
-	targetRenameFails  bool
-	syncFails          map[int]bool
-	syncs              int
+	// reportExchange replaces the result of an exchange that took effect, as
+	// when the names were swapped but a failure is reported anyway.
+	reportExchange    func(call int) error
+	targetRenameFails bool
+	syncFails         map[int]bool
+	syncs             int
 }
 
 func newExchangeProbe() *exchangeProbe {
@@ -231,7 +234,11 @@ func newExchangeProbe() *exchangeProbe {
 				return err
 			}
 		}
-		return base.exchange(root, staged, target)
+		err := base.exchange(root, staged, target)
+		if err == nil && p.reportExchange != nil {
+			return p.reportExchange(p.exchanges)
+		}
+		return err
 	}
 	p.ops.rename = func(root *os.Root, from, to string) error {
 		if to == "movie.nfo" {
@@ -269,6 +276,22 @@ func TestSettleNFOCommitFilesExchangeNeverDisplacesForeignTarget(t *testing.T) {
 		}
 		checkSettleObject(t, s, "movie.nfo", s.files.output, s.replacement)
 		checkSettleAbsent(t, s, s.files.plan.names()[1])
+	})
+	t.Run("exchange_reported_failure", func(t *testing.T) {
+		// The call swapped the names but reported a failure: the observed names
+		// decide, so the verified original at the output name completes the
+		// replacement instead of a refusal that leaves the output at the target.
+		s := settleFixture(t, 1)
+		names := s.files.plan.names()
+		p := newExchangeProbe()
+		p.reportExchange = func(int) error { return errors.New("owned injected exchange report") }
+		phase, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, p.ops)
+		if err != nil || phase != nfoSettleReplaced || p.exchanges != 1 || p.renames != 0 {
+			t.Fatal("reported exchange failure trusted over the observed names", err, phase, p.exchanges, p.renames)
+		}
+		checkSettleObject(t, s, "movie.nfo", s.files.output, s.replacement)
+		checkSettleObject(t, s, nfoBackupName("movie.nfo", 0), s.files.plan.target, s.original)
+		checkSettleAbsent(t, s, names[1])
 	})
 	t.Run("unsupported_falls_back", func(t *testing.T) {
 		for _, errno := range []error{unix.EINVAL, unix.ENOSYS, unix.EOPNOTSUPP, unix.EPERM} {
@@ -380,6 +403,41 @@ func TestSettleNFOCommitFilesExchangeNeverDisplacesForeignTarget(t *testing.T) {
 		}
 		checkSettleObject(t, s, "movie.nfo", s.files.output, s.replacement)
 	})
+	t.Run("swap_back_reported_failure", func(t *testing.T) {
+		// The swap back took effect but reported a failure: the foreign object
+		// observed back at the target refuses the step, as a clean swap back
+		// does, instead of leaving it indeterminate.
+		s := settleFixture(t, 1)
+		names := s.files.plan.names()
+		p := newExchangeProbe()
+		var foreignID nfoNativeIdentity
+		p.beforeExchange = func(call int, root *os.Root, _, _ string) error {
+			if call != 1 {
+				return nil
+			}
+			if err := replaceTarget(root); err != nil {
+				return err
+			}
+			id, err := nativeIdentityWithin(root, "movie.nfo")
+			foreignID = id
+			return err
+		}
+		p.reportExchange = func(call int) error {
+			if call == 2 {
+				return errors.New("owned injected exchange report")
+			}
+			return nil
+		}
+		phase, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, p.ops)
+		if !errors.Is(err, ErrChanged) || phase != nfoSettleUnchanged || p.exchanges != 2 || p.renames != 0 {
+			t.Fatal("reported swap-back failure trusted over the observed names", err, phase, p.exchanges, p.renames)
+		}
+		checkSettleObject(t, s, "movie.nfo", foreignID, foreign)
+		checkSettleObject(t, s, names[1], s.files.output, s.replacement)
+		if data, err := s.directory.ReadFile(nfoBackupName("movie.nfo", 0)); err != nil || string(data) != "owned old backup 0" {
+			t.Fatal("rotation not undone after the swap back")
+		}
+	})
 	t.Run("foreign_symlink_before_exchange", func(t *testing.T) {
 		// A non-regular object put at the target cannot be held open; it is
 		// put back too and compared by its directory entry.
@@ -416,6 +474,27 @@ func TestSettleNFOCommitFilesExchangeNeverDisplacesForeignTarget(t *testing.T) {
 		phase, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, p.ops)
 		if !errors.Is(err, ErrRolledBack) || phase != nfoSettleRolledBack || p.exchanges != 2 || p.renames != 0 {
 			t.Fatal("rollback by exchange", err, phase, p.exchanges, p.renames)
+		}
+		checkSettleObject(t, s, "movie.nfo", s.files.rollback, s.original)
+		checkSettleObject(t, s, names[2], s.files.output, s.replacement)
+		checkSettleAbsent(t, s, names[1], names[3])
+	})
+	t.Run("rollback_exchange_reported_failure", func(t *testing.T) {
+		// The rollback exchange took effect but reported a failure: the output
+		// observed at the rollback name concludes the rollback.
+		s := settleFixture(t, 1)
+		names := s.files.plan.names()
+		p := newExchangeProbe()
+		p.syncFails[2] = true // the sync after the target replacement
+		p.reportExchange = func(call int) error {
+			if call == 2 {
+				return errors.New("owned injected exchange report")
+			}
+			return nil
+		}
+		phase, err := settleNFOCommitFiles(context.Background(), s.directory, s.files, s.original, s.replacement, 1, nil, p.ops)
+		if !errors.Is(err, ErrRolledBack) || phase != nfoSettleRolledBack || p.exchanges != 2 || p.renames != 0 {
+			t.Fatal("reported rollback exchange failure trusted over the observed names", err, phase, p.exchanges, p.renames)
 		}
 		checkSettleObject(t, s, "movie.nfo", s.files.rollback, s.original)
 		checkSettleObject(t, s, names[2], s.files.output, s.replacement)
