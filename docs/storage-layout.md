@@ -20,7 +20,7 @@
 | NFO 缓存 | 数据库 `nfo_cache` 等 | NFO worker | TTL 与 quota | 可删，会重新读取 |
 | 图片内存缓存 | 进程内存 | 图片处理器 | LRU 与 TTL | 重启即清空 |
 | 图片暂存 | `JELEE_IMAGE_TEMP_ROOT/image-…partial` | 图片请求 | 请求结束时删除；启动清扫 | 停机时可删 |
-| 图片持久存放区 | `JELEE_IMAGE_STORE_ROOT` | 图片上传、远程抓取、内嵌封面与章节图（原图）；图片请求（变体）；设置后由 runtime 启动时打开 | 变体按 LRU 与数据库索引淘汰，修复动作 `image-variants` 整体作废旧世代；原图从不自动删除 | `originals/`、`released/` **不可删除**（唯一副本，必须备份）；`variants/`、`tmp/` 停机时可删。见 [图片](#图片)与[图片资产](image-assets.md) |
+| 图片持久存放区 | `JELEE_IMAGE_STORE_ROOT` | 图片上传、远程抓取、内嵌封面与章节图（原图）；图片请求（变体）；设置后由 runtime 启动时打开 | 变体按 LRU 与数据库索引淘汰，修复动作 `image-variants` 整体作废旧世代；原图只由引用回收处理（后台工作 `image_original_sweep`：无引用 24 小时后移到 `released/`，再过 7 天删除） | `originals/`、`released/` **不可删除**（唯一副本，必须备份）；`variants/`、`tmp/` 停机时可删。见 [图片](#图片)与[图片资产](image-assets.md) |
 | 日志文件 | `JELEE_LOG_FILE` 及同目录的轮转备份（文件 0600、目录 0700） | 日志路由（`JELEE_LOG_OUTPUT=file` 或 `both` 时） | 按大小／时间轮转，保留 `JELEE_LOG_MAX_BACKUPS` 个 | 可删；`jelee-cli diag export` 只读当前文件，见[日志](logging.md) |
 | 崩溃归档 | `JELEE_LOG_CRASH_DIR`，默认日志文件目录下的 `crash/`：`crash-<时间>.log` 报告与本进程的 `pending-<时间>-<pid>.raw`（文件 0600、目录 0700） | `jelee` 服务器（G46.3） | 只保留最新 `JELEE_LOG_CRASH_KEEP`（默认 20）份报告；pending 文件正常停止时删除、崩溃后下次启动转成报告 | 可删；报告已遮罩，pending 文件是 Go 运行时的原始崩溃输出，见[日志](logging.md#崩溃日志与堆栈归档g463) |
 | 外部工具暂存 | `$TMPDIR/jelee-service-*`、`$TMPDIR/jelee-probe-check-*` | probe／ignore／mkv 服务 | 服务关闭时删除；启动清扫 | 停机时可删 |
@@ -137,7 +137,7 @@ NFO 写回在开启 `JELEE_ENABLE_NFO_WRITE`（`enableNFOWrite`）时由任务 r
   - 设置后由 runtime 在启动时调用 `OpenStore`（`internal/platform/runtime/runtime.go`），图片请求读写这个目录。
   - 布局：
     - `originals/<sha256[:2]>/<sha256>`：按内容寻址的原图，只有管理员上传、抓取到的远程图片、内嵌封面与章节图这些无法从媒体库重新读到的内容；本地与 NFO 图片在媒体库原处读取，从不复制到这里
-    - `released/<sha256[:2]>/<sha256>`：原图的宽限区，留给按数据库引用回收（目前没有写入者，启动时建立）；与 `originals/` 一样计入原图用量
+    - `released/<sha256[:2]>/<sha256>`：原图的宽限区：引用回收把没有“由存放区供图”的行引用、且 24 小时内没有被写入或认领的原图移到这里，满 7 天仍无引用才删除，期间被请求、再次写入或重新被引用就移回 `originals/`；与 `originals/` 一样计入原图用量
     - `variants/<世代 16hex>/<来源 sha256>/<key>`：48 字节标头 `JLVAR01\n` 加衍生图。只有编号最大的世代是现役；较旧的世代和旧版没有世代层的 `variants/<来源 sha256>/` 都是已清除的内容，只会被删除，绝不会被收录
     - `tmp/put-<32hex>.partial`：写入暂存
     - `tmp/trash-<32hex>/`：旧版清空 variants 时留下的分离树，只做清理
@@ -150,6 +150,7 @@ NFO 写回在开启 `JELEE_ENABLE_NFO_WRITE`（`enableNFOWrite`）时由任务 r
     - 以固定批次统计 `originals/` 与 `released/` 的文件数与字节数（只读名称与大小，不读内容），空文件或超过 64 MiB 的计为损坏但保留，绝不删除原图；超过软上限或有损坏原图时 runtime 在启动日志记 WARN（`image_store_originals_over_limit`／`image_store_originals_damaged`，只有数字，不含路径或摘要）；
     - 从文件 metadata 重建**变体**索引，LRU 顺序就是文件 mtime，删除损坏或超出变体上限的变体；
     - 删除旧世代里自己命名的文件，删不掉的（例如在 Windows 上被其他程序以不共享删除的方式开着）留到下次清除或启动再试。
+  - 引用回收（`internal/adapter/images/original_sweep.go`）是后台工作 `image_original_sweep`，每 6 小时一次：以 128 个一批列出文件，每批一句 SQL 查询有没有“由存放区供图”的 `item_images` 行引用（指向媒体库文件的 `local`／`nfo` 行不算），每次移动或删除都在该摘要的锁内重新检查，删除前再单独查一次数据库。细节见[图片资产](image-assets.md#清理与修复g4011g363g504)。
   - 写入原图时，新建的 bucket 目录先同步进 `originals/`，改名后再同步 bucket 与 `originals/`；同步失败时写入返回错误，完整文件保留，重试会去重并再次同步。变体改名后同步 bucket，失败时删掉这个变体。读取原图时只有内容与摘要不符才移到 `tmp/corrupt-*`；读取错误只让本次请求失败，文件原样保留。Windows 上无法同步目录句柄，目录同步是空操作。
   - `ClearVariants` 不改名目录：先建立下一个世代目录作为持久提交点，再同时切换现役世代、清空索引，最后逐文件删除旧世代。Windows 不允许改名里面有开启中文件的目录，所以旧做法（整个 `variants` 改名到 `tmp/trash-*`）在有变体正被读取时会失败。
   - 其他名称一律视为外来文件，只计数、不碰。停机时可以删除 `variants/` 与 `tmp/`（只损失缓存）；`originals/` 与 `released/` 是唯一副本，不能删除，备份方式见[备份与还原](backup-restore.md)。
