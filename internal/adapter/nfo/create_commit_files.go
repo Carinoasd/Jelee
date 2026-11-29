@@ -593,12 +593,7 @@ func clearNFOCreateLeftover(directory *os.Root, files nfoCommitFiles, replacemen
 	} else if err != nil {
 		return ErrChanged
 	}
-	// Bytes and native identity are observed on one object.
-	observed, err := verifyNFOOriginal(context.Background(), directory, aside, replacement, nil)
-	if err != nil {
-		return ErrChanged
-	}
-	if current, err := nativeIdentityWithinInfo(directory, aside, observed); err != nil || current != files.output {
+	if !nfoNameHolds(directory, aside, files.output, replacement) {
 		return ErrChanged
 	}
 	if !lock.check() {

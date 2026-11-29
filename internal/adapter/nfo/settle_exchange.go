@@ -2,7 +2,6 @@ package nfo
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"io"
 	"os"
@@ -59,6 +58,19 @@ func holdNFOObject(directory *os.Root, name string, expected nfoNativeIdentity) 
 }
 
 func (h *nfoHeldObject) close() { _ = h.file.Close() }
+
+// nfoNameHolds reports whether name is a regular file with the expected native
+// identity and exactly data, both observed on one held object. The handle is
+// closed again before it returns, so the caller may act on the name (Windows
+// refuses to remove a file that is still open).
+func nfoNameHolds(directory *os.Root, name string, expected nfoNativeIdentity, data []byte) bool {
+	held, err := holdNFOObject(directory, name, expected)
+	if err != nil {
+		return false
+	}
+	defer held.close()
+	return held.holds(data) && held.at(directory, name)
+}
 
 // at reports whether name is now this held object, without following links.
 func (h *nfoHeldObject) at(directory *os.Root, name string) bool {
@@ -172,12 +184,7 @@ func clearNFOSettleLeftovers(directory *os.Root, files nfoCommitFiles, original,
 		} else if err != nil {
 			return ErrChanged
 		}
-		// Bytes and native identity are observed on one object.
-		observed, err := verifyNFOOriginal(context.Background(), directory, leftover.name, leftover.data, nil)
-		if err != nil {
-			continue
-		}
-		if current, err := nativeIdentityWithinInfo(directory, leftover.name, observed); err != nil || current != leftover.id {
+		if !nfoNameHolds(directory, leftover.name, leftover.id, leftover.data) {
 			continue
 		}
 		if pin, err := nativeIdentityWithin(directory, leftover.pin); err != nil || pin != leftover.id {

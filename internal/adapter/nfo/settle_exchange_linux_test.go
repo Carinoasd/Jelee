@@ -847,7 +847,7 @@ func TestSettleNFOCommitFilesExchangeGuardsHoldAlone(t *testing.T) {
 		names := s.files.plan.names()
 		p := newExchangeProbe()
 		var foreignID nfoNativeIdentity
-		p.beforeExchange = func(call int, root *os.Root, _, _ string) error {
+		p.beforeExchange = func(_ int, root *os.Root, _, _ string) error {
 			foreignID = replaceTargetForTest(t, root, foreign)
 			return nil
 		}

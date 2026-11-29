@@ -232,7 +232,7 @@ func TestNFOCreateRollbackMovesTheTargetAside(t *testing.T) {
 		files := f.mustStage()
 		p := newNoReplaceProbe()
 		var foreignID nfoNativeIdentity
-		p.before = func(call int, root *os.Root) { foreignID = replaceCreateTargetForTest(t, root, foreign) }
+		p.before = func(_ int, root *os.Root) { foreignID = replaceCreateTargetForTest(t, root, foreign) }
 		p.fail = func(int) error { return unix.EINVAL }
 		phase, err := rollbackCreateForTest(t, f, files, "settle", p.ops)
 		if !errors.Is(err, ErrChanged) || phase != nfoSettleIndeterminate || p.calls != 1 {
@@ -368,9 +368,11 @@ func TestNFOCreateRollbackAbruptHelper(t *testing.T) {
 	ops := failFirstDirectorySync(nativeNFOWriteOperations())
 	move := ops.noReplaceRename
 	ops.noReplaceRename = func(root *os.Root, from, to string) error {
-		err := move(root, from, to)
+		if err := move(root, from, to); err != nil {
+			return err
+		}
 		os.Exit(76)
-		return err
+		return nil
 	}
 	_, _ = settleNFOCreateFiles(context.Background(), directory, files, r.Replacement, false, nil, ops)
 	t.Fatal("helper returned before the move boundary")
