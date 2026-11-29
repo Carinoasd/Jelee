@@ -23,13 +23,16 @@ import (
 
 // sweepRefs is a fake reference index: a digest is referenced while it is in
 // the set. hook, when set, runs at the start of every query with its call
-// number, outside the fake's lock. noImages makes it a database without any
-// item_images row.
+// number, outside the fake's lock. fail fails the reference query whose call
+// number is failCall, or every one while failCall is 0; imagesFail fails
+// HasItemImages. noImages makes it a database without any item_images row.
 type sweepRefs struct {
 	mu         sync.Mutex
 	referenced map[[32]byte]bool
 	calls      int
 	fail       error
+	failCall   int
+	imagesFail error
 	hook       func(call int, candidates [][32]byte)
 	noImages   bool
 }
@@ -55,7 +58,7 @@ func (r *sweepRefs) UnreferencedImageOriginals(ctx context.Context, candidates [
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.fail != nil {
+	if r.fail != nil && (r.failCall == 0 || r.failCall == call) {
 		return nil, r.fail
 	}
 	var result [][32]byte
@@ -74,10 +77,25 @@ func (r *sweepRefs) HasItemImages(ctx context.Context) (bool, error) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.fail != nil {
-		return false, r.fail
+	if r.imagesFail != nil {
+		return false, r.imagesFail
 	}
 	return !r.noImages, nil
+}
+
+// failQuery makes reference query number call, counted from now, fail with
+// err, or every one for call 0; a nil err ends the failures.
+func (r *sweepRefs) failQuery(call int, err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls, r.failCall, r.fail = 0, call, err
+}
+
+// failImages makes HasItemImages fail with err; a nil err ends it.
+func (r *sweepRefs) failImages(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.imagesFail = err
 }
 
 func (r *sweepRefs) setImages(present bool) {
@@ -306,7 +324,9 @@ func TestStoreSweepReleasesRestoresAndReclaims(t *testing.T) {
 // The deletion is the only irreversible step, so it asks the database once
 // more under the digest's key lock: a row committed after the batch query
 // (a database restore writes rows without a put) moves the original back.
-// A failed query ends the pass and deletes nothing.
+// A failed query ends the pass and deletes nothing, whichever query fails:
+// the check for image rows, the batch query, or the check of the batch's
+// candidates right before the deletion.
 func TestStoreSweepRechecksReferencesBeforeReclaiming(t *testing.T) {
 	fixture := newStoreFixture(t)
 	clock := newSweepClock()
@@ -318,15 +338,36 @@ func TestStoreSweepRechecksReferencesBeforeReclaiming(t *testing.T) {
 		t.Fatalf("release %+v", got)
 	}
 	clock.add(8 * 24 * time.Hour)
-
-	refs.fail = errors.New("database unavailable")
-	if _, err := SweepOriginals(context.Background(), store, refs, originalReleaseAge, originalReclaimAge); err == nil || sweepArea(t, fixture.root, d) != "released" {
-		t.Fatal("a failed reference query did not end the pass with the file kept", err)
-	}
-	refs.fail = nil
+	released := sweepModified(t, fixture.root, storeReleasedDir, d)
 
 	// Nothing below originals/ is old, so the first query is the batch of
 	// released/ and the second the check before the deletion.
+	unavailable := errors.New("database unavailable")
+	for _, test := range []struct {
+		failing string
+		fail    func()
+		queries int
+	}{
+		{"the check for image rows", func() { refs.failImages(unavailable) }, 0},
+		{"the batch query", func() { refs.failQuery(1, unavailable) }, 1},
+		{"the check before the deletion", func() { refs.failQuery(2, unavailable) }, 2},
+	} {
+		refs.failQuery(0, nil)
+		test.fail()
+		got, err := SweepOriginals(context.Background(), store, refs, originalReleaseAge, originalReclaimAge)
+		refs.failImages(nil)
+		if !errors.Is(err, unavailable) || got.Reclaimed != 0 || got.Restored != 0 || refs.queries() != test.queries {
+			t.Errorf("a failure of %s: %+v, %v after %d reference queries", test.failing, got, err, refs.queries())
+		}
+		if got := sweepArea(t, fixture.root, d); got != "released" || !sweepModified(t, fixture.root, storeReleasedDir, d).Equal(released) {
+			t.Fatalf("a failure of %s did not keep the released original as it was: %q", test.failing, got)
+		}
+	}
+	refs.failQuery(0, nil)
+	if stats := store.Stats(); stats.Reclaimed != 0 || stats.Restored != 0 || stats.OriginalEntries != 1 {
+		t.Errorf("store after the failed passes %+v", stats)
+	}
+
 	recheck := 0
 	refs.setHook(func(call int, candidates [][32]byte) {
 		if call == 2 && slices.Equal(candidates, [][32]byte{d}) {
@@ -768,9 +809,13 @@ func TestOriginalSweepTaskIsAValidPerInstanceBackgroundTask(t *testing.T) {
 	if len(reports) != 1 || reports[0].Released != 1 || reported[0] != nil || sweepArea(t, root, digest) != "released" {
 		t.Errorf("one run is one pass: %+v %v, original in %q", reports, reported, sweepArea(t, root, digest))
 	}
-	refs.fail = domain.ErrDatabase
-	if _, err := task.Run(ctx, ctx); !errors.Is(err, domain.ErrDatabase) || len(reported) != 2 || !errors.Is(reported[1], domain.ErrDatabase) {
-		t.Errorf("a failed pass: %v, reported %v", err, reported)
+	// The pass gets past the check for image rows, and its first reference
+	// query, the batch of released/, fails: the error fails the run and
+	// reaches the report, and the released orphan stays.
+	refs.failQuery(0, domain.ErrDatabase)
+	if _, err := task.Run(ctx, ctx); !errors.Is(err, domain.ErrDatabase) || len(reported) != 2 || !errors.Is(reported[1], domain.ErrDatabase) ||
+		refs.queries() != 1 || sweepArea(t, root, digest) != "released" {
+		t.Errorf("a failed pass: %v, reported %v after %d reference queries", err, reported, refs.queries())
 	}
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
