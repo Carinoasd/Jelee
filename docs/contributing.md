@@ -4,7 +4,7 @@
 
 ## 工具链
 
-- 所有工具（Go 1.27.1、Node 与前端工具、golangci-lint、测试用的媒体工具）都安装在仓库内被 Git 忽略的 `.tools/` 等目录，版本、来源与 SHA-256 固定在 `tools/manifest.json`。不使用系统全局安装的 Go 或 Node。
+- 所有工具（Go 1.27.4、Node 与前端工具、golangci-lint、测试用的媒体工具）都安装在仓库内被 Git 忽略的 `.tools/` 等目录，版本、来源与 SHA-256 固定在 `tools/manifest.json`。不使用系统全局安装的 Go 或 Node。
 - 首次准备：`make init`（Linux）或 `pwsh -File scripts/make.ps1 init`（Windows），然后 `make tools-verify` 校验完整性。媒体相关测试另需 `make bootstrap-media`、`make bootstrap-matroska` 等，见[工具链](toolchain.md)。
 - PostgreSQL 集成测试需要一个隔离的测试数据库（多数集成测试要求数据库名为 `jelee_test`），用 `JELEE_TEST_DATABASE_URL` 指定；不要指向任何真实实例。没有数据库时这些测试报告 SKIP，不能把 SKIP 记为通过；`JELEE_REQUIRE_INTEGRATION=true` 时缺少数据库直接失败。
 - 新增依赖：修改 `go.mod`、前端依赖或外部工具清单都属于需要记录的决定，必须同时更新许可证记录（[许可证与来源](LICENSE-COMPLIANCE.md)、[第三方工具](THIRD-PARTY-TOOLS.md)），见下文“架构决定”。

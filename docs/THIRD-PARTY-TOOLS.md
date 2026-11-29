@@ -4,7 +4,7 @@
 
 | 名称 | 版本 | 许可证与归属 | 用途 | 分发范围 |
 | --- | --- | --- | --- | --- |
-| Go（包含 gofmt、vet、coverage） | 1.27.1 | BSD-3-Clause，The Go Authors；发行包内 `go/LICENSE` 与 `go/PATENTS` 保留 | 构建、检查、测试 | 仅项目本地工具；工具链不随应用二进制分发 |
+| Go（包含 gofmt、vet、coverage） | 1.27.4 | BSD-3-Clause，The Go Authors；发行包内 `go/LICENSE` 与 `go/PATENTS` 保留 | 构建、检查、测试 | 仅项目本地工具；工具链不随应用二进制分发 |
 | Node.js（含 npm 11.19.0） | 24.21.0 | MIT，Node.js contributors / OpenJS Foundation；捆绑组件许可列于发行包 `LICENSE` | 前端安装、型别检查、lint、测试与构建 | 仅项目本地工具；不随 Go 服务端或容器镜像分发 |
 | npm 前端开发依赖（Vite、vue-tsc、ESLint、Vitest、openapi-typescript 等） | 见 `package-lock.json` | 各包自身许可（以 MIT/Apache-2.0/BSD 为主），版本与完整性哈希锁在 lockfile | 前端构建与检查 | 构建期依赖；产物只包含 Vue、vue-router、Pinia、vue-i18n、openapi-fetch 的运行代码 |
 | golangci-lint | 2.14.0 | GPL-3.0，golangci-lint 作者与贡献者；发行包内 `LICENSE` 保留并与已校验压缩包逐字节比对；所含各 linter 保留各自许可 | Go 静态分析门禁（G30.1，见 `docs/quality-gates.md`） | 仅项目本地开发与 CI 工具；只执行、不链接，不随 Go 服务端、容器镜像或任何发行包分发 |
@@ -15,7 +15,7 @@
 | BtbN Linux amd64 ffmpeg / ffprobe | `n9.0.2-17-g2a571b6068-20260930` | GPL-3.0-or-later，FFmpeg developers、BtbN 与所链接依赖作者；保留发行包 `LICENSE.txt` 及文档 | 同上；glibc 2.28+、Linux 4.18+ | 本地被忽略目录，不进入本阶段生产镜像 |
 | Debian libc6 amd64（七个 ELF） | `2.41-12+deb13u4` | LGPL-2.1-or-later 与文件级条款；完整包版权文件保留，glibc contributors / Free Software Foundation / Debian GNU Libc Maintainers | 实验 Linux ffprobe 的加载器与 glibc 闭包 | 仅本地实验镜像；未发布公共镜像 |
 | Debian libgcc-s1 / gcc-14-base amd64 | `14.2.0-19` | libgcc 为 GPL-3.0-or-later WITH GCC-exception-3.1；保留 gcc-14-base 完整版权文件与组件条款，GCC contributors / Free Software Foundation / Debian GCC Maintainers | 只取 libgcc_s.so.1 及归属材料，不抽取 GCC 编译器 | 同上 |
-| 官方 Go 容器构建镜像 | 1.27.1-alpine3.24 | Go 为 BSD-3-Clause；Alpine 各包保留各自许可证 | Docker 多阶段构建 | 构建阶段使用，最终 scratch 镜像不含该工具链 |
+| 官方 Go 容器构建镜像 | 1.27.4-alpine3.24 | Go 为 BSD-3-Clause；Alpine 各包保留各自许可证 | Docker 多阶段构建 | 构建阶段使用，最终 scratch 镜像不含该工具链 |
 | Docker Engine | 29.7.2（已存在的宿主工具） | Apache-2.0，[Moby 项目](https://github.com/moby/moby) | 启动隔离测试数据库 | 引导不安装、不分发 |
 | PostgreSQL 测试镜像 | 16.15 | [PostgreSQL License](https://www.postgresql.org/about/licence/)，PostgreSQL Global Development Group；基础镜像各包保留各自许可证 | 临时集成测试 | 已存在镜像，引导不拉取、不分发 |
 | MKVToolNix（mkvmerge、mkvextract；mkvpropedit 只固定不使用） | 102.0（Linux 官方 AppImage／Windows 官方 64 位 zip） | GPL-2.0，Moritz Bunkus 與 MKVToolNix 貢獻者；`COPYING` 與列出隨附元件授權的 README 保留；AppImage 內 22 個函式庫（Qt 6 LGPL-3.0、ICU、GLib／GnuTLS LGPL-2.1+、Nettle／GMP 等）保留各自授權 | E4 可選運行依賴：Matroska 識別與內嵌文字字幕／字型附件原樣擷取（G15.5、G15.7） | 只在明確 `bootstrap-matroska` 後安裝；Linux 檔案進本地實驗映像（不含 mkvpropedit），未發布公共映像 |

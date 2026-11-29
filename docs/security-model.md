@@ -46,6 +46,7 @@ Jellyfin Android TV 等播放器取串流、外挂字幕与海报时不带任何
 - 前端没有自己的路由：只有未被任何 API 路由匹配的 GET/HEAD、且路径不是 `/api` 或 `/api/` 开头时才由前端处理；其他方法与 `/api` 下的未知路径保持 JSON 404。与现有非 `/api` 路由（`/healthz`、`/readyz`、`/api-docs`、`/metrics`、`/images/...`）同名的前端路由会被 API 占用，前端不得使用这些路径。
 - 每个请求经 `os.Root` 打开目录，拒绝绝对路径、`..` 与指向目录外的符号链接；此外 URL 中的 `.`/`..`/空段、以 `.` 开头的隐藏名、反斜杠、冒号与控制字符直接 404，不做“清洗后另找文件”。只服务普通文件。
 - `assets/` 下带内容哈希的文件返回 `Cache-Control: public, max-age=31536000, immutable`；`index.html`（含回退）返回 `no-store`；其他文件 `no-cache`。`assets/` 下缺失的文件返回 404，不回退到 HTML；其余缺失路径与目录回退到 `index.html`，以支持深链。
+- 文件由 `http.ServeContent` 回应，支持 Range 与条件请求，不需要登录。Go 1.27.2 起 Range 超过 200 段时忽略整个标头、按无 Range 回整份 200（GODEBUG `httpservecontentmaxranges`，本项目不调整），匿名请求不能靠大量分段让服务器逐段组装 multipart 而放大 CPU 与带宽（GO-2026-6609，第 15 阶段 E22 升级到 Go 1.27.4 时修复；`TestWebAppIgnoresOverlongRangeList` 固定此行为）。原文件直投另有更严的上限，见[原资源直投](direct-delivery.md)。
 - 仅前端响应使用 `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`；API 响应保持 `default-src 'none'; frame-ancestors 'none'; base-uri 'none'`。
 
 `jelee-cli provision --admin` 与 `import-video` 使用本地数据库凭据，属于受信任运维入口。能读取这些凭据的操作员可以管理数据；不要把 CLI 访问权限授予普通客户端。

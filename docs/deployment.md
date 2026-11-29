@@ -1,6 +1,6 @@
 # 基础服务容器
 
-`Dockerfile` 构建三个静态 Go 可执行文件，运行镜像使用 scratch 和 UID/GID 65532，不包含 shell、转码工具或旧服务。构建阶段使用 Go 1.27.1-alpine3.24，固定镜像索引摘要 `sha256:8a5910f31396cd4d89662f56c68b3ae31d374308270a1c3bd96672ee5ed43414`，已记录于 `tools/manifest.json`。最终镜像包含项目 LICENSE、Go LICENSE/PATENTS 与 CA 证书。
+`Dockerfile` 构建三个静态 Go 可执行文件，运行镜像使用 scratch 和 UID/GID 65532，不包含 shell、转码工具或旧服务。构建阶段使用 Go 1.27.4-alpine3.24，固定镜像索引摘要 `sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280`（2026-11-29 核对，第 15 阶段 E22 由 1.27.1 升级；下文 2026-09-30 的容器验证仍是以 1.27.1 镜像构建），已记录于 `tools/manifest.json`。最终镜像包含项目 LICENSE、Go LICENSE/PATENTS 与 CA 证书。
 
 当前支持登记后读取原媒体、离线 NFO 只读校验，以及可配置的持久只读盘点任务。ffprobe 探测、可选的 mkvtoolnix／MediaInfo（E4 已固定，不进生产镜像的只有 ffmpeg）、字幕提取与 OCR、图片处理、NFO 写回与其批量任务都已接入；G37 的完整镜像验收仍待正式容器实测（D6）。第3A镜像与只读扫描实测见[任务验证](jobs-verification.md)，以下保留首阶段镜像历史。
 
