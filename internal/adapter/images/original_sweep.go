@@ -115,9 +115,12 @@ func SweepOriginals(ctx context.Context, store *Store, refs app.ImageOriginalRef
 	// has not run yet. Against it every original would look unreferenced,
 	// be released and be deleted a week later, so nothing moves; the
 	// originals keep their mtimes, and the grace period starts only once the
-	// database knows images. The database is asked on every pass and the
-	// disk decides whether the skip is reported: the accounting does not
-	// see originals copied into the directory while the store runs.
+	// database knows images. A correct database whose last image row was
+	// deleted looks the same, so it waits too, until any image row exists
+	// again; the store and the database are not bound to each other. The
+	// database is asked on every pass and the disk decides whether the skip
+	// is reported: the accounting does not see originals copied into the
+	// directory while the store runs.
 	present, err := refs.HasItemImages(ctx)
 	if err != nil {
 		return result, err

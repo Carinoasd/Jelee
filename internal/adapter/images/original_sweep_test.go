@@ -468,10 +468,11 @@ func TestStoreSweepClaimAfterTheRecheckKeepsTheOriginal(t *testing.T) {
 
 // A database without a single item_images row cannot tell which originals
 // are still wanted: it is a fresh or wrong database, or a metadata import has
-// not run yet. A pass against it releases and deletes nothing and reports
-// that it skipped, while the store holds originals; the originals keep their
-// mtimes, so the grace period starts only once the database knows images. A
-// store without originals is not a reason to skip.
+// not run yet, and a correct one whose last image row was deleted looks the
+// same. A pass against it releases and deletes nothing and reports that it
+// skipped, while the store holds originals; the originals keep their mtimes,
+// so the grace period starts only once the database knows images. A store
+// without originals is not a reason to skip.
 func TestStoreSweepSkipsADatabaseWithoutImages(t *testing.T) {
 	fixture := newStoreFixture(t)
 	clock := newSweepClock()
@@ -501,7 +502,8 @@ func TestStoreSweepSkipsADatabaseWithoutImages(t *testing.T) {
 	if got := sweepPass(t, store, refs); got.Skipped || got.Released != 1 || sweepArea(t, fixture.root, orphan) != "released" || sweepArea(t, fixture.root, upload) != "originals" {
 		t.Errorf("the first pass once the database knows images %+v", got)
 	}
-	// A database that loses every row later (a wrong database URL) keeps the
+	// A database that loses every row later (a wrong database URL, or the
+	// deletion of the last image row, which looks the same) keeps the
 	// released original too.
 	refs.setImages(false)
 	clock.add(8 * 24 * time.Hour)
@@ -510,6 +512,16 @@ func TestStoreSweepSkipsADatabaseWithoutImages(t *testing.T) {
 	}
 	if stats := store.Stats(); stats.Reclaimed != 0 || stats.Released != 1 {
 		t.Errorf("store after the skipped passes %+v", stats)
+	}
+	sweepAccounting(t, fixture.root, store)
+	// Once any image row exists again, reclamation resumes where it stopped:
+	// the skipped passes did not extend the grace period of the released
+	// original, which runs from its release, so the first pass deletes it,
+	// and the referenced upload stays.
+	refs.setImages(true)
+	if got := sweepPass(t, store, refs); got.Skipped || got.Reclaimed != 1 || got.Released != 0 ||
+		sweepArea(t, fixture.root, orphan) != "" || sweepArea(t, fixture.root, upload) != "originals" {
+		t.Errorf("the first pass once the database knows images again %+v", got)
 	}
 	sweepAccounting(t, fixture.root, store)
 }
