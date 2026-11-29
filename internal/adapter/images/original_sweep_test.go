@@ -446,6 +446,52 @@ func TestStoreSweepSkipsADatabaseWithoutImages(t *testing.T) {
 	sweepAccounting(t, fixture.root, store)
 }
 
+// The guard asks the database on every pass and looks at the disk, not at
+// the accounting: an operator who copies the old host's originals/ and
+// released/ into a running store (rsync -a keeps their old mtimes) before
+// the metadata import adds files that only the next startup counts. A pass
+// against a database without any image row still moves, stamps and deletes
+// none of them, however long it waits, and reports the skip. Once the import
+// writes their rows, the released one moves back and nothing is deleted.
+func TestStoreSweepSkipsOriginalsCopiedIntoARunningStore(t *testing.T) {
+	fixture := newStoreFixture(t)
+	clock := newSweepClock()
+	store := sweepStore(t, fixture, clock)
+	refs := newSweepRefs()
+	refs.setImages(false)
+	copied := clock.get().Add(-30 * 24 * time.Hour)
+	upload, released := []byte("an upload copied from the old host while Jelee runs"), []byte("a released upload copied from the old host")
+	u, r := sha256.Sum256(upload), sha256.Sum256(released)
+	sweepWrite(t, fixture.root, storeOriginalsDir, u, upload, copied)
+	sweepWrite(t, fixture.root, storeReleasedDir, r, released, copied)
+	for _, wait := range []time.Duration{6 * time.Hour, 8 * 24 * time.Hour} {
+		clock.add(wait)
+		if got := sweepPass(t, store, refs); got != (OriginalSweep{Skipped: true}) {
+			t.Errorf("a pass over copied originals against a database without images %+v (%d reference queries so far)", got, refs.queries())
+		}
+	}
+	for digest, area := range map[[32]byte]string{u: storeOriginalsDir, r: storeReleasedDir} {
+		if got := sweepArea(t, fixture.root, digest); got != area {
+			t.Errorf("a copied original moved to %q, want %q", got, area)
+		} else if !sweepModified(t, fixture.root, area, digest).Equal(copied) {
+			t.Errorf("a copied original below %s was stamped", area)
+		}
+	}
+	if stats := store.Stats(); stats.Released != 0 || stats.Reclaimed != 0 || stats.OriginalEntries < 0 || stats.OriginalBytes < 0 {
+		t.Errorf("store after the skipped passes %+v", stats)
+	}
+	// The import writes both rows: the released original moves back.
+	refs.setImages(true)
+	refs.set(u, true)
+	refs.set(r, true)
+	if got := sweepPass(t, store, refs); got.Skipped || got.Restored != 1 || got.Released != 0 || got.Reclaimed != 0 {
+		t.Errorf("the first pass once the database references the copied originals %+v", got)
+	}
+	if sweepArea(t, fixture.root, u) != "originals" || sweepArea(t, fixture.root, r) != "originals" {
+		t.Errorf("after the import the upload is in %q, the released upload in %q", sweepArea(t, fixture.root, u), sweepArea(t, fixture.root, r))
+	}
+}
+
 // A put claims an original under the same key lock the release takes: a put
 // between the reference query and the move refreshes the mtime, so the
 // original stays below originals/ although the query found no row (its row is
@@ -775,7 +821,8 @@ func TestStoreReadsAndPutsClaimReleasedOriginals(t *testing.T) {
 }
 
 // sweepWrite writes content as the copy of digest below area, modified at
-// modified, while the store is closed.
+// modified, behind the store's back: before it opens, or while it runs, as
+// an operator's copy does.
 func sweepWrite(t *testing.T, root, area string, digest [32]byte, content []byte, modified time.Time) {
 	t.Helper()
 	path := filepath.Join(root, storeOriginalName(area, digest))

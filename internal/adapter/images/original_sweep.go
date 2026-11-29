@@ -57,8 +57,8 @@ const (
 // OriginalSweep counts one reclamation pass: the originals it checked
 // against the references (old ones below originals/, every one below
 // released/) and those it released, restored and reclaimed. Skipped reports
-// a pass that did nothing because the store holds originals but the database
-// has no item_images row at all.
+// a pass that did nothing because the store directory holds originals but
+// the database has no item_images row at all.
 type OriginalSweep struct {
 	Examined, Released, Restored, Reclaimed int
 	Skipped                                 bool
@@ -95,9 +95,9 @@ func (p *Processor) OriginalSweepTask(refs app.ImageOriginalReferences, report f
 // the digest's key lock, and the directories a batch touched are flushed
 // once after it. A failed reference query or a cancelled ctx ends the pass;
 // a move or deletion the platform refuses is counted in RemoveErrors and left
-// to a later pass. While the store holds originals and the database has no
-// item_images row at all, the pass moves and deletes nothing and reports
-// Skipped.
+// to a later pass. While the database has no item_images row at all, the
+// pass moves and deletes nothing, and reports Skipped if originals/ or
+// released/ holds an original, counted or not.
 func SweepOriginals(ctx context.Context, store *Store, refs app.ImageOriginalReferences, releaseAge, reclaimAge time.Duration) (OriginalSweep, error) {
 	var result OriginalSweep
 	if ctx == nil || store == nil || refs == nil || releaseAge <= 0 || reclaimAge <= 0 {
@@ -115,21 +115,21 @@ func SweepOriginals(ctx context.Context, store *Store, refs app.ImageOriginalRef
 	// has not run yet. Against it every original would look unreferenced,
 	// be released and be deleted a week later, so nothing moves; the
 	// originals keep their mtimes, and the grace period starts only once the
-	// database knows images.
-	if store.originalEntries.Load() > 0 {
-		present, err := refs.HasItemImages(ctx)
-		if err != nil {
-			return result, err
-		}
-		if !present {
-			result.Skipped = true
-			return result, nil
-		}
+	// database knows images. The database is asked on every pass and the
+	// disk decides whether the skip is reported: the accounting does not
+	// see originals copied into the directory while the store runs.
+	present, err := refs.HasItemImages(ctx)
+	if err != nil {
+		return result, err
+	}
+	if !present {
+		result.Skipped, err = store.holdsOriginal(ctx)
+		return result, err
 	}
 	now := store.now()
 	releaseCutoff, reclaimCutoff := now.Add(-releaseAge), now.Add(-reclaimAge)
 	touched := make(storeTouched)
-	err := store.eachOriginalBatch(ctx, storeOriginalsDir, releaseCutoff, func(batch []storeOriginalFile) error {
+	err = store.eachOriginalBatch(ctx, storeOriginalsDir, releaseCutoff, func(batch []storeOriginalFile) error {
 		defer store.flushTouched(touched)
 		result.Examined += len(batch)
 		unreferenced, err := originalReferences(ctx, refs, batch)
@@ -244,6 +244,26 @@ func originalReferences(ctx context.Context, refs app.ImageOriginalReferences, b
 		}
 	}
 	return unreferenced, nil
+}
+
+// errStoreHoldsOriginal ends the walk of holdsOriginal at its first batch.
+var errStoreHoldsOriginal = errors.New("store holds an original")
+
+// holdsOriginal reports whether originals/ or released/ holds an original
+// under a name the store generates. It reads the disk, not the accounting:
+// a file copied into the directory while the store runs is counted only by
+// the next startup. The walk ends at the first batch it finds.
+func (s *Store) holdsOriginal(ctx context.Context) (bool, error) {
+	for _, area := range []string{storeOriginalsDir, storeReleasedDir} {
+		err := s.eachOriginalBatch(ctx, area, time.Time{}, func([]storeOriginalFile) error { return errStoreHoldsOriginal })
+		if errors.Is(err, errStoreHoldsOriginal) {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	return false, nil
 }
 
 // storeOriginalFile is one original eachOriginalBatch found.
