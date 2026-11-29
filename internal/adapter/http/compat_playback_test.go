@@ -151,7 +151,9 @@ func TestCompatPlaybackPostgres(t *testing.T) {
 	}
 	sub := ms.MediaStreams[0]
 	subtitleURL := "/Videos/" + itemWire + "/" + sourceWire + "/Subtitles/0/0/Stream.srt"
-	if sub.Type != "Subtitle" || !sub.IsExternal || sub.DeliveryMethod != "External" || sub.DeliveryURL != subtitleURL {
+	// The DeliveryUrl carries the session's delivery ticket (ADR 0015);
+	// with credentials the plain URL is served as before.
+	if sub.Type != "Subtitle" || !sub.IsExternal || sub.DeliveryMethod != "External" || !strings.HasPrefix(sub.DeliveryURL, subtitleURL+"?tag=jt1.") {
 		t.Fatalf("external subtitle: %s", w.Body.String())
 	}
 	// A client that cannot play the original is told so; nothing else is offered.

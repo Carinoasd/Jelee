@@ -93,6 +93,17 @@ func compatImageDigest(seed string) []byte {
 	return sum[:]
 }
 
+// compatContentTag is the content tag of a listed image tag, which carries
+// the session's image ticket after it (ADR 0015).
+func compatContentTag(t *testing.T, tag string) string {
+	t.Helper()
+	content, ticket, ok := strings.Cut(tag, ".")
+	if !ok || len(ticket) != 54 || !strings.HasPrefix(ticket, "jt1.") {
+		t.Fatalf("image tag %q without an image ticket", tag)
+	}
+	return content
+}
+
 // TestCompatImagesPostgres drives the image module through the real catalog
 // and item_images tables: the image route serves through the /images
 // pipeline with the caller's grant, missing and invisible items look the
@@ -216,17 +227,17 @@ func TestCompatImagesPostgres(t *testing.T) {
 		want := hex.EncodeToString(compatImageDigest("primary-" + strings.Join([]string{item.ID[:8], item.ID[8:12], item.ID[12:16], item.ID[16:20], item.ID[20:]}, "-")))
 		if item.ID == movieWire {
 			want = tagV1
-			if len(item.BackdropImageTags) != 2 || item.BackdropImageTags[0] != hex.EncodeToString(compatImageDigest("backdrop-0")) ||
-				item.ImageTags["Logo"] != hex.EncodeToString(compatImageDigest("logo")) || item.PrimaryImageAspectRatio == nil || math.Abs(*item.PrimaryImageAspectRatio-1000.0/1500) > 1e-9 {
+			if len(item.BackdropImageTags) != 2 || compatContentTag(t, item.BackdropImageTags[0]) != hex.EncodeToString(compatImageDigest("backdrop-0")) ||
+				compatContentTag(t, item.ImageTags["Logo"]) != hex.EncodeToString(compatImageDigest("logo")) || item.PrimaryImageAspectRatio == nil || math.Abs(*item.PrimaryImageAspectRatio-1000.0/1500) > 1e-9 {
 				t.Fatalf("movie images %+v", item)
 			}
 		}
-		if item.ImageTags["Primary"] != want {
+		if compatContentTag(t, item.ImageTags["Primary"]) != want {
 			t.Fatalf("%s primary tag %q, want %q", item.Name, item.ImageTags["Primary"], want)
 		}
 	}
 	before = counter.count()
-	if detail := listing("/compat/Items?Ids="+movieWire, f.tokenA); len(detail) != 1 || detail[0].ImageTags["Primary"] != tagV1 || counter.count()-before != 1 {
+	if detail := listing("/compat/Items?Ids="+movieWire, f.tokenA); len(detail) != 1 || compatContentTag(t, detail[0].ImageTags["Primary"]) != tagV1 || counter.count()-before != 1 {
 		t.Fatalf("ids listing %+v", detail)
 	}
 	// User B's listing carries B's artwork; A never sees B's tag.
@@ -272,6 +283,21 @@ func TestCompatImagesPostgres(t *testing.T) {
 		if w.Code != http.StatusOK || renderer.last() != want || w.Header().Get("Content-Type") != imageContentType(want.Format) {
 			t.Fatalf("%s: %d %q %+v", target, w.Code, w.Header().Get("Content-Type"), renderer.last())
 		}
+	}
+	// Delivery tickets (ADR 0015): a poster loader without credentials
+	// fetches the listed tag, whose content part still selects the long
+	// cache policy; the ticket is bound to its item.
+	composite := listing("/compat/Items?Ids="+movieWire, f.tokenA)[0].ImageTags["Primary"]
+	if compatContentTag(t, composite) != tagV1 {
+		t.Fatalf("composite tag %q", composite)
+	}
+	poster := do(handler, http.MethodGet, "/compat/Items/"+movieWire+"/Images/Primary?fillWidth=220&fillHeight=330&tag="+composite, http.Header{"User-Agent": {"okhttp/4.12.0"}})
+	if poster.Code != http.StatusOK || poster.Header().Get("Cache-Control") != "private, max-age=31536000, immutable" ||
+		renderer.last() != (domain.ImageRequest{Type: "Primary", Format: "jpeg", Width: 220, Height: 330, Crop: true}) {
+		t.Fatalf("ticket poster: %d %v %+v", poster.Code, poster.Header(), renderer.last())
+	}
+	if w := do(handler, http.MethodGet, "/compat/Items/"+leakWire(f.series)+"/Images/Primary?tag="+composite, nil); w.Code != http.StatusUnauthorized || w.Body.Len() != 0 {
+		t.Fatalf("A's ticket for B's series: %d", w.Code)
 	}
 	header := compatTokenAuth(f.tokenA)
 	header.Set("If-None-Match", etagV1)
@@ -338,7 +364,7 @@ func TestCompatImagesPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	tagV2 := hex.EncodeToString(compatImageDigest("local-v2"))
-	if items := listing("/compat/Items?Ids="+movieWire, f.tokenA); items[0].ImageTags["Primary"] != tagV2 {
+	if items := listing("/compat/Items?Ids="+movieWire, f.tokenA); compatContentTag(t, items[0].ImageTags["Primary"]) != tagV2 {
 		t.Fatalf("tag after refresh %+v", items[0])
 	}
 	w := do(handler, http.MethodGet, "/compat/Items/"+movieWire+"/Images/Primary?maxWidth=300&width=200&quality=80&tag="+tagV1, header)
@@ -358,6 +384,17 @@ func TestCompatImagesPostgres(t *testing.T) {
 	}
 	if b := get("/compat/Items?Recursive=true", f.tokenA).Body.String(); strings.Contains(b, tagV2) {
 		t.Fatalf("revoked listing still has tags: %s", b)
+	}
+	// A ticket listed before is decided by the grant of now, and ends with
+	// its session.
+	if w := do(handler, http.MethodGet, "/compat/Items/"+movieWire+"/Images/Primary?tag="+composite, nil); w.Code != http.StatusNotFound {
+		t.Fatalf("ticket after the grant was withdrawn: %d", w.Code)
+	}
+	if w := do(handler, http.MethodPost, "/compat/Sessions/Logout", compatTokenAuth(f.tokenA)); w.Code != http.StatusNoContent {
+		t.Fatalf("logout: %d", w.Code)
+	}
+	if w := do(handler, http.MethodGet, "/compat/Items/"+movieWire+"/Images/Primary?tag="+composite, nil); w.Code != http.StatusUnauthorized {
+		t.Fatalf("ticket after logout: %d", w.Code)
 	}
 }
 

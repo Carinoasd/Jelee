@@ -666,8 +666,9 @@ func leakHandlerWithRenderer(t *testing.T, store *postgres.Store, cfg config.Con
 }
 
 // leakHandlerWithAccounts is leakHandlerWithRenderer with the caller's
-// account options, such as a second factor key and clock.
-func leakHandlerWithAccounts(t *testing.T, store *postgres.Store, cfg config.Config, passwords *httpAccountPasswords, progress *app.Progress, renderer leakImageRenderer, accountOptions app.AccountOptions) http.Handler {
+// account options, such as a second factor key and clock. Extra options are
+// applied last, so they can replace the fixed access clock.
+func leakHandlerWithAccounts(t *testing.T, store *postgres.Store, cfg config.Config, passwords *httpAccountPasswords, progress *app.Progress, renderer leakImageRenderer, accountOptions app.AccountOptions, extra ...Option) http.Handler {
 	t.Helper()
 	accounts, err := app.NewAccounts(store, passwords, accountOptions)
 	if err != nil {
@@ -753,6 +754,7 @@ func leakHandlerWithAccounts(t *testing.T, store *postgres.Store, cfg config.Con
 		// as production does by default.
 		options = append(options, WithClientControl(httpClientControl(t, store)))
 	}
+	options = append(options, extra...)
 	handler, err := NewWithImages(cfg, store, catalog, store, slog.New(slog.NewTextHandler(io.Discard, nil)), accounts, jobs, metadata, metrics, images, options...)
 	if err != nil {
 		t.Fatal(err)

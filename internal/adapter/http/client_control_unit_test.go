@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -508,5 +509,37 @@ func TestClientGateGroupScope(t *testing.T) {
 	}
 	if w := gateRequest(h, http.MethodGet, "Other/1"); w.Code != http.StatusNoContent {
 		t.Fatalf("member with another client refused: %d", w.Code)
+	}
+}
+
+// A delivery ticket request (ADR 0015) carries no token, only the session's
+// stored digest: its fingerprint is the token's own, so an
+// api_key_fingerprint rule refuses the ticket requests of that session too.
+func TestTicketRequestsMatchAPIKeyFingerprintRules(t *testing.T) {
+	token := strings.Repeat("t", 43)
+	if got := tokenDigestFingerprint(sha256.Sum256([]byte(token))); got != APIKeyFingerprint(token) || !strings.HasPrefix(got, "sha256:") || len(got) != 7+32 {
+		t.Fatalf("fingerprint %q, want %q", got, APIKeyFingerprint(token))
+	}
+	store := &gateStore{}
+	rule := domain.ClientRule{ID: "12121212-1212-4212-8212-121212121212", ClientRuleInput: domain.ClientRuleInput{Dimension: "api_key_fingerprint", Match: "exact",
+		Pattern: APIKeyFingerprint(token), Action: "deny", ScopeKind: "global", Enabled: true}}
+	store.set(1, "allow", rule)
+	gate := newGate(t, store, nil, ClientControlOptions{})
+	req := newClientRequest(httptest.NewRequest(http.MethodGet, "http://localhost/compat/Videos/x/stream", nil))
+	p := access.Principal{UserID: userID, SessionID: sessionID, Kind: access.ClientNative}
+	for name, c := range map[string]struct {
+		in   gateInput
+		want error
+	}{
+		"token":             {gateInput{principal: p, token: token, version: 1, authenticated: true}, domain.ErrClientBlocked},
+		"ticket":            {gateInput{principal: p, fingerprint: tokenDigestFingerprint(sha256.Sum256([]byte(token))), version: 1, authenticated: true}, domain.ErrClientBlocked},
+		"other ticket":      {gateInput{principal: p, fingerprint: tokenDigestFingerprint(sha256.Sum256([]byte(strings.Repeat("u", 43)))), version: 1, authenticated: true}, nil},
+		"token wins":        {gateInput{principal: p, token: strings.Repeat("u", 43), fingerprint: APIKeyFingerprint(token), version: 1, authenticated: true}, nil},
+		"neither":           {gateInput{principal: p, version: 1, authenticated: true}, nil},
+		"ticket, rule kept": {gateInput{principal: p, fingerprint: APIKeyFingerprint(token), version: 1, authenticated: true}, domain.ErrClientBlocked},
+	} {
+		if _, err := gate.decide(context.Background(), req, c.in); !errors.Is(err, c.want) || c.want == nil && err != nil {
+			t.Errorf("%s: %v, want %v", name, err, c.want)
+		}
 	}
 }

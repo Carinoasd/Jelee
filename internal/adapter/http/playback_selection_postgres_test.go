@@ -255,7 +255,7 @@ func TestPlaybackSelectionHTTPPostgres(t *testing.T) {
 	for _, s := range compatInfo("external audio", "")[0].MediaStreams {
 		if s.IsExternal && s.Type == "Audio" {
 			audio = s.Index
-			if s.Index <= external || s.DeliveryURL != "/Videos/"+leakWire(item)+"/"+leakWire(fhd)+"/Audio/"+selectionIndex(s.Index)+"/Stream.ac3" || s.DisplayTitle != "日语 - Dolby Digital - 外挂" {
+			if s.Index <= external || !strings.HasPrefix(s.DeliveryURL, "/Videos/"+leakWire(item)+"/"+leakWire(fhd)+"/Audio/"+selectionIndex(s.Index)+"/Stream.ac3?tag=jt1.") || s.DisplayTitle != "日语 - Dolby Digital - 外挂" {
 				t.Fatalf("external audio stream %+v", s)
 			}
 		}
