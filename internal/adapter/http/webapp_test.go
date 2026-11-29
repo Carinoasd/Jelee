@@ -241,7 +241,9 @@ func TestWebAppTypesIgnorePlatformMIMETable(t *testing.T) {
 // than 200 ranges instead of building one multipart part per range, so an
 // anonymous request for a static asset cannot amplify CPU and bandwidth.
 func TestWebAppIgnoresOverlongRangeList(t *testing.T) {
-	dist := t.TempDir()
+	// Join cleans the path. scripts/run-go.ps1 sets TMP to "$cache/tmp", so on
+	// Windows t.TempDir contains a forward slash and is not a clean webDir.
+	dist := filepath.Join(t.TempDir(), "dist")
 	body := strings.Repeat("0123456789", 64)
 	writeFile(t, filepath.Join(dist, "index.html"), indexBody)
 	writeFile(t, filepath.Join(dist, "assets", "index-B3x_9kQd.js"), body)
