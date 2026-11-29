@@ -579,6 +579,11 @@ type createPlaylistBody struct {
 	IsPublic *bool    `json:"IsPublic"`
 }
 
+// playlistCreationResult mirrors the upstream PlaylistCreationResult.
+type playlistCreationResult struct {
+	ID string `json:"Id"`
+}
+
 // createPlaylist answers POST /Playlists with {"Id": ...}. The members come
 // from the JSON body or, for older clients, from the name, ids and userId
 // query members. A new playlist is private unless IsPublic is true. Adding
@@ -651,9 +656,7 @@ func (rt *router) createPlaylist(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, struct {
-		ID string `json:"Id"`
-	}{id})
+	writeJSON(w, playlistCreationResult{ID: id})
 }
 
 // addToPlaylist answers POST /Playlists/{playlistId}/Items?Ids=: the items

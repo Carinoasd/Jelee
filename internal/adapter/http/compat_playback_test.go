@@ -137,7 +137,7 @@ func TestCompatPlaybackPostgres(t *testing.T) {
 	if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &info) != nil {
 		t.Fatalf("playback info: %d %s", w.Code, w.Body.String())
 	}
-	for _, banned := range []string{"TranscodingUrl", "TranscodingContainer", "TranscodingSubProtocol", `"Path"`, root, "film.mkv", "film.zh.srt"} {
+	for _, banned := range []string{"TranscodingUrl", "TranscodingContainer", `"TranscodingSubProtocol":"hls"`, `"Path"`, root, "film.mkv", "film.zh.srt"} {
 		if strings.Contains(w.Body.String(), banned) {
 			t.Fatalf("playback info publishes %q: %s", banned, w.Body.String())
 		}

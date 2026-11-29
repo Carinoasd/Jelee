@@ -343,6 +343,7 @@ func TestGoldenResponses(t *testing.T) {
 		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/json; charset=utf-8" {
 			t.Fatalf("%s: %d %s", tc.path, w.Code, w.Header().Get("Content-Type"))
 		}
+		assertSDKDecodable(t, tc.name, w.Body.Bytes())
 		path := filepath.Join("testdata", "golden", tc.name)
 		if *updateGolden {
 			if err := os.WriteFile(path, w.Body.Bytes(), 0o644); err != nil {

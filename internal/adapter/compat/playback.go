@@ -23,10 +23,11 @@ import (
 // Playback module (G24.2, G10.4). PlaybackInfo describes the original
 // resources a client can play as they are; the stream and subtitle routes
 // hand them to the server's direct delivery handler. Nothing is ever
-// converted: no response carries a transcoding member, SupportsTranscoding
-// and SupportsDirectStream are always false, and a client that cannot play
-// any original is told so with ErrorCode NoCompatibleStream instead of being
-// offered a conversion.
+// converted: no response carries a transcoding URL or container
+// (TranscodingSubProtocol is the fixed upstream default the SDK requires),
+// SupportsTranscoding and SupportsDirectStream are always false, and a
+// client that cannot play any original is told so with ErrorCode
+// NoCompatibleStream instead of being offered a conversion.
 //
 // The production guard stays in front of every route (router.boundary).
 // PlaybackInfo uses media.GuardPlaybackInfo, which reads the documented

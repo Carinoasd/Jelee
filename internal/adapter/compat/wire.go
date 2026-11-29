@@ -137,6 +137,9 @@ const (
 	playbackErrorNoCompatibleStream = "NoCompatibleStream"
 	subtitleDeliveryEmbed           = "Embed"
 	subtitleDeliveryExternal        = "External"
+	// mediaStreamProtocolHTTP is the upstream MediaStreamProtocol default of
+	// MediaSourceInfo.TranscodingSubProtocol.
+	mediaStreamProtocolHTTP = "http"
 
 	dlnaProfileTypeVideo profileType = "Video"
 )

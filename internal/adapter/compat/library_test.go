@@ -122,6 +122,9 @@ func (f *fakeCatalog) PlaybackSources(_ context.Context, actor domain.Actor, ite
 		Video:     []domain.PlaybackVideoTrack{{Index: 0, Codec: "hevc", Profile: "Main 10", Width: int64p(3840), Height: int64p(1608), Default: true, Primary: true}},
 		Audio:     []domain.PlaybackAudioTrack{{Index: 1, Codec: "eac3", Language: "eng", Channels: int64p(6), SampleRate: int64p(48000), Default: true}},
 		Subtitles: []domain.PlaybackSubtitleTrack{{Index: 2, Codec: "subrip", Format: "srt", Language: "chi", Forced: true}},
+		// Chapters put ChapterInfo into the golden files, where the SDK
+		// contract walk checks it.
+		Chapters: []domain.PlaybackChapter{{Index: 0, StartMicros: 0, Title: "Opening"}, {Index: 1, StartMicros: 600_000_000}},
 		External: []domain.PlaybackExternalTrack{
 			{ID: testAssTrackID, Kind: "subtitle", Format: "ass", Codec: "ass", Language: "zho", Title: "Signs", Default: true, SizeBytes: 10},
 			{ID: testSrtTrackID, Kind: "subtitle", Format: "srt", Codec: "srt", Language: "eng", SDH: true, SizeBytes: 10},
@@ -418,10 +421,15 @@ func TestLibraryNeverOffersTranscoding(t *testing.T) {
 	for _, direct := range []bool{true, false} {
 		h := newLibraryHarness(t, http.StatusNotFound, direct)
 		body := h.get("/compat/Items/"+wire(testMovieID), nativeToken).Body.String()
-		for _, banned := range []string{`"SupportsTranscoding":true`, `"SupportsDirectStream":true`, "TranscodingUrl", "TranscodingSubProtocol", "TranscodingContainer", `"Path"`, "f1000000"} {
+		for _, banned := range []string{`"SupportsTranscoding":true`, `"SupportsDirectStream":true`, "TranscodingUrl", `"TranscodingSubProtocol":"hls"`, "TranscodingContainer", `"Path"`, "f1000000"} {
 			if strings.Contains(body, banned) {
 				t.Fatalf("direct=%v publishes %q: %s", direct, banned, body)
 			}
+		}
+		// The SDK requires TranscodingSubProtocol; it is always the fixed
+		// upstream default, which announces no conversion.
+		if n := strings.Count(body, `"TranscodingSubProtocol":`); n == 0 || n != strings.Count(body, `"TranscodingSubProtocol":"http"`) {
+			t.Fatalf("direct=%v: TranscodingSubProtocol is not the fixed http default: %s", direct, body)
 		}
 		if strings.Contains(body, `"SupportsDirectPlay":true`) != direct || !strings.Contains(body, `"SupportsTranscoding":false`) {
 			t.Fatalf("direct=%v: %s", direct, body)

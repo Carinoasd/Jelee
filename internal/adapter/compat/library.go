@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
 	"path"
 	"slices"
@@ -147,8 +148,9 @@ type baseItemDto struct {
 // (G10.4). SupportsTranscoding is always false. SupportsDirectStream is
 // false too: upstream clients use direct streaming to ask for a remuxed
 // container, which this server never produces. Path, file names and every
-// transcoding member (TranscodingUrl, TranscodingContainer, ...) are omitted;
-// the struct deliberately has no field for them.
+// transcoding member but the SDK-required TranscodingSubProtocol
+// (TranscodingUrl, TranscodingContainer, ...) are omitted; the struct
+// deliberately has no field for them.
 type mediaSourceInfo struct {
 	Protocol              string        `json:"Protocol"`
 	ID                    string        `json:"Id"`
@@ -172,6 +174,9 @@ type mediaSourceInfo struct {
 	SupportsProbing       bool          `json:"SupportsProbing"`
 	MediaStreams          []mediaStream `json:"MediaStreams"`
 	Bitrate               *int64        `json:"Bitrate,omitempty"`
+	// TranscodingSubProtocol is required by the SDK; upstream defaults it to
+	// http on every source. No TranscodingUrl ever accompanies it.
+	TranscodingSubProtocol fixedSubProtocol `json:"TranscodingSubProtocol"`
 	// DefaultAudioStreamIndex is the audio stream the user's track
 	// preferences pick (G16.5), embedded or, with direct delivery, external;
 	// else the default embedded one, else the first one.
@@ -188,10 +193,28 @@ type mediaSourceInfo struct {
 	Chapters []chapterInfo `json:"Chapters,omitempty"`
 }
 
-// chapterInfo mirrors the upstream ChapterInfo without image members.
+// chapterInfo mirrors the upstream ChapterInfo without image paths or tags.
 type chapterInfo struct {
-	StartPositionTicks int64  `json:"StartPositionTicks"`
-	Name               string `json:"Name"`
+	StartPositionTicks int64       `json:"StartPositionTicks"`
+	Name               string      `json:"Name"`
+	ImageDateModified  minimumDate `json:"ImageDateModified"`
+}
+
+// fixedSubProtocol always marshals as the upstream default sub protocol.
+// Its zero value is the only value, so no construction path can send an
+// empty string, which is no MediaStreamProtocol.
+type fixedSubProtocol struct{}
+
+func (fixedSubProtocol) MarshalJSON() ([]byte, error) {
+	return []byte(strconv.Quote(mediaStreamProtocolHTTP)), nil
+}
+
+// minimumDate is a required upstream date member without a Jelee source: it
+// always marshals as DateTime.MinValue in the wire format.
+type minimumDate struct{}
+
+func (minimumDate) MarshalJSON() ([]byte, error) {
+	return []byte(strconv.Quote(time.Time{}.Format(wireTime))), nil
 }
 
 // chapterInfos converts playback chapters; a chapter without a title gets
@@ -241,16 +264,20 @@ type mediaStream struct {
 	SampleRate *int64 `json:"SampleRate,omitempty"`
 	IsDefault  bool   `json:"IsDefault"`
 	IsForced   bool   `json:"IsForced"`
-	Height     *int64 `json:"Height,omitempty"`
-	Width      *int64 `json:"Width,omitempty"`
-	Profile    string `json:"Profile,omitempty"`
-	Type       string `json:"Type"`
-	Index      int    `json:"Index"`
-	IsExternal bool   `json:"IsExternal"`
+	// IsInterlaced is required by the SDK; the probe does not record field
+	// order, so it is the upstream default.
+	IsInterlaced bool   `json:"IsInterlaced"`
+	Height       *int64 `json:"Height,omitempty"`
+	Width        *int64 `json:"Width,omitempty"`
+	Profile      string `json:"Profile,omitempty"`
+	Type         string `json:"Type"`
+	Index        int    `json:"Index"`
+	IsExternal   bool   `json:"IsExternal"`
 	// Video members the probe records: the codec level as the probe reports
 	// it and the frame rates (avg_frame_rate, r_frame_rate). The probe does
-	// not record interlacing, pixel format or display aspect ratio, so
-	// IsInterlaced, PixelFormat and AspectRatio are never sent.
+	// not record interlacing, pixel format or display aspect ratio:
+	// IsInterlaced is always false (the SDK requires the member), PixelFormat
+	// and AspectRatio are never sent.
 	Level            *int64   `json:"Level,omitempty"`
 	AverageFrameRate *float64 `json:"AverageFrameRate,omitempty"`
 	RealFrameRate    *float64 `json:"RealFrameRate,omitempty"`
@@ -261,15 +288,20 @@ type mediaStream struct {
 	DvProfile          *int64 `json:"DvProfile,omitempty"`
 	DvLevel            *int64 `json:"DvLevel,omitempty"`
 	AudioSpatialFormat string `json:"AudioSpatialFormat,omitempty"`
-	// Subtitle members, set only with direct delivery. DeliveryMethod is
-	// Embed for a track inside the original file and External for a
-	// sidecar file, whose DeliveryUrl serves it as it is. An external audio
-	// file has IsExternal, SupportsExternalStream and DeliveryUrl but no
-	// DeliveryMethod, which upstream only defines for subtitles.
+	// Subtitle members. IsHearingImpaired (the SDH flag) and
+	// IsTextSubtitleStream (from the format) do not depend on delivery. The
+	// SDK requires both and SupportsExternalStream on every stream, so the
+	// three are always sent, false where they do not apply. DeliveryMethod,
+	// DeliveryUrl and SupportsExternalStream need direct delivery:
+	// DeliveryMethod is Embed for a track inside the original file and
+	// External for a sidecar file, whose DeliveryUrl serves it as it is. An
+	// external audio file has IsExternal, SupportsExternalStream and
+	// DeliveryUrl but no DeliveryMethod, which upstream only defines for
+	// subtitles.
 	Title                  string `json:"Title,omitempty"`
-	IsHearingImpaired      bool   `json:"IsHearingImpaired,omitempty"`
-	IsTextSubtitleStream   bool   `json:"IsTextSubtitleStream,omitempty"`
-	SupportsExternalStream bool   `json:"SupportsExternalStream,omitempty"`
+	IsHearingImpaired      bool   `json:"IsHearingImpaired"`
+	IsTextSubtitleStream   bool   `json:"IsTextSubtitleStream"`
+	SupportsExternalStream bool   `json:"SupportsExternalStream"`
 	DeliveryMethod         string `json:"DeliveryMethod,omitempty"`
 	DeliveryURL            string `json:"DeliveryUrl,omitempty"`
 	// commentary marks a commentary audio track for DisplayTitle only;
@@ -1067,27 +1099,27 @@ func (rt *router) mediaSource(itemID string, source domain.PlaybackSource, name,
 		RunTimeTicks:       ticks(source.DurationMicros),
 		SupportsDirectPlay: rt.opts.Library.DirectPlay,
 		MediaStreams:       []mediaStream{},
-		Bitrate:            source.BitRate,
+		Bitrate:            kotlinInt(source.BitRate),
 	}
 	for _, v := range source.Video {
-		stream := mediaStream{Codec: v.Codec, BitRate: v.BitRate, IsDefault: v.Default, Height: v.Height, Width: v.Width, Profile: v.Profile, Type: mediaStreamVideo, Index: v.Index,
+		stream := mediaStream{Codec: v.Codec, BitRate: kotlinInt(v.BitRate), IsDefault: v.Default, Height: v.Height, Width: v.Width, Profile: v.Profile, Type: mediaStreamVideo, Index: v.Index,
 			DvProfile: v.DolbyVisionProfile, DvLevel: v.DolbyVisionLevel, Level: v.Level, BitDepth: domain.VideoBitDepth(v),
 			AverageFrameRate: frameRate(v.AverageFrameRate), RealFrameRate: frameRate(v.RealFrameRate)}
 		stream.VideoRange, stream.VideoRangeType = videoRange(v.HDR)
 		info.MediaStreams = append(info.MediaStreams, stream)
 	}
 	for _, a := range source.Audio {
-		info.MediaStreams = append(info.MediaStreams, mediaStream{Codec: a.Codec, Language: a.Language, BitRate: a.BitRate, Channels: a.Channels, ChannelLayout: a.ChannelLayout,
+		info.MediaStreams = append(info.MediaStreams, mediaStream{Codec: a.Codec, Language: a.Language, BitRate: kotlinInt(a.BitRate), Channels: a.Channels, ChannelLayout: a.ChannelLayout,
 			BitDepth: a.BitDepth, SampleRate: a.SampleRate, Title: a.Title, IsDefault: a.Default, IsForced: a.Forced, Profile: a.Profile, Type: mediaStreamAudio, Index: a.Index,
 			AudioSpatialFormat: spatialFormat(a.Features), commentary: a.Commentary})
 	}
 	info.DefaultAudioStreamIndex = defaultAudioIndex(source, delivery)
 	extracted := delivery && rt.extractionAvailable()
 	for _, s := range source.Subtitles {
-		stream := mediaStream{Codec: s.Format, Language: s.Language, Title: s.Title, IsDefault: s.Default, IsForced: s.Forced, IsHearingImpaired: s.SDH, Type: mediaStreamSubtitle, Index: s.Index}
+		stream := mediaStream{Codec: s.Format, Language: s.Language, Title: s.Title, IsDefault: s.Default, IsForced: s.Forced, IsHearingImpaired: s.SDH, Type: mediaStreamSubtitle, Index: s.Index,
+			IsTextSubtitleStream: textSubtitleFormats[s.Format]}
 		if delivery {
 			stream.DeliveryMethod = subtitleDeliveryEmbed
-			stream.IsTextSubtitleStream = textSubtitleFormats[s.Format]
 			// An extractable embedded text track is delivered as the copy
 			// the server keeps in its cache, byte for byte (G15.5).
 			if extension, ok := domain.ExtractableSubtitleCodecs[s.Codec]; extracted && s.Extractable && ok {
@@ -1162,7 +1194,7 @@ func externalAudioStream(itemID, sourceID string, e domain.UpstreamExternal) med
 		}
 		return &v
 	}
-	stream.Channels, stream.SampleRate, stream.BitRate = positive(int64(t.Channels)), positive(int64(t.SampleRate)), positive(t.BitRate)
+	stream.Channels, stream.SampleRate, stream.BitRate = positive(int64(t.Channels)), positive(int64(t.SampleRate)), kotlinInt(positive(t.BitRate))
 	if t.Atmos {
 		stream.AudioSpatialFormat = "DolbyAtmos"
 	}
@@ -1243,6 +1275,16 @@ func spatialFormat(features []string) string {
 		return "DTSX"
 	}
 	return ""
+}
+
+// kotlinInt drops a number that does not fit the 32-bit integer upstream
+// and the SDK use for bit rates: one such member makes the whole response
+// undecodable, while an absent one is only unknown.
+func kotlinInt(v *int64) *int64 {
+	if v == nil || *v < math.MinInt32 || *v > math.MaxInt32 {
+		return nil
+	}
+	return v
 }
 
 func ticks(micros *int64) *int64 {

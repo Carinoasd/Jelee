@@ -310,10 +310,15 @@ func assertStatus(t *testing.T, name string, w *httptest.ResponseRecorder, statu
 // assertNoTranscoding is the G10.4 check on every playback answer.
 func assertNoTranscoding(t *testing.T, body string) {
 	t.Helper()
-	for _, banned := range []string{`"SupportsTranscoding":true`, `"SupportsDirectStream":true`, "TranscodingUrl", "TranscodingContainer", "TranscodingSubProtocol", "TranscodeReasons", `"Path"`, "f1000000", `"Encode"`, `"Hls"`} {
+	for _, banned := range []string{`"SupportsTranscoding":true`, `"SupportsDirectStream":true`, "TranscodingUrl", "TranscodingContainer", `"TranscodingSubProtocol":"hls"`, "TranscodeReasons", `"Path"`, "f1000000", `"Encode"`, `"Hls"`} {
 		if strings.Contains(body, banned) {
 			t.Fatalf("publishes %q: %s", banned, body)
 		}
+	}
+	// TranscodingSubProtocol is the fixed upstream default the SDK requires
+	// on every source; any other value would announce adaptive streaming.
+	if strings.Count(body, `"TranscodingSubProtocol":`) != strings.Count(body, `"TranscodingSubProtocol":"http"`) {
+		t.Fatalf("publishes a TranscodingSubProtocol other than http: %s", body)
 	}
 }
 
