@@ -102,12 +102,13 @@ func replaceNFODocumentWithOperations(ctx context.Context, directory *os.Root, f
 			return ErrReplace
 		}
 	}
-	staged, stagedInfo, err := stageNFODocument(ctx, directory, replacement.original, info, ops)
+	access := observeNFOStageAccess(directory, filename, info)
+	staged, stagedInfo, err := stageNFODocument(ctx, directory, replacement.original, access, ops)
 	if err != nil {
 		return err
 	}
 	defer removeOwnedNFOStage(directory, staged, stagedInfo)
-	rollback, rollbackInfo, err := stageNFODocument(ctx, directory, original.original, info, ops)
+	rollback, rollbackInfo, err := stageNFODocument(ctx, directory, original.original, access, ops)
 	if err != nil {
 		return err
 	}
@@ -122,7 +123,7 @@ func replaceNFODocumentWithOperations(ctx context.Context, directory *os.Root, f
 		return err
 	}
 	if backups > 0 {
-		backup, backupInfo, err := stageNFODocument(ctx, directory, original.original, info, ops)
+		backup, backupInfo, err := stageNFODocument(ctx, directory, original.original, access, ops)
 		if err != nil {
 			return err
 		}
@@ -263,8 +264,8 @@ func verifyNFOOriginal(ctx context.Context, directory *os.Root, filename string,
 }
 
 // stageNFODocument writes data to a new exclusive stage that takes the mode and
-// owner of original (see restoreNFOStageMetadata).
-func stageNFODocument(ctx context.Context, directory *os.Root, data []byte, original os.FileInfo, ops nfoWriteOperations) (name string, info os.FileInfo, err error) {
+// owner of the original (see restoreNFOStageMetadata).
+func stageNFODocument(ctx context.Context, directory *os.Root, data []byte, access nfoStageAccess, ops nfoWriteOperations) (name string, info os.FileInfo, err error) {
 	if err := ctx.Err(); err != nil {
 		return "", nil, err
 	}
@@ -273,7 +274,7 @@ func stageNFODocument(ctx context.Context, directory *os.Root, data []byte, orig
 		return "", nil, ErrReplace
 	}
 	name = ".jelee-nfo-stage-" + hex.EncodeToString(random[:])
-	file, err := directory.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, original.Mode().Perm())
+	file, err := directory.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, access.perm())
 	if err != nil {
 		return "", nil, ErrReplace
 	}
@@ -290,7 +291,7 @@ func stageNFODocument(ctx context.Context, directory *os.Root, data []byte, orig
 		}
 	}()
 	// Before any byte is written, so the file sync below persists it too.
-	restoreNFOStageMetadata(file, original, ops)
+	restoreNFOStageMetadata(file, access, ops)
 	for len(data) > 0 {
 		if err := ctx.Err(); err != nil {
 			return name, info, err

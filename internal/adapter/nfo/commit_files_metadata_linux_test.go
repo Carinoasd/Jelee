@@ -262,7 +262,7 @@ func TestRestoreNFOStageMetadataDegradesWithoutPrivilege(t *testing.T) {
 			}
 			// The original belongs to another user and group.
 			original := fakeOriginalInfo{mode: test.mode, st: syscall.Stat_t{Uid: uint32(os.Getuid()) + 1, Gid: uint32(os.Getgid()) + 1}}
-			restoreNFOStageMetadata(file, original, ops)
+			restoreNFOStageMetadata(file, nfoStageAccess{original: original}, ops)
 			if got, _, _ := fileOwner(t, filepath.Join(dir, "stage")); got != test.want {
 				t.Fatalf("mode %v, want %v", got, test.want)
 			}
@@ -294,7 +294,7 @@ func TestRestoreNFOStageMetadataRestoresTheGroupAlone(t *testing.T) {
 			ops.chown = groupOnlyChown
 			// Another user owns the original; its group is one this process may set.
 			original := fakeOriginalInfo{mode: test.mode, st: syscall.Stat_t{Uid: uint32(os.Getuid()) + 1, Gid: uint32(gid)}}
-			restoreNFOStageMetadata(file, original, ops)
+			restoreNFOStageMetadata(file, nfoStageAccess{original: original}, ops)
 			if got, gotUID, gotGID := fileOwner(t, filepath.Join(dir, "stage")); got != test.want || int(gotGID) != gid || int(gotUID) != os.Getuid() {
 				t.Fatalf("%v %d:%d, want %v %d:%d", got, gotUID, gotGID, test.want, os.Getuid(), gid)
 			}

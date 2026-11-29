@@ -11,18 +11,24 @@ import (
 // restoreNFOStageMetadata gives a file this process just created (exclusively,
 // still open and empty) the permission bits of the original it replaces or
 // restores, and its owner and group where the process may change them. Only
-// the 0777 bits are copied: setuid, setgid and sticky never are. Ownership is
-// best effort: without privilege fchown fails (EPERM, or EINVAL for an ID not
-// mapped in a user namespace) and the file keeps this process's owner; a
-// member of the original group may still set the group alone. The result is
-// then observed rather than trusted: when the group could not be restored the
-// group bits are lowered to the other bits, so the group that now owns the
-// file gets no more access than anyone else; when the owner could not be
-// restored the owner (this process) keeps read access so the protocol can
-// verify the bytes. A failing fchmod keeps the create mode, which is what the
-// copy had before this restoration existed. Nothing is reported: the stage
-// stays valid either way.
-func restoreNFOStageMetadata(file *os.File, original os.FileInfo, ops nfoWriteOperations) {
+// the 0777 bits are copied: setuid, setgid and sticky never are. An original
+// with a POSIX access ACL reports its mask in the group bits, and the copy
+// carries no ACL, so its group bits are the owning group's effective
+// permission (the group entry AND the mask) instead; only a copy that
+// inherited an access ACL of its own from the directory's default ACL takes
+// the original's mask, which is its group bits too. Named ACL entries are
+// never copied. Ownership is best effort: without privilege fchown fails
+// (EPERM, or EINVAL for an ID not mapped in a user namespace) and the file
+// keeps this process's owner; a member of the original group may still set
+// the group alone. The result is then observed rather than trusted: when the
+// group could not be restored the group bits are lowered to the other bits,
+// so the group that now owns the file gets no more access than anyone else;
+// when the owner could not be restored the owner (this process) keeps read
+// access so the protocol can verify the bytes. A failing fchmod keeps the
+// create mode, which is what the copy had before this restoration existed.
+// Nothing is reported: the stage stays valid either way.
+func restoreNFOStageMetadata(file *os.File, access nfoStageAccess, ops nfoWriteOperations) {
+	original := access.original
 	if file == nil || original == nil || ops.chmod == nil {
 		return
 	}
@@ -47,7 +53,10 @@ func restoreNFOStageMetadata(file *os.File, original os.FileInfo, ops nfoWriteOp
 			}
 		}
 	}
-	mode := original.Mode().Perm()
+	mode := access.perm()
+	if access.acl && nfoHasAccessACL(file) {
+		mode = original.Mode().Perm()
+	}
 	haveUID, haveGID, observed := owner()
 	if !known || !observed || haveGID != want.Gid {
 		mode = mode&^0o070 | (mode&0o007)<<3
