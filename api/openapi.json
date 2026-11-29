@@ -28209,7 +28209,7 @@
     },
     "/api/v1/items/{id}/images/{type}": {
       "delete": {
-        "description": "Administrator only; other users get 403 forbidden before any lookup. Removes the slot's row of one source, or every row when source is omitted. Always needs confirm=true, otherwise 400 confirmation_required. Only references go: library files and stored originals are kept (G40.11); the variants Jelee generated from content nothing references any more are cleared. A library or NFO image is found again by the next scan. Audited as image.deleted per row.",
+        "description": "Administrator only; other users get 403 forbidden before any lookup. Removes the slot's row of one source, or every row when source is omitted. Always needs confirm=true, otherwise 400 confirmation_required. Only references go (G40.11): the delete itself removes no library file and no stored original. A stored original that no store-backed row references any more is reclaimed by the image store after a grace period: a reclamation pass, every 6 hours, sets it aside once it has not been written or claimed for 24 hours, and deletes it 7 days after that if it is still unreferenced. The variants Jelee generated from content nothing references any more are cleared. A library or NFO image is found again by the next scan. Audited as image.deleted per row.",
         "parameters": [
           {
             "in": "path",
