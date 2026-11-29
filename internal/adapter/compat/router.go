@@ -90,6 +90,7 @@ func NewRouter(opts Options) (*chi.Mux, error) {
 	}
 	if opts.Library != nil {
 		rt.libraryRoutes()
+		rt.showsRoutes()
 		rt.playbackRoutes()
 		if opts.Library.Playstate != nil {
 			rt.playstateRoutes()

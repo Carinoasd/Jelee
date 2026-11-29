@@ -65,7 +65,14 @@ const (
 // MediaBrowser.Model/Dto/UserItemDataDto.cs,
 // MediaBrowser.Model/Dto/MediaSourceInfo.cs,
 // MediaBrowser.Model/Entities/MediaStream.cs and
-// MediaBrowser.Model/Querying/QueryResult.cs. The values below are upstream
+// MediaBrowser.Model/Querying/QueryResult.cs; for the TV shows and latest
+// additions module (shows.go) Jellyfin.Api/Controllers/TvShowsController.cs
+// (GetSeasons, GetEpisodes, GetNextUp), UserLibraryController.cs
+// (GetLatestMedia and its legacy route),
+// Emby.Server.Implementations/TV/TVSeriesManager.cs (GetNextUp),
+// Emby.Server.Implementations/Library/UserViewManager.cs (GetLatestItems)
+// and the SortName of MediaBrowser.Controller/Entities/TV/Season.cs and
+// Episode.cs. The values below are upstream
 // enum names (BaseItemKind, CollectionType, ItemFields, ItemSortBy,
 // SortOrder, LocationType, MediaType, MediaProtocol, MediaSourceType,
 // MediaStreamType); none carries an upstream brand.
@@ -91,11 +98,16 @@ const (
 	fieldMediaSources = "mediasources"
 	// fieldPrimaryImageAspectRatio asks for PrimaryImageAspectRatio.
 	fieldPrimaryImageAspectRatio = "primaryimageaspectratio"
+	// fieldDateCreated asks for DateCreated, the date added.
+	fieldDateCreated = "datecreated"
 
-	sortBySortName       = "sortname"
-	sortByName           = "name"
-	sortByPremiereDate   = "premieredate"
-	sortByProductionYear = "productionyear"
+	sortBySortName          = "sortname"
+	sortByName              = "name"
+	sortByPremiereDate      = "premieredate"
+	sortByProductionYear    = "productionyear"
+	sortByDateCreated       = "datecreated"
+	sortByIndexNumber       = "indexnumber"
+	sortByParentIndexNumber = "parentindexnumber"
 
 	sortOrderAscending  = "ascending"
 	sortOrderDescending = "descending"

@@ -176,6 +176,12 @@ var goldenModels = map[string]string{
 	"playback_info.json":                  "PlaybackInfoResponse",
 	"playback_info_codec_conditions.json": "PlaybackInfoResponse",
 	"playback_info_no_compatible.json":    "PlaybackInfoResponse",
+	"shows_seasons.json":                  "BaseItemDtoQueryResult",
+	"shows_episodes.json":                 "BaseItemDtoQueryResult",
+	"shows_next_up.json":                  "BaseItemDtoQueryResult",
+	// The latest additions answer a bare array (getLatestMedia returns
+	// List<BaseItemDto>).
+	"items_latest.json": "List<BaseItemDto>",
 }
 
 var goldenExempt = map[string]string{
@@ -203,9 +209,30 @@ func checkSDKModel(path, name string, value any, report func(string)) {
 	walkSDKModel(path, name, value, report, func(string) {})
 }
 
+// listModel names the model of a "List<model>" response: a JSON array of
+// that model.
+func listModel(name string) (string, bool) {
+	inner, ok := strings.CutPrefix(name, "List<")
+	if !ok {
+		return "", false
+	}
+	return strings.CutSuffix(inner, ">")
+}
+
 // walkSDKModel is checkSDKModel that also passes the name of every model
 // instance it checks, nested ones included, to visit.
 func walkSDKModel(path, name string, value any, report, visit func(string)) {
+	if inner, ok := listModel(name); ok {
+		items, ok := value.([]any)
+		if !ok {
+			report(fmt.Sprintf("%s: %s is not a JSON array", path, name))
+			return
+		}
+		for i, item := range items {
+			walkSDKModel(fmt.Sprintf("%s[%d]", path, i), inner, item, report, visit)
+		}
+		return
+	}
 	model, ok := sdkModels[name]
 	if !ok {
 		report(fmt.Sprintf("%s: no SDK model %s in the table", path, name))
@@ -439,6 +466,22 @@ func TestSDKRequiredMembersAreUnconditional(t *testing.T) {
 		if !covered[model] {
 			t.Errorf("%s: no wire type in this table", model)
 		}
+	}
+}
+
+// A List<model> response is a JSON array whose every element is checked as
+// the model.
+func TestSDKListModel(t *testing.T) {
+	var problems []string
+	report := func(problem string) { problems = append(problems, problem) }
+	checkSDKModel("latest", "List<BaseItemDto>", []any{map[string]any{"Id": strings.Repeat("ab", 16), "Type": "Series"}, map[string]any{"Type": "Movie"}}, report)
+	if !slices.Equal(problems, []string{"latest[1].Id: required by BaseItemDto (SDK " + sdkVersion + ") but missing"}) {
+		t.Fatalf("array elements: %v", problems)
+	}
+	problems = nil
+	checkSDKModel("latest", "List<BaseItemDto>", map[string]any{"Items": []any{}}, report)
+	if !slices.Equal(problems, []string{"latest: List<BaseItemDto> is not a JSON array"}) {
+		t.Fatalf("object: %v", problems)
 	}
 }
 

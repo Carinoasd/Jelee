@@ -52,7 +52,15 @@ type fakeCatalog struct {
 	sourceErr error
 	// sources replaces the movie's sources when set.
 	sources []domain.PlaybackSource
+	// episodeQueries and nextUpQueries record the show listings; episodes
+	// and nextUp answer them.
+	episodeQueries   []domain.EpisodeQuery
+	nextUpQueries    []domain.NextUpQuery
+	episodes, nextUp domain.BrowsePage
 }
+
+// fakeItems are the catalog items BrowseItem finds, in their libraries.
+var fakeItems = []domain.BrowseItem{testMovie, testSeries, testSpecials, testSeason1, testEpisode1, testEpisode2}
 
 func (f *fakeCatalog) libraries(userID string) []domain.LibraryView {
 	movies := domain.LibraryView{ID: testLibMovies, Name: "Movies", ContentKinds: []string{"Movie"}}
@@ -96,13 +104,31 @@ func (f *fakeCatalog) BrowseItem(_ context.Context, userID, id string) (domain.B
 		if lib.ID == id {
 			return domain.BrowseItem{ID: lib.ID, LibraryID: lib.ID, Kind: domain.BrowseKindLibrary, Title: lib.Name, ContentKinds: lib.ContentKinds}, nil
 		}
-		for _, item := range []domain.BrowseItem{testMovie, testSeries} {
+		for _, item := range fakeItems {
 			if item.ID == id && item.LibraryID == lib.ID {
 				return item, nil
 			}
 		}
 	}
 	return domain.BrowseItem{}, domain.ErrNotFound
+}
+
+func (f *fakeCatalog) Episodes(_ context.Context, userID string, q domain.EpisodeQuery) (domain.BrowsePage, error) {
+	f.users = append(f.users, userID)
+	f.episodeQueries = append(f.episodeQueries, q)
+	if f.err != nil {
+		return domain.BrowsePage{}, f.err
+	}
+	return f.episodes, nil
+}
+
+func (f *fakeCatalog) NextUp(_ context.Context, userID string, q domain.NextUpQuery) (domain.BrowsePage, error) {
+	f.users = append(f.users, userID)
+	f.nextUpQueries = append(f.nextUpQueries, q)
+	if f.err != nil {
+		return domain.BrowsePage{}, f.err
+	}
+	return f.nextUp, nil
 }
 
 func (f *fakeCatalog) PlaybackSources(_ context.Context, actor domain.Actor, itemID string) ([]domain.PlaybackSource, error) {
@@ -217,7 +243,9 @@ func TestNewRouterRequiresCompleteLibraryOptions(t *testing.T) {
 func TestLibraryRoutesAbsentWithoutCatalog(t *testing.T) {
 	h := newHarness(t)
 	for _, target := range []string{"/compat/UserViews", "/compat/Users/" + testUserWire + "/Views", "/compat/Items", "/compat/Users/" + testUserWire + "/Items",
-		"/compat/Items/" + wire(testMovieID), "/compat/Users/" + testUserWire + "/Items/" + wire(testMovieID)} {
+		"/compat/Items/" + wire(testMovieID), "/compat/Users/" + testUserWire + "/Items/" + wire(testMovieID),
+		"/compat/Shows/" + wire(testSeriesID) + "/Seasons", "/compat/Shows/" + wire(testSeriesID) + "/Episodes", "/compat/Shows/NextUp",
+		"/compat/Items/Latest", "/compat/Users/" + testUserWire + "/Items/Latest"} {
 		assertEmpty(t, target, h.do(http.MethodGet, target, authHeader(nativeToken)), http.StatusNotFound)
 	}
 }
@@ -232,13 +260,14 @@ func TestLibraryRoutesAreWalkable(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, route := range []string{"GET /UserViews", "GET /Users/{id}/Views", "GET /Items", "GET /Users/{id}/Items", "GET /Items/{itemId}", "GET /Users/{id}/Items/{itemId}",
-		"GET /Items/{itemId}/PlaybackInfo", "POST /Items/{itemId}/PlaybackInfo", "GET /Videos/{itemId}/AdditionalParts"} {
+		"GET /Items/{itemId}/PlaybackInfo", "POST /Items/{itemId}/PlaybackInfo", "GET /Videos/{itemId}/AdditionalParts",
+		"GET /Shows/{seriesId}/Seasons", "GET /Shows/{seriesId}/Episodes", "GET /Shows/NextUp", "GET /Items/Latest", "GET /Users/{id}/Items/Latest"} {
 		if !seen[route] {
 			t.Fatalf("route %s not walkable: %v", route, seen)
 		}
 	}
 	// Without a delivery handler no stream route is registered.
-	if len(seen) != 13 {
+	if len(seen) != 18 {
 		t.Fatalf("unexpected routes %v", seen)
 	}
 }
@@ -285,8 +314,11 @@ func TestItemsQueryMapping(t *testing.T) {
 	w := h.get("/compat/Items?ParentId="+wire(testLibMovies)+"&IncludeItemTypes=Movie,Audio,Video&ExcludeItemTypes=Video&Recursive=true&StartIndex=5&Limit=10"+
 		"&SortBy=SortName,DateCreated,ProductionYear&SortOrder=Descending&SearchTerm=arr&Fields=Overview,ParentId,Genres&EnableImages=true", nativeToken)
 	checkGolden(t, "library_items.json", w)
+	// SortName is the number order of seasons and episodes (the upstream
+	// SortName of both), DateCreated the date added.
 	want := domain.BrowseQuery{Scope: domain.BrowseParentRecursive, ParentID: testLibMovies, Kinds: []string{"Movie"}, SearchTerm: "arr",
-		Sort: []domain.BrowseSort{{Key: domain.BrowseSortName, Descending: true}, {Key: domain.BrowseSortProductionYear, Descending: true}}, Offset: 5, Limit: 10, WithOverview: true}
+		Sort:   []domain.BrowseSort{{Key: domain.BrowseSortNumbered, Descending: true}, {Key: domain.BrowseSortDateAdded, Descending: true}, {Key: domain.BrowseSortProductionYear, Descending: true}},
+		Offset: 5, Limit: 10, WithOverview: true}
 	if len(h.catalog.queries) != 1 || !reflect.DeepEqual(h.catalog.queries[0], want) {
 		t.Fatalf("query %+v\nwant  %+v", h.catalog.queries, want)
 	}
@@ -297,7 +329,9 @@ func TestItemsQueryMapping(t *testing.T) {
 	}{
 		// Lower-case members, upstream per-key orders, no type filter.
 		{"defaults", "?recursive=TRUE&sortby=PremiereDate,SortName&sortorder=Ascending,Descending",
-			domain.BrowseQuery{Scope: domain.BrowseAll, Sort: []domain.BrowseSort{{Key: domain.BrowseSortPremiereDate}, {Key: domain.BrowseSortName, Descending: true}}, Limit: itemsPageMax}},
+			domain.BrowseQuery{Scope: domain.BrowseAll, Sort: []domain.BrowseSort{{Key: domain.BrowseSortPremiereDate}, {Key: domain.BrowseSortNumbered, Descending: true}}, Limit: itemsPageMax}},
+		{"number and name keys", "?recursive=true&SortBy=IndexNumber,ParentIndexNumber,Name,Random",
+			domain.BrowseQuery{Scope: domain.BrowseAll, Sort: []domain.BrowseSort{{Key: domain.BrowseSortNumbered}, {Key: domain.BrowseSortName}}, Limit: itemsPageMax}},
 		{"clamped", "?Recursive=true&Limit=100000", domain.BrowseQuery{Scope: domain.BrowseAll, Limit: itemsPageMax}},
 		{"count only", "?Recursive=true&Limit=0", domain.BrowseQuery{Scope: domain.BrowseAll, Limit: 1}},
 		{"children", "?ParentId=" + testSeriesID + "&Recursive=false", domain.BrowseQuery{Scope: domain.BrowseParent, ParentID: testSeriesID, Limit: itemsPageMax}},

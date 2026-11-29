@@ -501,7 +501,8 @@ func TestPlaybackRoutesAreWalkable(t *testing.T) {
 			t.Fatalf("%s external audio route not walkable", method)
 		}
 	}
-	if len(seen) != 27 {
+	// 27 library, playback and system routes and the shows module's five.
+	if len(seen) != 32 {
 		t.Fatalf("unexpected routes %v", seen)
 	}
 }

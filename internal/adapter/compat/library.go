@@ -27,6 +27,9 @@ type Catalog interface {
 	LibraryViews(ctx context.Context, userID string) ([]domain.LibraryView, error)
 	Browse(ctx context.Context, userID string, query domain.BrowseQuery) (domain.BrowsePage, error)
 	BrowseItem(ctx context.Context, userID, id string) (domain.BrowseItem, error)
+	// Episodes and NextUp are the TV shows listings (shows.go).
+	Episodes(ctx context.Context, userID string, query domain.EpisodeQuery) (domain.BrowsePage, error)
+	NextUp(ctx context.Context, userID string, query domain.NextUpQuery) (domain.BrowsePage, error)
 	PlaybackSources(ctx context.Context, actor domain.Actor, itemID string) ([]domain.PlaybackSource, error)
 }
 
@@ -102,8 +105,8 @@ type queryResult struct {
 
 // baseItemDto carries the members Jelee has a source for. Null-able members
 // without one (image tags beyond the empty maps, people, genres, provider
-// identifiers, series links, child counts, dates the catalog does not keep)
-// are omitted, which is the same as null on the wire. ImageTags and
+// identifiers, series images, child counts of seasons, dates the catalog
+// does not keep) are omitted, which is the same as null on the wire. ImageTags and
 // BackdropImageTags list the item's image slots (see attachImages); they are
 // null (omitted) when the request turns images off, as upstream.
 type baseItemDto struct {
@@ -118,13 +121,26 @@ type baseItemDto struct {
 	// PartCount is the number of files of a multi-part default version
 	// (G21.1); absent for a single file, as upstream. The later parts are
 	// listed by /Videos/{itemId}/AdditionalParts.
-	PartCount      int          `json:"PartCount,omitempty"`
-	ProductionYear int          `json:"ProductionYear,omitempty"`
-	IsFolder       bool         `json:"IsFolder"`
-	ParentID       string       `json:"ParentId,omitempty"`
-	Type           string       `json:"Type"`
-	UserData       userItemData `json:"UserData"`
-	CollectionType string       `json:"CollectionType,omitempty"`
+	PartCount      int    `json:"PartCount,omitempty"`
+	ProductionYear int    `json:"ProductionYear,omitempty"`
+	IsFolder       bool   `json:"IsFolder"`
+	ParentID       string `json:"ParentId,omitempty"`
+	// Season and episode members, sent whatever Fields asks for, as
+	// upstream: the season number of a season and the episode number of an
+	// episode (IndexNumber, 0 for specials), the last episode of a
+	// multi-episode file (IndexNumberEnd), the season number of an episode
+	// (ParentIndexNumber), and the series and season, named only when the
+	// reading user can see them.
+	IndexNumber       *int         `json:"IndexNumber,omitempty"`
+	IndexNumberEnd    *int         `json:"IndexNumberEnd,omitempty"`
+	ParentIndexNumber *int         `json:"ParentIndexNumber,omitempty"`
+	SeriesName        string       `json:"SeriesName,omitempty"`
+	SeriesID          string       `json:"SeriesId,omitempty"`
+	SeasonID          string       `json:"SeasonId,omitempty"`
+	SeasonName        string       `json:"SeasonName,omitempty"`
+	Type              string       `json:"Type"`
+	UserData          userItemData `json:"UserData"`
+	CollectionType    string       `json:"CollectionType,omitempty"`
 	// PrimaryImageAspectRatio is width over height of the primary image,
 	// sent when asked for in Fields and the size is known.
 	PrimaryImageAspectRatio *float64          `json:"PrimaryImageAspectRatio,omitempty"`
@@ -132,12 +148,15 @@ type baseItemDto struct {
 	BackdropImageTags       []string          `json:"BackdropImageTags,omitzero"`
 	LocationType            string            `json:"LocationType"`
 	MediaType               string            `json:"MediaType"`
-	// ChildCount is the number of members of a collection or entries of a
-	// playlist the reading user can see; absent on every other item.
+	// ChildCount is the number of members of a collection, entries of a
+	// playlist or grouped episodes of a latest additions series the reading
+	// user can see; absent on every other item.
 	ChildCount *int `json:"ChildCount,omitempty"`
 	// Chapters are those of the first (best) media source; item detail only.
 	Chapters []chapterInfo `json:"Chapters,omitempty"`
-	// DateCreated is sent for collections and playlists only.
+	// DateCreated is sent for collections and playlists, and for catalog
+	// items asked for in Fields (DateCreated, always on the item detail)
+	// when their date added is known.
 	DateCreated string `json:"DateCreated,omitempty"`
 	// PlaylistItemID names the playlist entry of an item listed as a
 	// playlist's content; clients send it back to remove or move the entry.
@@ -490,11 +509,8 @@ type itemsRequest struct {
 	sort   []domain.BrowseSort
 	// nameDescending orders library folders, which only sort by name.
 	nameDescending bool
-	offset         int
-	limit          int
-	fields         map[string]bool
-	ids            []string
-	images         imageOptions
+	listOptions
+	ids []string
 	// boxsets and playlists report whether the type filter admits
 	// collections and playlists: named in IncludeItemTypes, or no
 	// IncludeItemTypes, and not excluded.
@@ -512,8 +528,56 @@ func (req itemsRequest) containersOnly() bool {
 	return req.typed && len(req.kinds) == 0 && !req.views && (req.boxsets || req.playlists)
 }
 
+// listOptions are the paging, field and image members every listing reads.
+type listOptions struct {
+	offset int
+	limit  int
+	fields map[string]bool
+	images imageOptions
+}
+
+// parseListOptions reads StartIndex (at most domain.BrowseOffsetMax), Limit
+// (itemsPageMax when absent, larger values clamped), Fields and the image
+// members.
+func parseListOptions(q browseQuery) (listOptions, error) {
+	opts := listOptions{fields: map[string]bool{}, limit: itemsPageMax}
+	var err error
+	if opts.offset, _, err = q.integer("startindex"); err != nil || opts.offset > domain.BrowseOffsetMax {
+		return opts, errBadQuery
+	}
+	limit, set, err := q.integer("limit")
+	if err != nil {
+		return opts, err
+	}
+	if set {
+		opts.limit = min(limit, itemsPageMax)
+	}
+	for _, field := range q.list("fields") {
+		opts.fields[strings.ToLower(field)] = true
+	}
+	if opts.images, err = parseImageOptions(q); err != nil {
+		return opts, err
+	}
+	return opts, nil
+}
+
+// optionalID reads an optional identifier member: empty when absent,
+// errBadQuery when malformed (the all-zero identifier included, as for
+// ParentId).
+func optionalID(q browseQuery, name string) (string, error) {
+	raw := q.get(name)
+	if raw == "" {
+		return "", nil
+	}
+	id, err := ParseID(raw)
+	if err != nil {
+		return "", errBadQuery
+	}
+	return id, nil
+}
+
 func parseItemsRequest(q browseQuery) (itemsRequest, error) {
-	req := itemsRequest{fields: map[string]bool{}, limit: itemsPageMax}
+	req := itemsRequest{listOptions: listOptions{fields: map[string]bool{}, limit: itemsPageMax}}
 	if raw := q.get("parentid"); raw != "" {
 		id, err := ParseID(raw)
 		if err != nil {
@@ -581,38 +645,30 @@ func parseItemsRequest(q browseQuery) (itemsRequest, error) {
 		}
 		var key domain.BrowseSortKey
 		switch strings.ToLower(name) {
-		case sortBySortName, sortByName:
+		case sortBySortName, sortByIndexNumber, sortByParentIndexNumber:
+			// Upstream's SortName of seasons and episodes is their number.
+			key = domain.BrowseSortNumbered
+		case sortByName:
 			key = domain.BrowseSortName
 		case sortByPremiereDate:
 			key = domain.BrowseSortPremiereDate
 		case sortByProductionYear:
 			key = domain.BrowseSortProductionYear
+		case sortByDateCreated:
+			key = domain.BrowseSortDateAdded
 		default:
-			// Supported upstream but not here (DateCreated, Random, ...):
-			// ignored, the remaining keys still apply.
+			// Supported upstream but not here (Random, ...): ignored, the
+			// remaining keys still apply.
 			continue
 		}
 		if !slices.ContainsFunc(req.sort, func(s domain.BrowseSort) bool { return s.Key == key }) && len(req.sort) < domain.BrowseSortMax {
 			req.sort = append(req.sort, domain.BrowseSort{Key: key, Descending: descending})
 		}
 	}
-	if len(req.sort) > 0 && req.sort[0].Key == domain.BrowseSortName {
+	if len(req.sort) > 0 && (req.sort[0].Key == domain.BrowseSortName || req.sort[0].Key == domain.BrowseSortNumbered) {
 		req.nameDescending = req.sort[0].Descending
 	}
-	if req.offset, _, err = q.integer("startindex"); err != nil || req.offset > domain.BrowseOffsetMax {
-		return req, errBadQuery
-	}
-	limit, set, err := q.integer("limit")
-	if err != nil {
-		return req, err
-	}
-	if set {
-		req.limit = min(limit, itemsPageMax)
-	}
-	for _, field := range q.list("fields") {
-		req.fields[strings.ToLower(field)] = true
-	}
-	if req.images, err = parseImageOptions(q); err != nil {
+	if req.listOptions, err = parseListOptions(q); err != nil {
 		return req, err
 	}
 	if len(q.list("ids")) > itemIDsMax {
@@ -951,7 +1007,7 @@ func (rt *router) itemByID(w http.ResponseWriter, r *http.Request) {
 		rt.writeLibraryError(w, err)
 		return
 	}
-	all := map[string]bool{fieldOverview: true, fieldSortName: true, fieldParentID: true, fieldMediaSources: true, fieldPrimaryImageAspectRatio: true}
+	all := map[string]bool{fieldOverview: true, fieldSortName: true, fieldParentID: true, fieldMediaSources: true, fieldPrimaryImageAspectRatio: true, fieldDateCreated: true}
 	dto, err := rt.browseDto(item, all)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError)
@@ -1030,9 +1086,9 @@ func (rt *router) viewDto(libraryID, name string, contentKinds []string) (baseIt
 	return dto, nil
 }
 
-// itemDto maps one catalog item. Like upstream, Overview, SortName and
-// ParentId are only sent when asked for in Fields; release date and year
-// always are.
+// itemDto maps one catalog item. Like upstream, Overview, SortName,
+// ParentId and DateCreated are only sent when asked for in Fields; release
+// date, year and the season and episode members always are.
 func (rt *router) itemDto(item domain.BrowseItem, fields map[string]bool) (baseItemDto, error) {
 	id, err := FormatID(item.ID)
 	if err != nil {
@@ -1065,6 +1121,31 @@ func (rt *router) itemDto(item domain.BrowseItem, fields map[string]bool) (baseI
 	if fields[fieldParentID] && item.ParentID != "" {
 		if dto.ParentID, err = FormatID(item.ParentID); err != nil {
 			return baseItemDto{}, err
+		}
+	}
+	if fields[fieldDateCreated] && !item.AddedAt.IsZero() {
+		dto.DateCreated = item.AddedAt.UTC().Format(wireTime)
+	}
+	if item.Kind != "Season" && item.Kind != "Episode" {
+		return dto, nil
+	}
+	dto.IndexNumber = item.Index
+	if item.SeriesID != "" {
+		if dto.SeriesID, err = FormatID(item.SeriesID); err != nil {
+			return baseItemDto{}, err
+		}
+		dto.SeriesName = item.SeriesTitle
+	}
+	if item.Kind == "Episode" {
+		dto.ParentIndexNumber = item.ParentIndex
+		if item.Index != nil && item.IndexEnd != nil && *item.IndexEnd > *item.Index {
+			dto.IndexNumberEnd = item.IndexEnd
+		}
+		if item.SeasonID != "" {
+			if dto.SeasonID, err = FormatID(item.SeasonID); err != nil {
+				return baseItemDto{}, err
+			}
+			dto.SeasonName = item.SeasonTitle
 		}
 	}
 	return dto, nil
