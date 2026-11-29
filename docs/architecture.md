@@ -74,5 +74,11 @@ goroutine 泄漏检测（G29.3）不引入第三方依赖：`internal/platform/t
 | [0006](adr/0006-migration-version-policy.md) | 每个版本只接受一个确切的 schema，已发布迁移不可修改 | 已采纳（不可修改门禁待建） |
 | [0007](adr/0007-no-encoder-direct-play-only.md) | 正式镜像不含 ffmpeg，服务只做原文件直投 | 已采纳 |
 | [0008](adr/0008-setup-bootstrap-token.md) | 初始设置向导使用一次性引导令牌 | 已采纳（E14） |
+| [0009](adr/0009-access-keywords-time-windows-bulk.md) | 关键字封锁、限制时段、分级代码表与批量授权 | 已采纳 |
+| [0010](adr/0010-image-output-formats.md) | 图片输出格式（WebP 用纯 Go 无损编码、AVIF 不提供）与裁切 | 已采纳 |
+| [0011](adr/0011-windows-media-tool-confinement.md) | Windows 媒体探测以受限 token＋Job Object 隔离，不采用 AppContainer | 已采纳（Windows 实机验证待拥有者执行） |
+| [0012](adr/0012-probe-process-model.md) | 媒体探测采用“每个文件一个受限子进程＋有界 worker”，不用常驻进程池 | 已采纳（记录既有决定） |
+| [0013](adr/0013-no-remux-no-keyframe-table.md) | 不提供 Remux（正式与开发者模式皆然），以容器内 seek 索引代替关键帧表 | 已采纳 |
+| [0014](adr/0014-compat-wire-identity-and-sdk-contract.md) | 兼容层的 `ProductName` 是上游协议常量 `Jellyfin Server`；输出满足 Kotlin SDK 1.8.12 的必填成员 | 已采纳（第 15 阶段） |
 
 前端技术选型另见[前端架构决策](frontend-adr.md)（未编号，2026-10-04 采用）。其他已由项目决定的事项（E1–E16）记录在[验证清单](owner-verification-queue.md)的 E 节。

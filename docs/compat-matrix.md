@@ -56,9 +56,9 @@ G05仍部分完成：舊C#的直播與Channel控制器已刪除並提供[明確�
 
 | 路由 | 驗證 | 回應 |
 | --- | --- | --- |
-| `GET /compat/System/Info/Public` | 免驗證，不查資料庫 | `ServerName`=`Jelee`、`Version`=`10.11.0`、`ProductName`=`Jelee Server`、`OperatingSystem`=`""`、`Id`、`StartupWizardCompleted`=`true` |
+| `GET /compat/System/Info/Public` | 免驗證，不查資料庫 | `ServerName`=`Jelee`、`Version`=`10.11.0`、`ProductName`=`Jellyfin Server`（上游協定常數，不是品牌：Kotlin SDK 加入伺服器時要求這個值，見 [ADR 0014](adr/0014-compat-wire-identity-and-sdk-contract.md)；客戶端顯示的是 `ServerName`）、`OperatingSystem`=`""`、`Id`、`StartupWizardCompleted`=`true` |
 | `GET /compat/System/Info` | native 工作階段 | 上列欄位＋`HasPendingRestart`、`IsShuttingDown`、`SupportsLibraryMonitor`、`CanSelfRestart`、`CanLaunchWebBrowser`、`HasUpdateAvailable` 全為 false，`WebSocketPortNumber`=0，`CompletedInstallations`／`CastReceiverApplications` 為空陣列，`EncoderLocation`=`NotFound`，`JeleeCapabilities` 的 Transcoding／Remux／Hls／Dash／LiveTv／Channels／Dlna／Downloads 全為 false |
-| `GET`、`POST /compat/System/Ping` | 免驗證 | JSON 字串 `"Jelee Server"` |
+| `GET`、`POST /compat/System/Ping` | 免驗證 | JSON 字串 `"Jellyfin Server"`（與 `ProductName` 相同） |
 | `POST /compat/Users/AuthenticateByName` | 免驗證（帳號服務開啟時才掛載） | 見下方「使用者／登入模組」；成功回 `AuthenticationResult` |
 | `GET /compat/Users/Public` | 免驗證，不查資料庫 | 固定空陣列 `[]` |
 | `GET /compat/Users/Me` | native 工作階段 | 目前使用者的 `UserDto` |
@@ -71,7 +71,7 @@ G05仍部分完成：舊C#的直播與Channel控制器已刪除並提供[明確�
 | `GET /compat/Videos/{itemId}/AdditionalParts` | native 工作階段 | `QueryResult<BaseItemDto>`：預設版本的第 2..n 片（G21.1），每片一個條目、唯一的 `MediaSource` 就是該片；單檔條目為空列表 |
 | `GET`、`HEAD /compat/Videos/{itemId}/stream`、`…/stream.{container}` | native 工作階段（直投開啟時才掛載） | 原檔位元組（交給伺服器的直投模組，Range／HEAD／限流／撤銷斷流同自有 API） |
 | `GET`、`HEAD /compat/Videos/{itemId}/{mediaSourceId}/Subtitles/{index}/Stream.{format}`、`…/{index}/{startPositionTicks}/Stream.{format}` | 同上 | 外掛字幕原檔位元組（`format` 必須是原檔格式）；擷取開啟且可用時，Matroska 內嵌文字字幕為擷取快取的原樣副本（E4） |
-| `GET /compat/Items/{itemId}`、`POST /compat/Items/{itemId}/PlaybackInfo` 的章節與 HDR 欄位 | 同上 | `Items/{id}` 的 `Chapters` 與每個 `MediaSources[].Chapters`：`StartPositionTicks`、`Name`（無標題為 `Chapter N`），不送 `ImageTag`；`MediaStreams` 的視訊軌帶 `VideoRange`（`HDR`）、`VideoRangeType`（`DOVI`／`HDR10Plus`／`HLG`／`HDR10`，取最強者）、`DvProfile`、`DvLevel`，音軌帶 `AudioSpatialFormat`（`DolbyAtmos`／`DTSX`）；SDR 與未知不送這些欄（G09.1、G19.1，見 [媒體中繼資料](media-metadata.md#章節與-mediainfo-編碼細節g091g191)） |
+| `GET /compat/Items/{itemId}`、`POST /compat/Items/{itemId}/PlaybackInfo` 的章節與 HDR 欄位 | 同上 | `Items/{id}` 的 `Chapters` 與每個 `MediaSources[].Chapters`：`StartPositionTicks`、`Name`（無標題為 `Chapter N`）、`ImageDateModified`（SDK 必填，固定 `0001-01-01T00:00:00.0000000Z`），不送 `ImageTag`；`MediaStreams` 的視訊軌帶 `VideoRange`（`HDR`）、`VideoRangeType`（`DOVI`／`HDR10Plus`／`HLG`／`HDR10`，取最強者）、`DvProfile`、`DvLevel`，音軌帶 `AudioSpatialFormat`（`DolbyAtmos`／`DTSX`）；SDR 與未知不送這些欄（G09.1、G19.1，見 [媒體中繼資料](media-metadata.md#章節與-mediainfo-編碼細節g091g191)） |
 | `GET`、`HEAD /compat/Videos/{itemId}/{mediaSourceId}/Audio/{index}/Stream.{format}` | 同上 | 外掛音軌原檔位元組（Jelee 擴充路由，上游沒有；`format` 必須是原檔副檔名，見下方「外掛音軌」） |
 | `GET`、`HEAD /compat/Videos/{itemId}/{mediaSourceId}/Attachments/{index}` | 同上（只在擷取開啟時掛載） | Matroska 字型附件的原樣副本，`index` 為附件的探測串流索引（G15.7，見 [mkvtoolnix 與 MediaInfo](matroska-tools.md)） |
 | `GET`、`HEAD /compat/Audio/{itemId}/stream`、`…/stream.{container}` | 同上 | 目錄沒有音訊條目，驗證後一律回隱藏狀態（預設 404） |
@@ -86,7 +86,7 @@ G05仍部分完成：舊C#的直播與Channel控制器已刪除並提供[明確�
 | `POST /compat/Playlists` | 同上 | 建立自己的清單，回 `{"Id":…}` |
 | `POST /compat/Playlists/{playlistId}/Items?Ids=`、`DELETE /compat/Playlists/{playlistId}/Items?EntryIds=`、`POST /compat/Playlists/{playlistId}/Items/{itemId}/Move/{newIndex}` | 同上；只限清單擁有者 | 加入／移除／移動，204 空主體 |
 
-- JSON 為上游預設格式：PascalCase、null 成員省略、`application/json; charset=utf-8`。尚未支援 `profile="CamelCase"` 的 Accept 協商。
+- JSON 為上游預設格式：PascalCase、null 成員省略（但 Jellyfin Kotlin SDK 1.8.12 模型中不可為 null 又沒有預設值的成員一律輸出，見「SDK 必填成員與伺服器探索」）、`application/json; charset=utf-8`。尚未支援 `profile="CamelCase"` 的 Accept 協商。
 - `Version` 是相容層模擬的上游協定版本線，不是 Jelee 建置版本；客戶端依它判斷功能。是否需要調整待真實客戶端驗收確認。
 - `StartupWizardCompleted` 固定 true：HTTP 伺服器沒有初始引導閘門，能連到這裡就代表可用。
 - `CanSelfRestart` 依實際能力回 false（沒有重新啟動路由），不照抄上游常數。
@@ -119,9 +119,10 @@ G05仍部分完成：舊C#的直播與Channel控制器已刪除並提供[明確�
 | `Policy.EnableRemoteAccess`、`EnableAllDevices` | true |
 | `Policy` 其餘功能開關 | 全部 false：轉碼（音訊／影片／同步）、remux、媒體轉換、下載、刪除、直播存取與管理、遠端控制、共用裝置控制、公開分享、收藏集／字幕／歌詞管理、偏好設定存取；`SyncPlayAccess`=`None` |
 | `Policy.AuthenticationProviderId`／`PasswordResetProviderId` | `Jelee.LocalPassword`／`Jelee.NoPasswordReset`（上游要求非空；客戶端只會原樣送回） |
+| `Policy.InvalidLoginAttemptCount`／`LoginAttemptsBeforeLockout`／`MaxActiveSessions`／`RemoteClientBitrateLimit` | 固定 0／-1／0／0：上游對未設定值的表示，SDK 必填。不反映伺服器實際的登入失敗計數、鎖定門檻、工作階段與位元率上限；這些仍由伺服器執行，不在相容層公開 |
 | `Configuration` | 上游預設值的不可為 null 成員（`PlayDefaultAudioTrack`、`SubtitleMode`=`Default`、`HidePlayedInLatest`、`RememberAudioSelections`、`RememberSubtitleSelections`、`EnableNextEpisodeAutoPlay` 為 true，其餘 false，資料夾清單為空陣列）。Jelee 不保存客戶端偏好，相容層也沒有修改路由，所以是固定值 |
 
-省略（等同上游的 null）：`ServerName`、`PrimaryImageTag`、`PrimaryImageAspectRatio`、`LastLoginDate`、`LastActivityDate`、語言偏好、資料夾／裝置／頻道清單、家長分級、存取排程、`InvalidLoginAttemptCount`、`LoginAttemptsBeforeLockout`、`MaxActiveSessions`、`RemoteClientBitrateLimit`。計數與上限屬於伺服器設定，不在相容層公開；`Locale`、`DisplayName`、`CreatedAt`、`allowNative` 原值也不回傳。
+省略（等同上游的 null）：`ServerName`、`PrimaryImageTag`、`PrimaryImageAspectRatio`、`LastLoginDate`、`LastActivityDate`、語言偏好、資料夾／裝置／頻道清單、家長分級、存取排程。計數與上限屬於伺服器設定，不在相容層公開（SDK 必填的四個成員是上表的固定值）；`Locale`、`DisplayName`、`CreatedAt`、`allowNative` 原值也不回傳。
 
 **`GET /Users/{id}`**：一般使用者只能讀自己；讀其他帳號時由帳號儲存層依即時工作階段在查詢前判定，一律 403（不論該帳號是否存在）。管理員讀不存在或已軟刪除的帳號回 404。`{id}` 格式錯誤（含全 0、括號、長度不符、`AuthenticateByName` 這類字面值）比照上游模型綁定回 400。上游允許任何已登入者讀任何使用者；這裡沿用 Jelee 的「自己或管理員」規則（普通使用者沒有全體使用者發現接口）。
 
@@ -160,7 +161,7 @@ G05仍部分完成：舊C#的直播與Channel控制器已刪除並提供[明確�
 
 **`GET /Items/{itemId}`**：比照上游單一條目回傳全部欄位：`Name`、`ServerId`、`Id`、`Type`（Movie／Series／Season／Episode／Video，或媒體庫的 `CollectionFolder`）、`IsFolder`、`ParentId`（上層影集／季，否則所在媒體庫）、`SortName`、`Overview`、`PremiereDate`（UTC 七位小數）、`ProductionYear`、`RunTimeTicks`（最佳來源的探測時長）、`UserData`、`MediaType`（`Video`／`Unknown`）、`LocationType`=`FileSystem`。不存在與無權限一律回設定的隱藏狀態（預設 404，`access.hiddenStatus=403` 時 403），空主體，兩者無法分辨。
 
-**`MediaSources`（只限直投）**：只有可播放條目（電影、單集、家庭影片）才有，來源與自有 API 播放資訊相同（`PlaybackSources`，同樣要求 native 工作階段與授權，最佳版本在前）。`Protocol`=`File`、`Type`=`Default`、`Id`、`Container`、`Size`、`Bitrate`、`RunTimeTicks`、`DefaultAudioStreamIndex`（使用者音軌偏好選到的內嵌音軌，否則預設音軌，否則第一條）、`DefaultSubtitleStreamIndex`（偏好選到的字幕：內嵌索引或外掛字幕的上游編號，-1 為不顯示；見[多版本與偏好](item-versions.md)）、`MediaStreams`（已探測的內嵌影像／音訊／字幕軌；直投開啟時另列外掛字幕，見「播放模組」）。**`SupportsTranscoding` 一律 false**；`SupportsDirectStream` 一律 false（上游客戶端以 DirectStream 要求重新封裝容器，Jelee 不做）；`SupportsDirectPlay` 等於伺服器是否開啟直投（`enableDirect`）。不輸出 `Path`、檔名與任何轉碼欄位（`TranscodingUrl`、`TranscodingContainer`、`TranscodingSubProtocol`、`TranscodeReasons`；結構體根本沒有這些欄位）。
+**`MediaSources`（只限直投）**：只有可播放條目（電影、單集、家庭影片）才有，來源與自有 API 播放資訊相同（`PlaybackSources`，同樣要求 native 工作階段與授權，最佳版本在前）。`Protocol`=`File`、`Type`=`Default`、`Id`、`Container`、`Size`、`Bitrate`、`RunTimeTicks`、`DefaultAudioStreamIndex`（使用者音軌偏好選到的內嵌音軌，否則預設音軌，否則第一條）、`DefaultSubtitleStreamIndex`（偏好選到的字幕：內嵌索引或外掛字幕的上游編號，-1 為不顯示；見[多版本與偏好](item-versions.md)）、`MediaStreams`（已探測的內嵌影像／音訊／字幕軌；直投開啟時另列外掛字幕，見「播放模組」）。**`SupportsTranscoding` 一律 false**；`SupportsDirectStream` 一律 false（上游客戶端以 DirectStream 要求重新封裝容器，Jelee 不做）；`SupportsDirectPlay` 等於伺服器是否開啟直投（`enableDirect`）。`TranscodingSubProtocol` 固定為上游預設 `http`（SDK 必填；上游每個來源都帶這個預設值，沒有 `TranscodingUrl` 時不描述任何轉換）；不輸出 `Path`、檔名與其他轉碼欄位（`TranscodingUrl`、`TranscodingContainer`、`TranscodeReasons`；結構體根本沒有這些欄位）。`Bitrate` 超出 32 位元整數時省略（上游與 SDK 都是 32 位元，超出會讓整個回應無法解碼）。
 
 **`UserData`** 是讀取身分（自己，或管理員指定的使用者）對該條目的真實進度：`PlaybackPositionTicks`（續播點）、`PlayCount`、`Played`、`LastPlayedDate`（有播放過才有）、`PlayedPercentage`（續播點／`RunTimeTicks`，兩者皆有才有）、`IsFavorite`（讀取身分是否收藏了它，見「收藏」）、`Key`／`ItemId`=條目 ID。列表一頁只多一次批次查詢；影集與季沒有位置，維持未播放，但同樣帶 `IsFavorite`。看不到的條目沒有 UserData（列表本來就不含它）。見[播放進度](playback-progress.md)。
 
@@ -218,7 +219,7 @@ PlaybackInfo 隨媒體庫模組掛載；串流、字幕與音訊路由只在直�
   - **`SubtitleProfiles`**：逐條字幕決定原樣投遞方式：伺服器能把它當獨立檔案原樣提供（外掛檔、已擷取的內嵌文字軌與 PGS）且有 `Method`=`External` 的 profile 接受該格式時為 External；內嵌 PGS 只有在這種情況下才實際改為 External 並帶指向原始 `.sup` 的 `DeliveryUrl`（`…/Stream.sup`，G15.5），其他時候（含沒有 DeviceProfile 的 GET）維持 Embed；VobSub 需要 `.idx`＋`.sub` 兩檔、一個 `DeliveryUrl` 表達不了，一律 Embed（自有 API 才提供兩條擷取路由）；DVB 與 `mov_text` 不擷取，一律 Embed；否則內嵌軌有 `Embed` profile 接受時為 Embed；`Encode`、`Hls`、`Drop` 從不採用（那是轉換或不顯示）。`Format` 接受上游拼法（`pgssub`、`dvdsub`、`dvbsub`、`subrip`、`vtt`…），`Container`、`Language` 有填時需符合。字幕**不影響**來源是否列出；沒有可用方式的字幕目前只在 info 日誌 `subtitle unsupported by client` 記 `subtitle_format_unsupported`（來源 ID 與串流索引），清單與 `DeliveryUrl` 維持原樣——改清單會讓帶真實客戶端 DeviceProfile 的 PlaybackInfo 與 GET 不再一致，牴觸守衛回歸測試 `TestPlaybackInfoAcceptsCapabilityDeclarations` 的固定期望，是否改為不給 `DeliveryUrl` 待擁有者決定。
   - `TranscodingProfiles`、`ResponseProfiles`、`MaxAudioChannels`（伺服器不降混，客戶端自行處理）、串流索引、`StartTimeTicks`、`LiveStreamId` 等只關乎轉換或回應的成員接受但忽略，從不影響列出與否。純量成員接受字串、數字或布林（客戶端常以數值送列舉）；物件或陣列放在純量位置、`IsRequired` 不是布林值時 400。
   - **預設版本**（G20.2）：目錄已依使用者的版本偏好排序來源（頻寬上限、解析度上限、SDR／HDR、偏好較小檔案，之後才是主版本、品質分數、來源 ID），上述聲明只負責排除不能直投的來源，所以 `MediaSources` 的第一個就是預設版本；聲明永遠不會讓轉換變成可接受，排除到沒有來源時照舊 `NoCompatibleStream`。選擇理由碼（`only_version`、`only_playable`、`bandwidth_preference`、`resolution_preference`、`dynamic_range_preference`、`size_preference`、`primary_version`、`quality_score`、`stable_order`、`none_playable`）與被排除數量寫在 debug 日誌 `default version chosen`（只有來源 ID 與固定代碼），回應本身維持上游形狀。詳見 [多版本](item-versions.md)。
-- **回應**：`MediaSources` 只含可直投的來源（`SupportsDirectPlay`=true，`SupportsTranscoding`／`SupportsDirectStream`=false，沒有任何轉碼欄位），`PlaySessionId` 為 32 位 hex 隨機值；客戶端在播放回報中帶回它，伺服器以（使用者，`PlaySessionId`）識別同一個播放工作階段並去重。**沒有可直投來源時**（條目沒有來源、不是可播放條目、客戶端聲明無法解碼、超出位元率、直投關閉或 `EnableDirectPlay=false`）回 200、`{"MediaSources":[],"ErrorCode":"NoCompatibleStream"}`，不提供任何轉碼替代；上游只在沒有來源時這樣回答，其他情況會改給轉碼網址，這裡刻意不做（G10）。
+- **回應**：`MediaSources` 只含可直投的來源（`SupportsDirectPlay`=true，`SupportsTranscoding`／`SupportsDirectStream`=false，除固定的 `TranscodingSubProtocol`=`http` 外沒有任何轉碼欄位），`PlaySessionId` 為 32 位 hex 隨機值；客戶端在播放回報中帶回它，伺服器以（使用者，`PlaySessionId`）識別同一個播放工作階段並去重。**沒有可直投來源時**（條目沒有來源、不是可播放條目、客戶端聲明無法解碼、超出位元率、直投關閉或 `EnableDirectPlay=false`）回 200、`{"MediaSources":[],"ErrorCode":"NoCompatibleStream"}`，不提供任何轉碼替代；上游只在沒有來源時這樣回答，其他情況會改給轉碼網址，這裡刻意不做（G10）。
 - **不相容原因**（G10.5）：來源因客戶端聲明被排除到一個不剩時，回應多一個擴充成員 `JeleeUnsupportedReasons`，值是上游 `TranscodeReason` 列舉名稱（依該列舉順序、去重），例如 `{"MediaSources":[],"ErrorCode":"NoCompatibleStream","JeleeUnsupportedReasons":["VideoRangeTypeNotSupported"]}`。成員名刻意不用 `TranscodeReasons`：伺服器只報告、從不轉碼，回應不得出現任何轉碼欄位（`assertNoTranscoding`）。直投關閉、`EnableDirectPlay=false`、指定其他 `MediaSourceId`、條目沒有來源時不帶此成員。同時以 **info** 日誌 `direct play unsupported` 逐來源記錄內部原因碼（只有來源 ID 與代碼）；仍有來源可列時被排除者只進 debug 日誌。對照：
 
   | 內部原因碼 | `JeleeUnsupportedReasons` |
@@ -243,7 +244,7 @@ PlaybackInfo 隨媒體庫模組掛載；串流、字幕與音訊路由只在直�
 
 **內嵌軌標籤（B3）**
 
-- `MediaSources[].MediaStreams` 的內嵌字幕填 `IsHearingImpaired`（探測的 `hearing_impaired` 或 `captions` 旗標），內嵌音軌填 `Title`（ffprobe 的串流標題，沒有才取 Matroska 補充的軌道名稱）；未寫入的欄位維持省略。上游沒有「評論音軌」欄位，評論與口述影像旗標只在自有 API，相容層不另編碼。需要重探（`media-metadata-v5`）才有值。
+- `MediaSources[].MediaStreams` 的內嵌字幕填 `IsHearingImpaired`（探測的 `hearing_impaired` 或 `captions` 旗標），內嵌音軌填 `Title`（ffprobe 的串流標題，沒有才取 Matroska 補充的軌道名稱）；未寫入的欄位維持省略，但 SDK 必填的 `IsHearingImpaired`、`IsTextSubtitleStream`、`SupportsExternalStream`、`IsInterlaced` 一律輸出（沒有旗標時為 false）。上游沒有「評論音軌」欄位，評論與口述影像旗標只在自有 API，相容層不另編碼。需要重探（`media-metadata-v5`）才有值。
 
 **MediaStream 補充欄位與 DisplayTitle（第 10 階段 B8，G24.2）**
 
@@ -253,7 +254,7 @@ PlaybackInfo 隨媒體庫模組掛載；串流、字幕與音訊路由只在直�
   - 字幕：語言名稱（沒有語言時「未知語言」）- 聽障（SDH）- 預設 - 強制 - 格式大寫（`SRT`、`ASS`、`PGSSUB`）- 外掛。
   - 串流有自己的 `Title` 時以標題開頭，只附加標題裡沒有出現的部分（不分大小寫比對），例如 `Signs - 中文 - 默认 - ASS - 外挂`。
   - 語言名稱與「預設／強制／外掛／聽障／評論／未知語言」依請求的 `Accept-Language` 協商（與錯誤訊息相同的 `i18n.Locale`：zh-CN、zh-TW、ja-JP、en-US，沒帶時 zh-CN）；語言代碼先正規化（`eng`→`en`、`chi`→`zh`、`zh-TW`→繁體中文），名稱表外的語言保留檔案宣告的代碼（首字大寫），`und`／`mul`／`zxx`／`mis` 視為沒有語言。編碼、解析度、聲道字樣不翻譯。
-- 補充欄位（探測有值才送）：音軌 `ChannelLayout`、`BitDepth`（探測的每樣本位元數）；視訊 `Level`（探測原值，例如 HEVC 150、H.264 41）、`BitDepth`（由 Profile／HDR 推得，與 DeviceProfile 評估用的 `VideoBitDepth` 同一函式）、`AverageFrameRate`（`avg_frame_rate`）、`RealFrameRate`（`r_frame_rate`），四捨五入到小數三位。探測不記交錯掃描、像素格式與顯示長寬比，所以 `IsInterlaced`、`PixelFormat`、`AspectRatio` 不送（要送需探測升版，本階段不做）。內嵌音軌 `Title`、字幕 `IsHearingImpaired` 見上節（B3）。
+- 補充欄位（探測有值才送）：音軌 `ChannelLayout`、`BitDepth`（探測的每樣本位元數）；視訊 `Level`（探測原值，例如 HEVC 150、H.264 41）、`BitDepth`（由 Profile／HDR 推得，與 DeviceProfile 評估用的 `VideoBitDepth` 同一函式）、`AverageFrameRate`（`avg_frame_rate`）、`RealFrameRate`（`r_frame_rate`），四捨五入到小數三位。探測不記交錯掃描、像素格式與顯示長寬比：`IsInterlaced` 是 SDK 必填成員，一律為 false（上游未知時的預設）；`PixelFormat`、`AspectRatio` 不送（要送需探測升版，本階段不做）。字幕的 `IsTextSubtitleStream` 由格式決定，不論是否開啟直投；各軌 `BitRate` 超出 32 位元整數時省略。內嵌音軌 `Title`、字幕 `IsHearingImpaired` 見上節（B3）。
 
 **外掛音軌（第 10 階段 B8，G16.4、G16.5）**
 
@@ -334,9 +335,16 @@ PlaybackInfo 隨媒體庫模組掛載；串流、字幕與音訊路由只在直�
 
 能力宣告明確表示不轉碼、不提供 HLS／DASH、不提供 remux，`EncoderLocation`=`NotFound`。依賴伺服器轉碼的客戶端在無法直投的格式上會失敗，而不是降級；這是 G10 鐵律的預期結果。
 
+### SDK 必填成員與伺服器探索（第 15 階段，G24.3、G24.5）
+
+- Jellyfin Kotlin SDK（`org.jellyfin.sdk`，Jellyfin Android TV、官方 Android 與 Findroid 使用）以 kotlinx.serialization 解碼（`explicitNulls=false`、`coerceInputValues=true`、`ignoreUnknownKeys=true`）：不可為 null 又沒有預設值的成員是必填，缺少或為 null 時整個回應解碼失敗；必填列舉成員的未知值同樣失敗；`Int` 成員是 32 位元。相容層輸出的每個 DTO 都滿足 SDK 1.8.12（API 10.11.11）的必填成員，逐成員表見 `internal/adapter/compat/sdk_contract_test.go`，決定見 [ADR 0014](adr/0014-compat-wire-identity-and-sdk-contract.md)。
+- 加入伺服器時 SDK 的 `RecommendedServerDiscovery` 讀 `/System/Info/Public`：`ProductName` 不是 `Jellyfin Server` 評為 BAD，`Version` 無法解析評為 BAD、低於 10.11.0 評為 OK；Android TV、官方 Android 與 Findroid 都只接受 GREAT／GOOD。相容層回 `Jellyfin Server` 與 `10.11.0`，評為 GOOD（`OutdatedServerVersion`，SDK 以 10.11.11 產生）。Swiftfin 不檢查 `ProductName`，只要求 `ServerName` 與 `Id`。
+- 使用 SDK 1.9 以上（Jellyfin 12 API，例如 Findroid 主線）的客戶端要求伺服器 ≥ 12.0，並多一個必填成員 `MediaStream.IsOriginal`；相容層目前模擬 10.11 協定，這類客戶端會以 `UnsupportedServerVersion` 拒絕，不在本階段範圍。
+
 ### 契約與測試
 
 - 黃金檔：`internal/adapter/compat/testdata/golden/`（`system_info_public.json`、`system_info.json`、`system_ping.json`、`users_authenticate_by_name.json`、`users_me.json`、`users_by_id_admin.json`、`library_user_views.json`、`library_user_views_admin.json`、`library_items.json`、`library_items_root.json`、`library_item_detail.json`、`library_item_folder.json`、`playback_info.json`、`playback_info_no_compatible.json`、`playback_info_codec_conditions.json`、`device_profile_matrix.json`、`library_items_images.json`、`library_item_detail_images.json`、`collections_user_views.json`、`collections_view_detail.json`、`collections_boxsets.json`、`collections_boxset_detail.json`、`collections_boxset_members.json`、`playlists_items.json`、`playlists_detail.json`），以 `go test ./internal/adapter/compat -run 'TestGoldenResponses|TestAuthenticateByName$|TestCurrentUser|TestUserByID|TestUserViews|TestItems|TestItemByID|TestItemImageTags|TestPlaybackInfoAcceptsCapabilityDeclarations|TestPlaybackInfoRefusals|TestPlaybackInfoCodecConditions|TestDeviceProfileMatrix|Collection|BoxSet|Playlist' -update` 重產。`playback_info.json` 同時是「帶真實客戶端形狀的 DeviceProfile（含 TranscodingProfiles、CodecProfiles、編碼清單）的 POST」、「GET」與「空主體 POST」三種請求的預期回應。`device_profile_matrix.json` 是 `testdata/profiles/` 五個仿客戶端 DeviceProfile（瀏覽器、Android ExoPlayer、Apple 原生播放器、mpv、近乎全收）對六種來源（HEVC 10-bit HDR10、DV 8.1＋TrueHD Atmos、DV 5 MP4、H.264＋PGS、H.264 4K60 Level 5.2、AV1 位元深度未知）的原因碼矩陣；範本依各客戶端公開的 profile 建構方式手寫，驗的是評估規則，不代表真實客戶端（真實客戶端見 D44）。`FuzzDeviceProfileDeclaration` 對 DeviceProfile 解析與評估做模糊測試。
+- SDK 契約（`sdk_contract_test.go`）：`TestGoldenResponsesDecodeWithSDK` 依 SDK 1.8.12 模型表逐檔、逐層（陣列與巢狀物件）檢查全部黃金檔：必填成員存在且不為 null、型別正確、必填列舉為已知值、`Int` 成員在 32 位元內、UUID 成員為 32 位小寫 hex；新黃金檔必須登記模型或豁免理由，`checkGolden`／`TestGoldenResponses` 在比對或 `-update` 寫入前先做同樣檢查，有問題即停止。`TestGoldenResponsesCoverSDKModels` 要求每個模型至少出現在一個黃金檔（預設電影因此帶兩個章節），否則須在 `goldenUncovered` 註明由哪些測試涵蓋；`TestSDKRequiredMembersAreUnconditional` 以各 DTO 的零值確認必填成員不會被省略；`TestPublicSystemInfoPassesSDKDiscovery` 重演 SDK 伺服器探索的評分；`TestMediaSourceDropsOutOfRangeBitRates`、`TestKotlinIntRange` 確認超出 32 位元的位元率被省略；`TestTextSubtitleFlagFollowsFormat` 確認 `IsTextSubtitleStream` 不受直投開關影響。
 - 播放模組單元測試（`playback_test.go`，用真的 `media.Handler` 與暫存檔）：能力聲明不觸發 409、而同一聲明在串流路由與 `GuardProduction` 上仍是 409；PlaybackInfo 上真正的轉換參數（query、主體頂層、巢狀）409 且不查目錄；直投判定逐項（容器、編碼、別名、數值型別、位元率三個來源與優先順序、`EnableDirectPlay`、`MediaSourceId`、未探測來源）；`Static` 直投 SHA-256 一致、`api_key`、Range 206 精確位元組、HEAD；串流與字幕的每一種轉換要求 409 且沒進直投模組；字幕格式／時間位移／內嵌字幕 409；音訊 404；沒有直投模組時路由不存在。`internal/adapter/media` 的 `TestPlaybackInfoGuardSeparatesDeclarations` 對 `transformParams` 每一項（不在聲明清單者）逐一驗證 query、主體頂層、巢狀與宣告成員底下都仍被拒。
 - 圖片模組單元測試（`images_test.go`）：參數解析（最小上限、2048 上限、0 視同未給、品質範圍、`Format` 名稱、`Tag` 形式、效果參數語法）；經管線的請求內容與 actor、大小寫、HEAD、`api_key`、`Logo`→`ClearLogo` 回退、最終錯誤不再嘗試下一槽、各錯誤對應；看不到、不存在、不可能存在的槽三者回應與標頭相同（404 與 403 兩種設定）；**守衛分離**：圖片路由的尺寸參數不觸發 409，但 `VideoCodec`、`MaxStreamingBitrate`、`SegmentContainer`、`Static=false`、`<codec>-level`… 仍 409，而影片／音訊串流、PlaybackInfo、單一條目與圖片路徑的 POST 帶 `Width`／`MaxWidth`／`MaxHeight` 仍 409；列表 tag 的黃金檔、每次列表一次批次讀取、`EnableImages`／`ImageTypeLimit`／`EnableImageTypes`、資料夾不查、讀取身分。`internal/adapter/media` 的 `TestImageGuardReadsOnlyImageMembers` 對每個圖片成員的各種拼法驗證只在 `GuardImage` 放行、`GuardProduction` 仍拒絕尺寸成員，並對 `transformParams` 其餘每一項驗證 `GuardImage` 仍拒絕。
 - 真 PG：`TestCompatImagesPostgres` 以真實 `item_images` 與授權驗證：五部電影的列表只執行一條讀 `item_images` 的 SQL（以 pgx tracer 計數）、各自的 `Primary` tag 正確、本地列勝過遠端列、背景圖與 `ClearLogo` 回退、長寬比；B 的系列圖片 tag 不出現在 A 的任何回應；有權限可取圖且尺寸參數送到管線、HEAD＋`api_key`、304；無權限、不存在、可見但無此圖三者回應相同（404 與 403 設定）；匿名與 web 工作階段 401；串流帶 `MaxWidth` 仍 409、圖片帶 `VideoCodec` 409；更新原圖內容後列表 tag 變、ETag 變、舊 ETag 不再 304、舊 tag 失去長快取；收回授權後圖片與 tag 立即消失。`internal/adapter/postgres` 的 `TestItemImageSummariesSelectAndAuthorize` 驗證選列順序（鎖定 > local > NFO > remote、未讀內容的本地檔可用、無內容的 URL 不可用）、`Chapter` 與超過上限的背景圖不列、未授權與停用帳號看不到、輸入檢查。
@@ -348,7 +356,7 @@ PlaybackInfo 隨媒體庫模組掛載；串流、字幕與音訊路由只在直�
 - 真 PG：`TestCompatLibraryPostgres` 用兩個使用者、兩個不同授權的媒體庫驗證：各自只看到自己的庫；以 parent、Ids、類型、搜尋或單筆查詢都碰不到對方的庫與條目（不存在與無權限回應相同）；分頁串接等於完整排序、超出結尾保留總數；名稱／年份／上映日期排序與空值位置；搜尋萬用字元按字面；影集／季的子項與遞迴；詳情的直投來源（`SupportsTranscoding`／`SupportsDirectStream` 為 false、不含路徑）；收回授權立即生效；設定 403 時隱藏與不存在皆 403。
 - 存取外洩：`leakRouteTable` 已登記六條媒體庫路由、播放模組全部 19 條路由（PlaybackInfo、`AdditionalParts`、影片串流、字幕、外掛音軌以 ID 查詢模式；音訊條目以無媒體模式）、圖片模組 4 條路由（ID 查詢模式，含管理員對照）與播放清單 5 條路由（項目列表以列表模式含管理員對照，寫入以理由豁免並由 `TestCompatCollectionsPostgres` 覆蓋），三種隱藏狀態都跑，外洩標記同時比對帶連字號與相容層 32 位 hex 兩種 ID 形態。
 - 播放狀態：`internal/adapter/media` 的 `TestPlaybackReportGuardReadsBodyAsState` 鎖住回報主體只做語法檢查、而路徑／query／表單與 `GuardProduction` 不變；真 PG `TestProgressHTTPPostgres` 以真實客戶端形狀的主體（含 `MaxStreamingBitrate`、`PlayMethod`、`NowPlayingQueue`）走開始 → 進度 → Ping → `Items/{id}` 的 UserData（含未 flush 的位置）→ 停止 → `UserItems/Resume`、舊式 Resume 與 `Items` 列表的續播點 → 看不到的條目回報 204 但不記錄、UserData 與標記回隱藏狀態 → 標記已播放／未播放；存取外洩表登記全部 12 條播放狀態路由（回報以理由豁免，其餘以 ID 查詢與列表模式跑三種隱藏狀態，續播清單的固定資料同時含看得到與看不到的條目）。
-- 真 PG：`TestCompatPlaybackPostgres` 走完整流程：相容登入 → 瀏覽 → 帶 DeviceProfile 的 PlaybackInfo（只列直投、無轉碼欄位、外掛字幕 `DeliveryUrl`）→ 不可直投回 `NoCompatibleStream` → 串流 4 MiB 原檔 SHA-256 一致（標頭與 `api_key` 兩種憑證）、Range、HEAD → 字幕原樣 → 各種轉換要求 409 `transcode_disabled` → web 工作階段（標頭與 `api_key`）401 → 真 TCP 上限速播放中登出，串流在數秒內被切斷且未送完、舊 token 401、另一個工作階段不受影響。
+- 真 PG：`TestCompatPlaybackPostgres` 走完整流程：相容登入 → 瀏覽 → 帶 DeviceProfile 的 PlaybackInfo（只列直投、除固定的 `TranscodingSubProtocol`=`http` 外無轉碼欄位、外掛字幕 `DeliveryUrl`）→ 不可直投回 `NoCompatibleStream` → 串流 4 MiB 原檔 SHA-256 一致（標頭與 `api_key` 兩種憑證）、Range、HEAD → 字幕原樣 → 各種轉換要求 409 `transcode_disabled` → web 工作階段（標頭與 `api_key`）401 → 真 TCP 上限速播放中登出，串流在數秒內被切斷且未送完、舊 token 401、另一個工作階段不受影響。
 
 ### 需要真實客戶端驗證（G24.5）
 

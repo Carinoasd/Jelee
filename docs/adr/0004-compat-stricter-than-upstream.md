@@ -5,6 +5,7 @@
 - 相关需求：G24（第三方客户端兼容）、G48.3（不暴露存在性）、G27.3（网页会话不能播放）
 - 相关代码：`internal/adapter/compat/`（`router.go`、`auth.go`、`users.go`、`images.go`、`library.go`、`collections.go`）、`internal/adapter/http/server.go` 的 `newCompat`
 - 逐项对照：[兼容矩阵](../compat-matrix.md)
+- 相关决定：[ADR 0014](0014-compat-wire-identity-and-sdk-contract.md)（`ProductName` 使用上游协议常量、输出满足 Kotlin SDK 必填成员）
 
 ## 背景
 
