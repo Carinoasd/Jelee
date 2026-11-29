@@ -116,7 +116,10 @@ func prepareNFOCommitFiles(ctx context.Context, directory *os.Root, filename str
 	if current, err := nativeIdentityWithin(directory, "."); err != nil || current != parent {
 		return nil, ErrChanged
 	}
-	if _, err := verifyNFOOriginal(ctx, directory, filename, original.original, info); err != nil {
+	// The same object as info (sameSourceInfo), observed under the lock: its
+	// mode and owner are the ones the staged copies take.
+	locked, err := verifyNFOOriginal(ctx, directory, filename, original.original, info)
+	if err != nil {
 		return nil, err
 	}
 	if current, err := nativeIdentityWithin(directory, filename); err != nil || current != target {
@@ -164,7 +167,7 @@ func prepareNFOCommitFiles(ctx context.Context, directory *os.Root, filename str
 		return nil, err
 	}
 	stage := func(name string, data []byte) (os.FileInfo, error) {
-		file, err := directory.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, info.Mode().Perm())
+		file, err := directory.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, locked.Mode().Perm())
 		if err != nil {
 			return nil, ErrReplace
 		}
@@ -174,6 +177,8 @@ func prepareNFOCommitFiles(ctx context.Context, directory *os.Root, filename str
 			return nil, ErrReplace
 		}
 		owned[name] = created
+		// Before any byte is written, so the file sync below persists it too.
+		restoreNFOStageMetadata(file, locked, ops)
 		for len(data) > 0 {
 			if err := ctx.Err(); err != nil {
 				return nil, err

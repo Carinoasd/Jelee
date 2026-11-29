@@ -8,7 +8,7 @@
 
 1. 驗證原文／輸出 XML，核對持有父目錄與目標的完整原文及原生身分。
 2. 以外部已保存的固定16-byte非零token推導五個有界名稱：原文pin、output、output pin、rollback、rollback pin。版本1計畫包含target filename及parent／target原生身分。必須先呼叫plan persistence port，成功後才建立native lock sidecar、stage或hardlink。
-3. 持native target鎖重核來源。以EXCL建立完整輸出與独立原文回滾副本，分32KiB寫入並file.Sync；分別建立hardlink pin，原NFO另有pin。既有碰撞回固定失敗，不覆寫或刪除碰撞檔。
+3. 持native target鎖重核來源。以EXCL建立完整輸出與独立原文回滾副本，分32KiB寫入並file.Sync；分別建立hardlink pin，原NFO另有pin。既有碰撞回固定失敗，不覆寫或刪除碰撞檔。暫存檔以EXCL建立後、寫入第一個位元組前，透過開啟中的handle best-effort `fchown`成持鎖後觀察到的原檔擁有者與群組，再`fchmod`成原檔的0777權限位元（S15-4）：不複製setuid／setgid／sticky，也不複製POSIX ACL、xattr與SELinux標籤；沒有權限時Jelee保留為擁有者，屬原群組時仍單獨恢復群組；群組沒能恢復就把群組權限降為other權限（現在擁有檔案的群組不比其他人多），擁有者沒能恢復就保留擁有者讀取以便之後核對。結果以fstat觀察判定，不相信回傳值；`fchmod`失敗時保留建立模式（即S15-4之前的行為）。之後的file.Sync一併落盤，pin與暫存檔共用同一inode，所以替換後與回滾後的目標都帶原檔的權限與擁有者。Windows不處理（新檔繼承目錄ACL）。
 4. 對全部五個名稱及原target核對完整bytes与原生身分；bytes觀察的FileInfo必須與接著讀取原生身分的handle相同，避免把兩個實體的觀察拼接。核native lock及directory sync，再呼叫ready persistence port保存完整準備證據。
 
 所有步驟同步完成並釋放自有handle及native鎖；不修改原target、不輪替備份。兩個port必須由後續應用實作短資料庫交易並在commit後才返回；目前測試用私有callback，**未驗證真正資料庫持久化**。固定名稱先保存，也不表示其中任意既有物件屬於本工作。

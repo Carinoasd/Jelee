@@ -44,7 +44,7 @@
 2. 目標若已存在，在寫入任何計畫或檔案前回 `ErrTargetAppeared`。
 3. 持久化版本 2 計畫（任何檔案效果之前，鎖旁檔也在其後）。
 4. 持 native 鎖（鎖檔名由目標檔名導出，不需要目標存在）後再核對父目錄與目標不存在。
-5. 以 `O_EXCL` 建立 `-output`（權限 0644 經 umask）、分 32KiB 寫入並 fsync，hardlink `-output-pin`；沒有原文 pin、沒有回滾副本與回滾 pin（cleanup 本來就把不存在的名稱視為已刪除）。
+5. 以 `O_EXCL` 建立 `-output`（權限 0644 經 umask；create 沒有原檔，不套用改寫時的權限與擁有者恢復）、分 32KiB 寫入並 fsync，hardlink `-output-pin`；沒有原文 pin、沒有回滾副本與回滾 pin（cleanup 本來就把不存在的名稱視為已刪除）。
 6. 核對輸出位元組與身分、同步目錄，持久化 checkpoint phase 1，再持久化 ready（只含輸出身分）。ready 提交的同一交易取得輸出身分 claim。
 
 結算（`settleCreateFiles` → `settleNFOCreateFiles`）：
