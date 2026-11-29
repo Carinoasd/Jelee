@@ -346,25 +346,47 @@ func TestStoreSweepRechecksReferencesBeforeReclaiming(t *testing.T) {
 // The check before the deletions runs before their key locks are taken, so
 // each deletion looks the file up again under its lock: a read or a put that
 // claims a candidate after the check, while the database still answers that
-// nothing references it, keeps the original below originals/.
+// nothing references it, keeps the original. Such a claim moves it back below
+// originals/. When the platform refuses that move (a full disk, an I/O error,
+// a Windows handle without share-delete that closes before the deletion),
+// the read still stamps the released copy and serves it in place: the name
+// stays below released/, and only its fresh mtime keeps the deletion from
+// running.
 func TestStoreSweepClaimAfterTheRecheckKeepsTheOriginal(t *testing.T) {
-	for name, claim := range map[string]func(*Store, [32]byte, string) error{
-		"read": func(store *Store, digest [32]byte, _ string) error {
-			object, err := store.OpenOriginal(context.Background(), digest, true)
-			if err == nil {
-				err = object.Close()
-			}
-			return err
-		},
-		"put": func(store *Store, _ [32]byte, content string) error {
+	read := func(store *Store, digest [32]byte, _ string) error {
+		object, err := store.OpenOriginal(context.Background(), digest, true)
+		if err == nil {
+			err = object.Close()
+		}
+		return err
+	}
+	for name, test := range map[string]struct {
+		claim func(*Store, [32]byte, string) error
+		// refuseMoveBack refuses every rename out of released/ during the claim.
+		refuseMoveBack bool
+		area           string
+		removeErrors   uint64
+	}{
+		"read": {claim: read, area: storeOriginalsDir},
+		"put": {claim: func(store *Store, _ [32]byte, content string) error {
 			_, _, err := store.PutOriginal(context.Background(), strings.NewReader(content), 1<<20)
 			return err
-		},
+		}, area: storeOriginalsDir},
+		"read whose move back is refused": {claim: read, refuseMoveBack: true, area: storeReleasedDir, removeErrors: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fixture := newStoreFixture(t)
 			clock := newSweepClock()
-			store := sweepStore(t, fixture, clock)
+			var refuse atomic.Bool
+			store := sweepStore(t, fixture, clock, func(s *Store) {
+				next := s.renameName
+				s.renameName = func(oldName, newName string) error {
+					if refuse.Load() && strings.HasPrefix(filepath.ToSlash(oldName), storeReleasedDir+"/") {
+						return &fs.PathError{Op: "rename", Path: oldName, Err: fs.ErrPermission}
+					}
+					return next(oldName, newName)
+				}
+			})
 			content := "an original claimed between the check and the deletion"
 			digest := sweepPut(t, store, content)
 			refs := newSweepRefs()
@@ -379,18 +401,23 @@ func TestStoreSweepClaimAfterTheRecheckKeepsTheOriginal(t *testing.T) {
 				// released/, call 2 the check of its candidates.
 				if call == 2 && slices.Equal(candidates, [][32]byte{digest}) {
 					claimed++
-					if err := claim(store, digest, content); err != nil {
+					refuse.Store(test.refuseMoveBack)
+					defer refuse.Store(false)
+					if err := test.claim(store, digest, content); err != nil {
 						t.Error("claim after the check", err)
 					}
 				}
 			})
-			if got := sweepPass(t, store, refs); got.Reclaimed != 0 || claimed != 1 {
+			if got := sweepPass(t, store, refs); got.Reclaimed != 0 || got.Restored != 0 || claimed != 1 {
 				t.Errorf("pass with a claim after the check %+v (claimed %d)", got, claimed)
 			}
-			if got := sweepArea(t, fixture.root, digest); got != "originals" {
-				t.Errorf("the original claimed after the check is in %q", got)
+			if got := sweepArea(t, fixture.root, digest); got != test.area {
+				t.Fatalf("the original claimed after the check is in %q, want %q", got, test.area)
 			}
-			if stats := store.Stats(); stats.Reclaimed != 0 || stats.OriginalEntries != 1 {
+			if !sweepModified(t, fixture.root, test.area, digest).Equal(clock.get()) {
+				t.Error("the claim after the check did not stamp the original")
+			}
+			if stats := store.Stats(); stats.Reclaimed != 0 || stats.OriginalEntries != 1 || stats.RemoveErrors != test.removeErrors {
 				t.Errorf("store after the claim %+v", stats)
 			}
 			sweepAccounting(t, fixture.root, store)
