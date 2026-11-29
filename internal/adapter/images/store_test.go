@@ -1007,6 +1007,73 @@ func TestStoreVariantNameSyncFailureIsReported(t *testing.T) {
 	}
 }
 
+// A directory the store creates is flushed into its parent before anything
+// is put in it, and a failed flush is an error, never ignored: startup fails
+// when the store root cannot be flushed after creating a top-level
+// directory, and a retry flushes it when it creates the rest; a variant put
+// into a new bucket fails, and leaves no file or index entry, when the
+// bucket cannot be flushed into its generation; a release into a new bucket
+// of released/ that cannot be flushed into released/ keeps the original
+// below originals/, with its mtime, for the next pass.
+func TestStoreDirectoryCreationReportsAFailedParentFlush(t *testing.T) {
+	fixture := newStoreFixture(t)
+	options := fixture.options(1<<20, 1<<20, 16)
+	recorder := &storeSyncRecorder{fail: "."}
+	if store, err := openStoreWith(context.Background(), options, recorder.install); !errors.Is(err, domain.ErrImageUnavailable) || store != nil {
+		if store != nil {
+			_ = store.Close(context.Background())
+		}
+		t.Fatal("startup succeeded although the store root was not flushed", err)
+	}
+	if synced := recorder.recorded(); !slices.Equal(synced, []string{"."}) {
+		t.Error("the failed startup did not stop at the failed root flush", synced)
+	}
+	recorder.reset("")
+	clock := newSweepClock()
+	store := sweepStore(t, fixture, clock, recorder.install)
+	if synced := recorder.recorded(); !slices.Contains(synced, ".") {
+		t.Error("the retried startup did not flush the store root", synced)
+	}
+
+	generation := filepath.ToSlash(storeGenerationDir(store.generation.Load()))
+	source, key := sha256.Sum256([]byte("source of a new bucket")), StoreVariantKey("primary-v1", "jpeg", 1, 1, 85)
+	recorder.reset(generation)
+	if _, err := store.PutVariant(context.Background(), source, key, strings.NewReader("variant"), 1024); !errors.Is(err, domain.ErrImageUnavailable) {
+		t.Error("a variant put into a new bucket succeeded although the bucket was not flushed into its generation", err)
+	}
+	if synced := recorder.recorded(); !slices.Contains(synced, generation) {
+		t.Error("the new bucket was not flushed into its generation", synced)
+	}
+	if stats := store.Stats(); stats.VariantEntries != 0 || stats.VariantBytes != 0 {
+		t.Errorf("a variant whose bucket is not durable was indexed %+v", stats)
+	}
+	if files := storeFiles(t, fixture.root); len(files) != 0 {
+		t.Error("a variant whose bucket is not durable left files", files)
+	}
+	recorder.reset("")
+	storePutTestVariant(t, store, source, key, "variant")
+
+	digest := sweepPut(t, store, "an original released into a new bucket")
+	written := clock.get()
+	clock.add(48 * time.Hour)
+	refs := newSweepRefs()
+	recorder.reset(storeReleasedDir)
+	if got := sweepPass(t, store, refs); got.Released != 0 || sweepArea(t, fixture.root, digest) != "originals" {
+		t.Errorf("a release into a bucket that is not durable moved the original %+v", got)
+	}
+	if synced := recorder.recorded(); !slices.Contains(synced, storeReleasedDir) {
+		t.Error("the new bucket was not flushed into released/", synced)
+	}
+	if !sweepModified(t, fixture.root, storeOriginalsDir, digest).Equal(written) || store.Stats().RemoveErrors != 1 {
+		t.Errorf("a refused release kept a new mtime or was not counted %+v", store.Stats())
+	}
+	recorder.reset("")
+	if got := sweepPass(t, store, refs); got.Released != 1 || sweepArea(t, fixture.root, digest) != "released" {
+		t.Errorf("the next pass did not release the original %+v", got)
+	}
+	sweepAccounting(t, fixture.root, store)
+}
+
 // storeQuarantined lists the quarantine copies of one original below tmp/.
 func storeQuarantined(t *testing.T, root string, digest [32]byte) []string {
 	t.Helper()
