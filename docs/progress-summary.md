@@ -95,14 +95,11 @@
 
 ## 這次核對順帶發現的文件不一致
 
-以下問題都還沒修，留待後續處理：
+第 13 階段核對時列出的過時文件，已在第 13 階段收尾（`bdd8842a84`，deployment.md 的 diag export、NFO 只讀兩句）與第 14 階段 S14-1 全部改正：
 
-- `docs/deployment.md`：
-  - 仍寫「diag export 尚未實現」，與 `11efcb27c0` 不符。
-  - 仍寫「NFO 目前只讀」，與 `26e48e21b7` 不符。
-  - 探索埠一節已經過時。
-- `docs/toolchain.md`：仍寫 Node 還沒加入工具清單，與 manifest 不符。
-- `docs/storage-layout.md`：停在 schema58，而且寫「圖片存放區尚未接入」，與 `3d080d129f` 不符。
-- `docs/git-workflow.md`：描述的 upstream remote 在目前的 clone 裡不存在。
-- `docs/verification-report.md`：開頭的「147 項部分完成、189 項阻塞」是早期數字。
+- `docs/deployment.md`：探索埠一節改寫為 C# 樹移除後的現況，只剩區域網路 SSDP 實測（G05.3）待做。
+- `docs/toolchain.md`：Node 已在工具清單與 Linux 引導中；CI 段落改成目前的分片 race、資訊性品牌報告與 fixtures 現況。
+- `docs/storage-layout.md`：遷移表補到 schema114，NFO 寫回保留物件改寫為 schema86 的清理協議；圖片存放區一節早已是接入後的內容。
+- `docs/git-workflow.md`：註明 `upstream` 是可選遠端、克隆後預設不存在，淺克隆要先取回完整歷史與標籤。
+- `docs/verification-report.md`：開頭註記改為歷史快照並附上 2026-11-01 的統計。
 - 舊矩陣引用的提交 `bd521a99d9`、`72ef277fdf` 不在目前 HEAD 的歷史裡，已經改成 HEAD 上對應的 `21a8600bd3`、`5f703d89bb`。

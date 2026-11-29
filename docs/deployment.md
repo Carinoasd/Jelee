@@ -181,7 +181,7 @@ Windows amd64 以「受限 token＋Job Object」直接執行已驗證的 `ffprob
 
 現有 Go 容器僅需發布設定的 HTTP 埠，PostgreSQL 保持內部網路；不發布 UDP 1900／7359，不需 SSDP 多播或路由器自動開埠。反向代理連至設定的 HTTP listener，客戶端自行輸入服務網址。防火牆僅允許實際使用的 HTTP／HTTPS 入口；不要為服務新增探索埠規則。
 
-舊 C# 入口的伺服器 UDP 7359 探索 host 已從實作、啟動圖與探索回應模型移除，[驗證](server-discovery-removal.md)包含舊設定true時的正式host／OpenAPI驗收。其餘直播／調諧器 UDP socket factory仍在參考樹，尚未完成全部G05依賴移除或LAN SSDP封包驗收，不應將此階段當成所有舊網路能力都已刪除。
+上游 C# 樹已於 2026-10-04 整體移出工作樹（`21a8600bd3`，最後完整提交以標籤 `upstream-csharp-final` 標記），伺服器 UDP 7359 探索、DLNA／SSDP／UPnP 與直播／調諧器的 UDP socket 都不在交付程式碼中；Go 執行時只建立一個 HTTP listener（`internal/platform/runtime`），`go.mod` 沒有相關依賴，見[探索裁剪](server-discovery-removal.md)與[移除記錄](legacy-removed-features.md)。尚未做的是區域網路上的 SSDP 探測無回應實測（G05.3）。
 
 ## 網路隱私與公開入口
 
