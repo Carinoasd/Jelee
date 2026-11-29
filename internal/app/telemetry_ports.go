@@ -43,7 +43,9 @@ type ImageProcessorStats struct {
 
 // ImageStoreStats contains aggregate persistent image store counts only;
 // digests and paths never become labels. Hits and misses per class provide
-// the G42.4 hit-rate signal.
+// the G42.4 hit-rate signal. Original entries and bytes count originals/
+// and released/; Evictions counts variants only, since originals are never
+// evicted.
 type ImageStoreStats struct {
 	OriginalEntries, VariantEntries           int
 	OriginalBytes, VariantBytes               int64
@@ -51,6 +53,10 @@ type ImageStoreStats struct {
 	VariantHits, VariantMisses                uint64
 	Evictions, Corrupt, Deduplicated, Cleared uint64
 	RemoveErrors, Foreign                     uint64
+	// Reference-driven reclamation of originals (G40.5): moved to the
+	// release area, moved back because they were used or referenced again,
+	// and deleted after the grace period.
+	Released, Restored, Reclaimed uint64
 }
 
 // SubtitleOCRStats are aggregate subtitle OCR counters without paths, IDs or

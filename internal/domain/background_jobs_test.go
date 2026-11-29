@@ -20,6 +20,11 @@ func TestBackgroundJobKinds(t *testing.T) {
 	if !BackgroundJobClusterWide(JobWebhookDelivery) || !BackgroundJobClusterWide(JobWatchStatsAggregation) || !BackgroundJobClusterWide(JobSubtitleOCR) || BackgroundJobClusterWide(JobPlaybackProgressFlush) {
 		t.Fatal("scope of the background kinds")
 	}
+	// Every instance sweeps the originals of its own image store directory;
+	// the loop above checks its place in the sorted list.
+	if BackgroundJobClusterWide(JobImageOriginalSweep) || BackgroundJobKindIndex(JobImageOriginalSweep) < 0 {
+		t.Fatalf("image original sweep kind: %v", kinds)
+	}
 	if got := BackgroundRunOutcomes(); got != [4]string{"succeeded", "failed", "cancelled", "skipped"} {
 		t.Fatalf("outcomes %v", got)
 	}

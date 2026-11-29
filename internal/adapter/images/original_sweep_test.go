@@ -1,0 +1,575 @@
+package images
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/MoYuanCN/Jelee/internal/app"
+	"github.com/MoYuanCN/Jelee/internal/domain"
+)
+
+// sweepRefs is a fake reference index: a digest is referenced while it is in
+// the set. hook, when set, runs at the start of every query with its call
+// number, outside the fake's lock.
+type sweepRefs struct {
+	mu         sync.Mutex
+	referenced map[[32]byte]bool
+	calls      int
+	fail       error
+	hook       func(call int, candidates [][32]byte)
+}
+
+func newSweepRefs(referenced ...[32]byte) *sweepRefs {
+	refs := &sweepRefs{referenced: make(map[[32]byte]bool)}
+	for _, digest := range referenced {
+		refs.referenced[digest] = true
+	}
+	return refs
+}
+
+func (r *sweepRefs) UnreferencedImageOriginals(ctx context.Context, candidates [][32]byte) ([][32]byte, error) {
+	if ctx == nil || len(candidates) > domain.ImageOriginalReferenceLimit {
+		return nil, domain.ErrInvalid
+	}
+	r.mu.Lock()
+	r.calls++
+	call, hook := r.calls, r.hook
+	r.mu.Unlock()
+	if hook != nil {
+		hook(call, candidates)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.fail != nil {
+		return nil, r.fail
+	}
+	var result [][32]byte
+	for _, digest := range candidates {
+		if !r.referenced[digest] && !slices.Contains(result, digest) {
+			result = append(result, digest)
+		}
+	}
+	slices.SortFunc(result, func(a, b [32]byte) int { return bytes.Compare(a[:], b[:]) })
+	return result, nil
+}
+
+func (r *sweepRefs) set(digest [32]byte, referenced bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.referenced[digest] = referenced
+}
+
+func (r *sweepRefs) setHook(hook func(call int, candidates [][32]byte)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.calls, r.hook = 0, hook
+}
+
+var _ app.ImageOriginalReferences = (*sweepRefs)(nil)
+
+// sweepClock is a settable store clock; the store stamps mtimes with it too.
+type sweepClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *sweepClock) get() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *sweepClock) add(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+func newSweepClock() *sweepClock {
+	return &sweepClock{now: time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)}
+}
+
+// sweepStore opens a store whose clock is clock, with extra seams applied
+// after it.
+func sweepStore(t *testing.T, fixture storeFixture, clock *sweepClock, configure ...func(*Store)) *Store {
+	t.Helper()
+	store, err := openStoreWith(context.Background(), fixture.options(1<<20, 1<<20, 16), func(s *Store) {
+		s.now = clock.get
+		for _, apply := range configure {
+			apply(s)
+		}
+	})
+	if err != nil {
+		t.Fatal("open store", err)
+	}
+	t.Cleanup(func() { _ = store.Close(context.Background()) })
+	return store
+}
+
+func sweepPut(t *testing.T, store *Store, content string) [32]byte {
+	t.Helper()
+	digest, _, err := store.PutOriginal(context.Background(), strings.NewReader(content), 1<<20)
+	if err != nil {
+		t.Fatal("put original", err)
+	}
+	return digest
+}
+
+func sweepPass(t *testing.T, store *Store, refs app.ImageOriginalReferences) OriginalSweep {
+	t.Helper()
+	result, err := SweepOriginals(context.Background(), store, refs, originalReleaseAge, originalReclaimAge)
+	if err != nil {
+		t.Fatal("sweep originals", err)
+	}
+	return result
+}
+
+// sweepArea reports where an original is: "originals", "released", "both"
+// or "" when it is gone.
+func sweepArea(t *testing.T, root string, digest [32]byte) string {
+	t.Helper()
+	var found []string
+	for _, area := range []string{storeOriginalsDir, storeReleasedDir} {
+		info, err := os.Lstat(filepath.Join(root, storeOriginalName(area, digest)))
+		if err == nil && info.Mode().IsRegular() {
+			found = append(found, area)
+		} else if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal("stat original", err)
+		}
+	}
+	switch len(found) {
+	case 2:
+		return "both"
+	case 1:
+		return found[0]
+	}
+	return ""
+}
+
+func sweepModified(t *testing.T, root, area string, digest [32]byte) time.Time {
+	t.Helper()
+	info, err := os.Lstat(filepath.Join(root, storeOriginalName(area, digest)))
+	if err != nil {
+		t.Fatal("stat original", err)
+	}
+	return info.ModTime()
+}
+
+// sweepAccounting checks that the store's original accounting matches the
+// files below originals/ and released/.
+func sweepAccounting(t *testing.T, root string, store *Store) {
+	t.Helper()
+	entries, size := 0, int64(0)
+	for _, area := range []string{storeOriginalsDir, storeReleasedDir} {
+		for _, name := range storeFiles(t, filepath.Join(root, area)) {
+			info, err := os.Lstat(filepath.Join(root, area, name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			entries, size = entries+1, size+info.Size()
+		}
+	}
+	if stats := store.Stats(); stats.OriginalEntries != entries || stats.OriginalBytes != size {
+		t.Errorf("original accounting %d files, %d bytes; on disk %d files, %d bytes", stats.OriginalEntries, stats.OriginalBytes, entries, size)
+	}
+}
+
+// Reclamation follows the references (G40.5): an unreferenced original that
+// nothing wrote for a day moves to released/, a read or a reference brings it
+// back, and only one still unreferenced after a week in released/ is
+// deleted. A referenced original is never touched.
+func TestStoreSweepReleasesRestoresAndReclaims(t *testing.T) {
+	fixture := newStoreFixture(t)
+	clock := newSweepClock()
+	store := sweepStore(t, fixture, clock)
+	a, b := sweepPut(t, store, "referenced original A"), sweepPut(t, store, "unreferenced original B")
+	written := clock.get()
+	clock.add(47 * time.Hour)
+	c := sweepPut(t, store, "unreferenced but fresh original C")
+	clock.add(time.Hour)
+	refs := newSweepRefs(a)
+
+	// A day without a write releases only B: A is referenced, C is fresh.
+	if got := sweepPass(t, store, refs); got != (OriginalSweep{Examined: 3, Released: 1}) {
+		t.Errorf("first pass %+v", got)
+	}
+	for digest, want := range map[[32]byte]string{a: "originals", b: "released", c: "originals"} {
+		if got := sweepArea(t, fixture.root, digest); got != want {
+			t.Errorf("after the first pass an original is in %q, want %q", got, want)
+		}
+	}
+	if got := sweepModified(t, fixture.root, storeReleasedDir, b); !got.Equal(clock.get()) {
+		t.Errorf("the release did not mark the grace period: %v", got)
+	}
+	sweepAccounting(t, fixture.root, store)
+
+	// A read finds the released original and claims it like a put.
+	object, err := store.OpenOriginal(context.Background(), b, true)
+	if err != nil || string(storeRead(t, object)) != "unreferenced original B" {
+		t.Fatal("read a released original", err)
+	}
+	if got := sweepArea(t, fixture.root, b); got != "originals" || !sweepModified(t, fixture.root, storeOriginalsDir, b).Equal(clock.get()) {
+		t.Errorf("the read did not move the original back and claim it: %q", got)
+	}
+	if stats := store.Stats(); stats.Restored != 1 || stats.Released != 1 {
+		t.Errorf("after the read %+v", stats)
+	}
+
+	// The claim restarts the day: 23 hours later only C, now old, is released.
+	clock.add(23 * time.Hour)
+	if got := sweepPass(t, store, refs); got.Released != 1 || sweepArea(t, fixture.root, c) != "released" || sweepArea(t, fixture.root, b) != "originals" {
+		t.Errorf("pass 23 hours after the read %+v", got)
+	}
+	// Two hours later B is released again; C waits in released/.
+	clock.add(2 * time.Hour)
+	if got := sweepPass(t, store, refs); got.Released != 1 || got.Reclaimed != 0 || sweepArea(t, fixture.root, b) != "released" || sweepArea(t, fixture.root, c) != "released" {
+		t.Errorf("pass 25 hours after the read %+v", got)
+	}
+
+	// A week later B is referenced again, for example by a restored database:
+	// it moves back, while C, still unreferenced, is deleted.
+	clock.add(8 * 24 * time.Hour)
+	refs.set(b, true)
+	if got := sweepPass(t, store, refs); got.Restored != 1 || got.Reclaimed != 1 || got.Released != 0 {
+		t.Errorf("pass with B referenced again %+v", got)
+	}
+	if sweepArea(t, fixture.root, b) != "originals" || sweepArea(t, fixture.root, c) != "" {
+		t.Errorf("after the reference came back B is in %q, C in %q", sweepArea(t, fixture.root, b), sweepArea(t, fixture.root, c))
+	}
+	sweepAccounting(t, fixture.root, store)
+
+	// Without the reference B goes through both phases again.
+	refs.set(b, false)
+	clock.add(25 * time.Hour)
+	if got := sweepPass(t, store, refs); got.Released != 1 || sweepArea(t, fixture.root, b) != "released" {
+		t.Errorf("release after the reference went %+v", got)
+	}
+	clock.add(6 * 24 * time.Hour)
+	if got := sweepPass(t, store, refs); got.Reclaimed != 0 || sweepArea(t, fixture.root, b) != "released" {
+		t.Errorf("an original was deleted before a week in released/ %+v", got)
+	}
+	clock.add(24 * time.Hour)
+	if got := sweepPass(t, store, refs); got.Reclaimed != 1 || sweepArea(t, fixture.root, b) != "" {
+		t.Errorf("reclaim after a week in released/ %+v", got)
+	}
+	if _, err := store.OpenOriginal(context.Background(), b, true); !errors.Is(err, domain.ErrNotFound) {
+		t.Error("a reclaimed original opened", err)
+	}
+
+	// The referenced original was never moved or stamped.
+	if sweepArea(t, fixture.root, a) != "originals" || !sweepModified(t, fixture.root, storeOriginalsDir, a).Equal(written) {
+		t.Error("the sweep touched a referenced original")
+	}
+	if stats := store.Stats(); stats.Released != 4 || stats.Restored != 2 || stats.Reclaimed != 2 || stats.OriginalEntries != 1 ||
+		stats.OriginalBytes != int64(len("referenced original A")) || stats.RemoveErrors != 0 || stats.Corrupt != 0 {
+		t.Errorf("final store stats %+v", stats)
+	}
+	sweepAccounting(t, fixture.root, store)
+	if files := storeFiles(t, filepath.Join(fixture.root, storeReleasedDir)); len(files) != 0 {
+		t.Error("files left in released/", files)
+	}
+}
+
+// The deletion is the only irreversible step, so it asks the database once
+// more under the digest's key lock: a row committed after the batch query
+// (a database restore writes rows without a put) moves the original back.
+// A failed query ends the pass and deletes nothing.
+func TestStoreSweepRechecksReferencesBeforeReclaiming(t *testing.T) {
+	fixture := newStoreFixture(t)
+	clock := newSweepClock()
+	store := sweepStore(t, fixture, clock)
+	d := sweepPut(t, store, "original referenced again at the last moment")
+	refs := newSweepRefs()
+	clock.add(25 * time.Hour)
+	if got := sweepPass(t, store, refs); got.Released != 1 {
+		t.Fatalf("release %+v", got)
+	}
+	clock.add(8 * 24 * time.Hour)
+
+	refs.fail = errors.New("database unavailable")
+	if _, err := SweepOriginals(context.Background(), store, refs, originalReleaseAge, originalReclaimAge); err == nil || sweepArea(t, fixture.root, d) != "released" {
+		t.Fatal("a failed reference query did not end the pass with the file kept", err)
+	}
+	refs.fail = nil
+
+	// Nothing below originals/ is old, so the first query is the batch of
+	// released/ and the second the check before the deletion.
+	recheck := 0
+	refs.setHook(func(call int, candidates [][32]byte) {
+		if call == 2 && slices.Equal(candidates, [][32]byte{d}) {
+			recheck++
+			refs.set(d, true)
+		}
+	})
+	if got := sweepPass(t, store, refs); got.Reclaimed != 0 || got.Restored != 1 || recheck != 1 {
+		t.Errorf("pass with a reference committed before the deletion %+v (recheck %d)", got, recheck)
+	}
+	if got := sweepArea(t, fixture.root, d); got != "originals" {
+		t.Errorf("the original referenced at the last moment is in %q", got)
+	}
+	sweepAccounting(t, fixture.root, store)
+}
+
+// A put claims an original under the same key lock the release takes: a put
+// between the reference query and the move refreshes the mtime, so the
+// original stays below originals/ although the query found no row (its row is
+// not committed yet). Racing a put against the release in either order ends
+// with the original below originals/ and no released copy.
+func TestStoreSweepNeverReleasesAConcurrentlyClaimedOriginal(t *testing.T) {
+	fixture := newStoreFixture(t)
+	clock := newSweepClock()
+	store := sweepStore(t, fixture, clock)
+	claimed, control := "original claimed by a new upload", "original nobody claims"
+	x, y := sweepPut(t, store, claimed), sweepPut(t, store, control)
+	clock.add(48 * time.Hour)
+	refs := newSweepRefs()
+	refs.setHook(func(_ int, candidates [][32]byte) {
+		if !slices.Contains(candidates, x) {
+			return
+		}
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := store.PutOriginal(context.Background(), strings.NewReader(claimed), 1<<20)
+			done <- err
+		}()
+		if err := <-done; err != nil {
+			t.Error("claiming put", err)
+		}
+	})
+	if got := sweepPass(t, store, refs); got.Released != 1 {
+		t.Errorf("pass with a claiming put %+v", got)
+	}
+	if sweepArea(t, fixture.root, x) != "originals" || sweepArea(t, fixture.root, y) != "released" {
+		t.Errorf("claimed original in %q, unclaimed one in %q", sweepArea(t, fixture.root, x), sweepArea(t, fixture.root, y))
+	}
+
+	// Truly concurrent: the put races the move for the key lock.
+	for round := range 20 {
+		content := "racing original " + strings.Repeat("x", round)
+		digest := sweepPut(t, store, content)
+		clock.add(48 * time.Hour)
+		var wg sync.WaitGroup
+		refs.setHook(func(_ int, candidates [][32]byte) {
+			if !slices.Contains(candidates, digest) {
+				return
+			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if _, _, err := store.PutOriginal(context.Background(), strings.NewReader(content), 1<<20); err != nil {
+					t.Error("racing put", err)
+				}
+			}()
+		})
+		sweepPass(t, store, refs)
+		wg.Wait()
+		if got := sweepArea(t, fixture.root, digest); got != "originals" {
+			t.Fatalf("round %d: a claimed original ended in %q", round, got)
+		}
+	}
+	refs.setHook(nil)
+	sweepAccounting(t, fixture.root, store)
+}
+
+// The reclamation job is a valid per-instance background task on the I/O
+// budget, and one run is one pass whose outcome reaches the report.
+func TestOriginalSweepTaskIsAValidPerInstanceBackgroundTask(t *testing.T) {
+	source, scratch := imageSourceFixture(t)
+	refs := newSweepRefs()
+	if _, err := (*Processor)(nil).OriginalSweepTask(refs, nil); !errors.Is(err, domain.ErrInvalid) {
+		t.Error("task without a processor", err)
+	}
+	if _, err := processorTestNew(t, processorTestOptions(scratch)).OriginalSweepTask(refs, nil); !errors.Is(err, domain.ErrInvalid) {
+		t.Error("task without a store", err)
+	}
+	store, root := assetTestStore(t, source, 16<<20)
+	options := processorTestOptions(scratch)
+	options.Store = store
+	processor := processorTestNew(t, options)
+	if _, err := processor.OriginalSweepTask(nil, nil); !errors.Is(err, domain.ErrInvalid) {
+		t.Error("task without references", err)
+	}
+	var reports []OriginalSweep
+	var reported []error
+	task, err := processor.OriginalSweepTask(refs, func(ctx context.Context, sweep OriginalSweep, err error) {
+		if ctx == nil {
+			t.Error("report without the run context")
+		}
+		reports, reported = append(reports, sweep), append(reported, err)
+	})
+	if err != nil || task.Validate() != nil {
+		t.Fatal("sweep task", err)
+	}
+	if task.Kind != domain.JobImageOriginalSweep || task.Cluster || domain.BackgroundJobClusterWide(task.Kind) || task.Class != app.WorkIO ||
+		task.Interval != 6*time.Hour || task.IdleWait || task.Wake != nil || task.StopGrace != 0 {
+		t.Errorf("sweep task shape %+v", task)
+	}
+	digest := sweepPut(t, store, "an orphan original from a failed upload")
+	name := hex.EncodeToString(digest[:])
+	old := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(filepath.Join(root, "originals", name[:2], name), old, old); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if again, err := task.Run(ctx, ctx); again || err != nil {
+		t.Fatal("sweep run", again, err)
+	}
+	if len(reports) != 1 || reports[0].Released != 1 || reported[0] != nil || sweepArea(t, root, digest) != "released" {
+		t.Errorf("one run is one pass: %+v %v, original in %q", reports, reported, sweepArea(t, root, digest))
+	}
+	refs.fail = domain.ErrDatabase
+	if _, err := task.Run(ctx, ctx); !errors.Is(err, domain.ErrDatabase) || len(reported) != 2 || !errors.Is(reported[1], domain.ErrDatabase) {
+		t.Errorf("a failed pass: %v, reported %v", err, reported)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := task.Run(cancelled, cancelled); !errors.Is(err, context.Canceled) {
+		t.Errorf("a cancelled run: %v", err)
+	}
+	if _, err := SweepOriginals(ctx, store, refs, 0, time.Hour); !errors.Is(err, domain.ErrInvalid) {
+		t.Error("a pass without a release age", err)
+	}
+}
+
+// sweepMoveToReleased moves an original into released/ the way phase one
+// does, without the sweep.
+func sweepMoveToReleased(t *testing.T, root string, digest [32]byte) {
+	t.Helper()
+	from, to := filepath.Join(root, storeOriginalName(storeOriginalsDir, digest)), filepath.Join(root, storeOriginalName(storeReleasedDir, digest))
+	if err := os.MkdirAll(filepath.Dir(to), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(from, to); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A released original is still stored: HasOriginal sees it, a read serves it
+// and moves it back, and a put of the same bytes stores them below
+// originals/ and drops the released copy, so no duplicate is left.
+func TestStoreReadsAndPutsClaimReleasedOriginals(t *testing.T) {
+	fixture := newStoreFixture(t)
+	clock := newSweepClock()
+	store := sweepStore(t, fixture, clock)
+	read, put := "released original a request reads", "released original uploaded again"
+	r, p := sweepPut(t, store, read), sweepPut(t, store, put)
+	sweepMoveToReleased(t, fixture.root, r)
+	sweepMoveToReleased(t, fixture.root, p)
+	clock.add(time.Hour)
+	if !store.HasOriginal(r) || !store.HasOriginal(p) {
+		t.Error("a released original is not reported as stored")
+	}
+	object, err := store.OpenOriginal(context.Background(), r, true)
+	if err != nil || string(storeRead(t, object)) != read {
+		t.Fatal("read a released original", err)
+	}
+	if got := sweepArea(t, fixture.root, r); got != "originals" || !sweepModified(t, fixture.root, storeOriginalsDir, r).Equal(clock.get()) {
+		t.Errorf("the read left the original in %q or did not claim it", got)
+	}
+	if again, _, err := store.PutOriginal(context.Background(), strings.NewReader(put), 1<<20); err != nil || again != p {
+		t.Fatal("put a released original again", err)
+	}
+	if got := sweepArea(t, fixture.root, p); got != "originals" || !sweepModified(t, fixture.root, storeOriginalsDir, p).Equal(clock.get()) {
+		t.Errorf("the put left the original in %q or did not claim it", got)
+	}
+	if stats := store.Stats(); stats.Restored != 1 || stats.OriginalEntries != 2 || stats.OriginalMisses != 0 || stats.OriginalHits != 1 {
+		t.Errorf("store after the claims %+v", stats)
+	}
+	sweepAccounting(t, fixture.root, store)
+	// A put of bytes whose released copy is a duplicate of the name below
+	// originals/ drops that copy too.
+	duplicate := filepath.Join(fixture.root, storeOriginalName(storeReleasedDir, r))
+	if err := os.WriteFile(duplicate, []byte(read), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	reopened := sweepStore(t, fixture, clock)
+	sweepPut(t, reopened, read)
+	if got := sweepArea(t, fixture.root, r); got != "originals" {
+		t.Errorf("a deduplicated put kept the released duplicate: %q", got)
+	}
+	sweepAccounting(t, fixture.root, reopened)
+	if _, err := reopened.OpenOriginal(context.Background(), sha256.Sum256([]byte("never stored")), true); !errors.Is(err, domain.ErrNotFound) {
+		t.Error("an original in neither area opened", err)
+	}
+}
+
+// Names the store did not write are never replaced, and duplicates keep the
+// accounting exact: a release replaces an older released copy of the same
+// bytes, a directory in the way of a move keeps the original where it is,
+// and a released copy whose length differs from the one below originals/ is
+// kept, since only a verified read tells which of the two is damaged.
+func TestStoreSweepKeepsForeignNamesAndDuplicatesExact(t *testing.T) {
+	fixture := newStoreFixture(t)
+	clock := newSweepClock()
+	store := sweepStore(t, fixture, clock)
+	duplicated, blocked := "original with a stale released copy", "original whose released name is taken"
+	d, b := sweepPut(t, store, duplicated), sweepPut(t, store, blocked)
+	if err := store.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// Left by a crash between a put and the removal of its released copy,
+	// and by an operator.
+	for digest, content := range map[[32]byte]string{d: duplicated} {
+		path := filepath.Join(fixture.root, storeOriginalName(storeReleasedDir, digest))
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	taken := filepath.Join(fixture.root, storeOriginalName(storeReleasedDir, b))
+	if err := os.MkdirAll(taken, 0700); err != nil {
+		t.Fatal(err)
+	}
+	store = sweepStore(t, fixture, clock)
+	sweepAccounting(t, fixture.root, store)
+	clock.add(48 * time.Hour)
+	refs := newSweepRefs()
+	if got := sweepPass(t, store, refs); got.Released != 1 {
+		t.Errorf("pass over a duplicate and a taken name %+v", got)
+	}
+	if sweepArea(t, fixture.root, d) != "released" || sweepArea(t, fixture.root, b) != "originals" {
+		t.Errorf("the duplicate is in %q, the blocked original in %q", sweepArea(t, fixture.root, d), sweepArea(t, fixture.root, b))
+	}
+	if info, err := os.Lstat(taken); err != nil || !info.IsDir() {
+		t.Error("the foreign name in released/ changed", err)
+	}
+	sweepAccounting(t, fixture.root, store)
+
+	// A released copy of another length is kept when the original comes back.
+	stale := filepath.Join(fixture.root, storeOriginalName(storeReleasedDir, d))
+	if err := os.Rename(stale, filepath.Join(fixture.root, storeOriginalName(storeOriginalsDir, d))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stale, []byte("damaged"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	store = sweepStore(t, fixture, clock)
+	refs.set(d, true)
+	if got := sweepPass(t, store, refs); got.Restored != 0 || sweepArea(t, fixture.root, d) != "both" {
+		t.Errorf("a released copy of another length was dropped or moved %+v, %q", got, sweepArea(t, fixture.root, d))
+	}
+	object, err := store.OpenOriginal(context.Background(), d, true)
+	if err != nil || string(storeRead(t, object)) != duplicated {
+		t.Fatal("the original below originals/ after the pass", err)
+	}
+	sweepAccounting(t, fixture.root, store)
+}

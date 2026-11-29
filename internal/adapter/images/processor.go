@@ -207,7 +207,8 @@ func (p *Processor) StoreStats() (stats StoreStats, ok bool) {
 // processor runs without one. Embedded cover and chapter image extraction
 // (G40.4, G40.1) write the originals they copy out of media files there; the
 // processor renders them like fetched images. Those originals are the only
-// copy: the store never evicts them.
+// copy: the store never evicts them, and reclaims one only after no
+// store-backed row has referenced it for the grace period (OriginalSweepTask).
 func (p *Processor) OriginalStore() *Store {
 	if p == nil {
 		return nil

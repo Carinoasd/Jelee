@@ -65,6 +65,20 @@ func ValidItemImageSourceKind(value string) bool {
 		value == ImageSourceUpload
 }
 
+// ImageOriginalReferenceLimit bounds one reference query of the image
+// store's reclamation (G40.5).
+const ImageOriginalReferenceLimit = 1000
+
+// ItemImageStoreBacked reports whether a row's bytes come from the image
+// store: every row except a local or NFO row that names a library file,
+// which is read in place and never copied into the store. Only store-backed
+// rows keep a stored original from being reclaimed. The SQL predicate
+// itemImageStoreBacked (internal/adapter/postgres) mirrors it; keep both in
+// step.
+func ItemImageStoreBacked(sourceKind string, hasRoot bool) bool {
+	return !hasRoot || sourceKind != ImageSourceLocal && sourceKind != ImageSourceNFO
+}
+
 // ItemImageSourcePriority is the G40.10 rank; lower wins after the lock.
 func ItemImageSourcePriority(kind string) int {
 	switch kind {
@@ -214,7 +228,9 @@ type ItemImageIngestPage struct {
 // Image is the written row (zero after a deletion), Removed the rows a
 // deletion dropped. Released lists the content digests that no item_images
 // row references any more: their Jelee-generated variants may be cleared.
-// Originals, and every file in a library, are never removed.
+// The change itself never removes an original or any library file; an
+// original that no store-backed row references is reclaimed only by the
+// image store's reference-driven pass, after a grace period.
 type ItemImageChange struct {
 	Image    ItemImage
 	Created  bool

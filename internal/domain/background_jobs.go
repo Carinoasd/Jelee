@@ -25,6 +25,10 @@ const (
 	// service, so one source is recognized across all instances at a time;
 	// each run takes one queued source and releases the lock afterwards.
 	JobSubtitleOCR = "subtitle_ocr"
+	// JobImageOriginalSweep releases and reclaims the originals of this
+	// instance's image store that no store-backed item_images row references
+	// (G40.5). Per instance: every instance owns its store directory.
+	JobImageOriginalSweep = "image_original_sweep"
 )
 
 // BackgroundJobPriority is the priority dimension of every background job.
@@ -40,12 +44,12 @@ const (
 )
 
 // BackgroundJobKindCount is the number of background kinds.
-const BackgroundJobKindCount = 4
+const BackgroundJobKindCount = 5
 
-// BackgroundJobKinds lists the background kinds in a stable order; metric
-// snapshots keep this order.
+// BackgroundJobKinds lists the background kinds in a stable, sorted order;
+// metric snapshots keep this order.
 func BackgroundJobKinds() [BackgroundJobKindCount]string {
-	return [BackgroundJobKindCount]string{JobPlaybackProgressFlush, JobSubtitleOCR, JobWatchStatsAggregation, JobWebhookDelivery}
+	return [BackgroundJobKindCount]string{JobImageOriginalSweep, JobPlaybackProgressFlush, JobSubtitleOCR, JobWatchStatsAggregation, JobWebhookDelivery}
 }
 
 // BackgroundRunOutcomes lists the run outcomes in a stable order.

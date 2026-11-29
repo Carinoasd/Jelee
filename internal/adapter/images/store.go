@@ -44,12 +44,14 @@ import (
 // The two classes have opposite semantics. An original is the only copy of
 // an upload, a fetched remote image, an embedded cover or a chapter image;
 // library files are read in place and never copied here. No bound, restart
-// or failed read ever deletes an original. Originals are found by name, not
-// through an index, so no entry bound applies to them and an index miss can
-// never pose as absence; their byte limit is a soft limit that is only
-// reported. A variant is derived data that a miss rebuilds: a bounded
-// in-memory LRU (bytes and MaxEntries) evicts variants, and their recency
-// persists as file mtime.
+// or failed read ever deletes an original: only the reference-driven
+// reclamation does (original_sweep.go), once no store-backed item_images row
+// has referenced the original for a grace period in released/. Originals are
+// found by name, not through an index, so no entry bound applies to them and
+// an index miss can never pose as absence; their byte limit is a soft limit
+// that is only reported. A variant is derived data that a miss rebuilds: a
+// bounded in-memory LRU (bytes and MaxEntries) evicts variants, and their
+// recency persists as file mtime.
 //
 // Directories are flushed into their parent when created, and every original
 // name is flushed before its put returns, so a successful put survives a
@@ -161,7 +163,8 @@ type storeKeyLock struct {
 // Originals are looked up by name; the variant index is authoritative for
 // variant lookups; the filesystem is authoritative for content. All writes
 // stage privately, fsync and rename atomically, so readers only open complete
-// files. It only removes names it generates, and never an original.
+// files. It only removes names it generates, and an original only through
+// the reference-driven reclamation (SweepOriginals).
 type Store struct {
 	root *os.Root
 	path string
@@ -206,6 +209,8 @@ type Store struct {
 	hits, misses                              [2]atomic.Uint64
 	evictions, corrupt, deduplicated, cleared atomic.Uint64
 	removeErrors, foreign                     atomic.Uint64
+	// Reference-driven reclamation of originals (original_sweep.go).
+	released, restored, reclaimed atomic.Uint64
 }
 
 // OpenStore validates the root like imageTempRoot, counts the originals and
@@ -402,6 +407,7 @@ func (s *Store) Stats() StoreStats {
 	result.VariantHits, result.VariantMisses = s.hits[storeVariants].Load(), s.misses[storeVariants].Load()
 	result.Evictions, result.Corrupt, result.Deduplicated = s.evictions.Load(), s.corrupt.Load(), s.deduplicated.Load()
 	result.Cleared, result.RemoveErrors, result.Foreign = s.cleared.Load(), s.removeErrors.Load(), s.foreign.Load()
+	result.Released, result.Restored, result.Reclaimed = s.released.Load(), s.restored.Load(), s.reclaimed.Load()
 	return result
 }
 
@@ -490,7 +496,10 @@ func (s *Store) PutOriginal(ctx context.Context, input io.Reader, limit int64) (
 // file already there. It runs under the digest's key lock, which serializes
 // every writer and mover of one original; readers need no lock, since a name
 // only ever appears complete and is only ever moved away, never rewritten.
-// Originals have no generation, so the tree lock is not involved.
+// Originals have no generation, so the tree lock is not involved. Either way
+// the mtime records the write, which is the claim the reclamation of
+// unreferenced originals honours (original_sweep.go), and a copy left in
+// released/ is dropped once the name below originals/ is durable.
 func (s *Store) commitOriginal(ctx context.Context, staged *storeStaged) error {
 	unlock, err := s.lockKey(ctx, storeKey{class: storeOriginals, source: staged.digest})
 	if err != nil {
@@ -511,6 +520,7 @@ func (s *Store) commitOriginal(ctx context.Context, staged *storeStaged) error {
 			return domain.ErrImageUnavailable
 		}
 		s.deduplicated.Add(1)
+		s.dropReleasedLocked(staged.digest, info.Size())
 		return nil
 	case err == nil && !info.Mode().IsRegular():
 		// Never replace something the store did not write.
@@ -544,6 +554,7 @@ func (s *Store) commitOriginal(ctx context.Context, staged *storeStaged) error {
 	if err := s.syncOriginalName(bucket); err != nil {
 		return domain.ErrImageUnavailable
 	}
+	s.dropReleasedLocked(staged.digest, staged.size)
 	return nil
 }
 
@@ -567,15 +578,15 @@ func (s *Store) quarantine(digest [32]byte, name string, info fs.FileInfo) error
 }
 
 // quarantineOpened sets aside an original that failed verification, but only
-// while its name still is the file that was opened: a put of the same digest
-// may have replaced it meanwhile.
-func (s *Store) quarantineOpened(digest [32]byte, opened fs.FileInfo) {
+// while name, below originals/ or released/, still is the file that was
+// opened: a put of the same digest may have replaced it, or a move may have
+// taken it away, meanwhile.
+func (s *Store) quarantineOpened(digest [32]byte, name string, opened fs.FileInfo) {
 	unlock, err := s.lockKey(context.Background(), storeKey{class: storeOriginals, source: digest})
 	if err != nil {
 		return
 	}
 	defer unlock()
-	name := storeOriginalName(storeOriginalsDir, digest)
 	current, err := s.root.Lstat(name)
 	if err != nil || !current.Mode().IsRegular() || !os.SameFile(current, opened) {
 		return
@@ -627,15 +638,20 @@ func (s *Store) PutVariant(ctx context.Context, source, variant [32]byte, input 
 	return staged.payload, nil
 }
 
-// HasOriginal reports whether an original is stored under its digest. It
-// does not open or verify the file; OpenOriginal does.
+// HasOriginal reports whether an original is stored under its digest, below
+// originals/ or, released and not yet reclaimed, below released/, where an
+// open finds it too. It does not open or verify the file; OpenOriginal does.
 func (s *Store) HasOriginal(digest [32]byte) bool {
 	if s == nil || s.enter() != nil {
 		return false
 	}
 	defer s.leave()
-	info, err := s.root.Lstat(storeOriginalName(storeOriginalsDir, digest))
-	return err == nil && info.Mode().IsRegular()
+	for _, area := range []string{storeOriginalsDir, storeReleasedDir} {
+		if info, err := s.root.Lstat(storeOriginalName(area, digest)); err == nil && info.Mode().IsRegular() {
+			return true
+		}
+	}
+	return false
 }
 
 // OriginalUsage reports the irreplaceable part of the store for the startup
@@ -1004,12 +1020,13 @@ func (o *StoreObject) Close() error {
 }
 
 // OpenOriginal opens an original by its name; there is no index to consult.
-// It always checks the file type and size bounds; verify also rehashes the
-// content, as every caller that decodes the bytes asks. A missing original is
-// ErrNotFound, and so is content that does not match its digest, which is
-// quarantined. Any other failure, a read error included, is
-// ErrImageUnavailable and leaves the file untouched: a flaky disk must never
-// destroy the only copy.
+// An original the reclamation released is still found: the read moves it
+// back below originals/ (rescueOriginal). It always checks the file type
+// and size bounds; verify also rehashes the content, as every caller that
+// decodes the bytes asks. A missing original is ErrNotFound, and so is
+// content that does not match its digest, which is quarantined. Any other
+// failure, a read error included, is ErrImageUnavailable and leaves the file
+// untouched: a flaky disk must never destroy the only copy.
 func (s *Store) OpenOriginal(ctx context.Context, digest [32]byte, verify bool) (object *StoreObject, resultErr error) {
 	if s == nil || ctx == nil {
 		return nil, domain.ErrInvalid
@@ -1028,7 +1045,14 @@ func (s *Store) OpenOriginal(ctx context.Context, digest [32]byte, verify bool) 
 	}()
 	// os.Root opens with FILE_SHARE_DELETE on Windows, so holding this handle
 	// never blocks moving the name away.
-	file, err := s.openName(storeOriginalName(storeOriginalsDir, digest))
+	name := storeOriginalName(storeOriginalsDir, digest)
+	file, err := s.openName(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		file, name, err = s.rescueOriginal(ctx, digest)
+		if ctxErr := ctx.Err(); err != nil && ctxErr != nil {
+			return nil, ctxErr
+		}
+	}
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, domain.ErrNotFound
 	}
@@ -1052,7 +1076,7 @@ func (s *Store) OpenOriginal(ctx context.Context, digest [32]byte, verify bool) 
 				return nil, domain.ErrImageUnavailable
 			}
 			s.corrupt.Add(1)
-			s.quarantineOpened(digest, opened) //nolint:contextcheck // setting a corrupt original aside must not be skipped when the request ends
+			s.quarantineOpened(digest, name, opened) //nolint:contextcheck // setting a corrupt original aside must not be skipped when the request ends
 			return nil, domain.ErrNotFound
 		}
 	}

@@ -23,8 +23,10 @@ type assetBinding struct {
 
 // itemImageFile reports whether a row is read from a library file. Embedded
 // rows name the media file, not an image; they are served from the store.
+// It is the negation of domain.ItemImageStoreBacked, which also decides
+// which rows keep a stored original from being reclaimed.
 func itemImageFile(value domain.ItemImage) bool {
-	return value.RootID != "" && (value.SourceKind == domain.ImageSourceLocal || value.SourceKind == domain.ImageSourceNFO)
+	return !domain.ItemImageStoreBacked(value.SourceKind, value.RootID != "")
 }
 
 func validItemImageFile(value domain.ItemImage) bool {

@@ -60,6 +60,18 @@ type ImageVariantIndex interface {
 	DeleteImageVariant(context.Context, domain.ImageVariant) (bool, error)
 }
 
+// ImageOriginalReferences reports which stored originals no store-backed
+// item_images row references (G40.5, domain.ItemImageStoreBacked): the only
+// originals the image store may release and, after a grace period, delete.
+// Like the variant index it is internal bookkeeping keyed by content digest
+// and takes no actor.
+type ImageOriginalReferences interface {
+	// UnreferencedImageOriginals returns the distinct candidates no
+	// store-backed row references, in ascending order. More than
+	// domain.ImageOriginalReferenceLimit candidates are ErrInvalid.
+	UnreferencedImageOriginals(ctx context.Context, candidates [][32]byte) ([][32]byte, error)
+}
+
 type ImageResult struct {
 	// Body exposes an independent reader over immutable encoded bytes. Close
 	// is mandatory, including HEAD and 304, and releases processing admission.
