@@ -54,12 +54,12 @@ func (r *jitRecorder) take() []jitRun {
 
 // tracedStore opens a second store on the schema of s whose statements r
 // records.
-func tracedStore(t *testing.T, ctx context.Context, s *Store, r *jitRecorder) *Store {
+func tracedStore(t *testing.T, s *Store, r *jitRecorder) *Store {
 	t.Helper()
 	cfg := s.Pool.Config()
 	cfg.ConnConfig.Tracer = r
 	cfg.MaxConns = 2
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	pool, err := pgxpool.NewWithConfig(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +114,7 @@ func TestReadWithoutJITTurnsJITOff(t *testing.T) {
 func TestBrowseReadsRunWithoutJIT(t *testing.T) {
 	f := newCatalogDetailsFixture(t)
 	recorder := &jitRecorder{off: map[*pgx.Conn]bool{}}
-	traced := tracedStore(t, f.ctx, f.s, recorder)
+	traced := tracedStore(t, f.s, recorder)
 	user := f.viewerA.UserID
 	for _, tc := range []struct {
 		name string
