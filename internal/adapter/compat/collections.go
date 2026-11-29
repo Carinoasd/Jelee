@@ -411,17 +411,30 @@ func (rt *router) containerChildren(w http.ResponseWriter, r *http.Request, prin
 }
 
 // writeMembers answers one page of members with user data and image tags.
+// A member carries the list data of the collection service (title, kind,
+// parent); a season or episode also carries its numbers, series and season
+// (memberShows), which upstream sends whatever Fields asks for.
 func (rt *router) writeMembers(w http.ResponseWriter, r *http.Request, userID string, members []member, req itemsRequest) {
 	result := queryResult{Items: []baseItemDto{}, TotalRecordCount: len(members), StartIndex: req.offset}
+	// StartIndex and Limit are bounded by parseListOptions.
+	page := members[min(req.offset, len(members)):min(req.offset+req.limit, len(members))]
+	shows, err := rt.memberShows(r.Context(), userID, page)
+	if err != nil {
+		rt.writeLibraryError(w, err)
+		return
+	}
 	var ids []string
 	var items []bool
-	for i := req.offset; i < len(members) && i < req.offset+req.limit; i++ {
-		m := members[i]
-		parent := m.item.ParentID
-		if parent == "" {
-			parent = m.item.LibraryID
+	for _, m := range page {
+		item := domain.BrowseItem{ID: m.item.ID, LibraryID: m.item.LibraryID, ParentID: m.item.ParentID, Kind: m.item.Kind, Title: m.item.Title}
+		if item.ParentID == "" {
+			item.ParentID = item.LibraryID
 		}
-		dto, err := rt.itemDto(domain.BrowseItem{ID: m.item.ID, LibraryID: m.item.LibraryID, ParentID: parent, Kind: m.item.Kind, Title: m.item.Title}, req.fields)
+		if show, ok := shows[item.ID]; ok {
+			item.Index, item.IndexEnd, item.ParentIndex = show.Index, show.IndexEnd, show.ParentIndex
+			item.SeriesID, item.SeriesTitle, item.SeasonID, item.SeasonTitle = show.SeriesID, show.SeriesTitle, show.SeasonID, show.SeasonTitle
+		}
+		dto, err := rt.itemDto(item, req.fields)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError)
 			return
@@ -441,6 +454,35 @@ func (rt *router) writeMembers(w http.ResponseWriter, r *http.Request, userID st
 		return
 	}
 	writeJSON(w, result)
+}
+
+// memberShows reads the seasons and episodes among one page of members
+// through the browse model in one statement for userID (BrowseQuery.IDs),
+// bound to the reader by the unified filter like every catalog read: their
+// numbers, and the series and season the reader can see. A member it does
+// not return, hidden since its container was read, keeps its list data.
+func (rt *router) memberShows(ctx context.Context, userID string, page []member) (map[string]domain.BrowseItem, error) {
+	var ids []string
+	seen := make(map[string]bool, len(page))
+	for _, m := range page {
+		if (m.item.Kind == "Season" || m.item.Kind == "Episode") && !seen[m.item.ID] {
+			seen[m.item.ID] = true
+			ids = append(ids, m.item.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	// A page holds at most itemsPageMax (domain.BrowseLimitMax) members.
+	read, err := rt.opts.Library.Catalog.Browse(ctx, userID, domain.BrowseQuery{Scope: domain.BrowseAll, Kinds: []string{"Season", "Episode"}, IDs: ids, Limit: len(ids)})
+	if err != nil {
+		return nil, err
+	}
+	shows := make(map[string]domain.BrowseItem, len(read.Items))
+	for _, item := range read.Items {
+		shows[item.ID] = item
+	}
+	return shows, nil
 }
 
 // decorate attaches user data and image tags to the catalog items among

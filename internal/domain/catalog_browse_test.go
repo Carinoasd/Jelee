@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -37,6 +38,36 @@ func TestValidBrowseQuery(t *testing.T) {
 		q := good
 		q.Sort = append([]BrowseSort(nil), good.Sort...)
 		change(&q)
+		if ValidBrowseQuery(q) {
+			t.Errorf("%s accepted", name)
+		}
+	}
+}
+
+// A listing of known items (IDs) reads at most BrowseLimitMax well-formed
+// identifiers of the whole catalog, never below a parent.
+func TestValidBrowseQueryIDs(t *testing.T) {
+	const a, b = "12345678-1234-4234-8234-123456789abc", "22345678-1234-4234-8234-123456789abc"
+	ids := make([]string, BrowseLimitMax)
+	for i := range ids {
+		ids[i] = fmt.Sprintf("12345678-1234-4234-8234-%012x", i)
+	}
+	for name, q := range map[string]BrowseQuery{
+		"two":     {IDs: []string{a, b}, Kinds: []string{"Season", "Episode"}, Limit: 2},
+		"maximum": {IDs: ids, Limit: BrowseLimitMax},
+	} {
+		if !ValidBrowseQuery(q) {
+			t.Errorf("%s refused", name)
+		}
+	}
+	for name, q := range map[string]BrowseQuery{
+		"too many":    {IDs: append(append([]string(nil), ids...), b), Limit: BrowseLimitMax},
+		"malformed":   {IDs: []string{a, strings.ToUpper(b)}, Limit: 2},
+		"garbage":     {IDs: []string{"x' OR true"}, Limit: 1},
+		"empty":       {IDs: []string{""}, Limit: 1},
+		"with parent": {Scope: BrowseParent, ParentID: a, IDs: []string{b}, Limit: 1},
+		"recursive":   {Scope: BrowseParentRecursive, ParentID: a, IDs: []string{b}, Limit: 1},
+	} {
 		if ValidBrowseQuery(q) {
 			t.Errorf("%s accepted", name)
 		}

@@ -94,6 +94,11 @@ type BrowseQuery struct {
 	// (true) or the others (false); series and seasons are never played.
 	// It narrows the listing; it never widens the grants.
 	Played *bool
+	// IDs, when set, keeps only these items (at most BrowseLimitMax, with
+	// Scope BrowseAll): the browse model of items already known, such as
+	// the entries of one playlist page. It narrows the listing; it never
+	// widens the grants.
+	IDs []string
 }
 
 // BrowseItem is one visible item or, from a detail lookup, one visible
@@ -167,6 +172,14 @@ func ValidBrowseQuery(q BrowseQuery) bool {
 	}
 	if !optionalID(q.LibraryID) || !validBrowsePage(q.Offset, q.Limit) {
 		return false
+	}
+	if len(q.IDs) > BrowseLimitMax || len(q.IDs) > 0 && q.Scope != BrowseAll {
+		return false
+	}
+	for _, id := range q.IDs {
+		if !ValidID(id) {
+			return false
+		}
 	}
 	if len(q.Kinds) > len(browseKinds) || len(q.Sort) > BrowseSortMax {
 		return false

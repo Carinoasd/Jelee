@@ -172,6 +172,7 @@ var goldenModels = map[string]string{
 	"collections_boxset_detail.json":      "BaseItemDto",
 	"collections_boxset_members.json":     "BaseItemDtoQueryResult",
 	"playlists_items.json":                "BaseItemDtoQueryResult",
+	"playlists_items_episodes.json":       "BaseItemDtoQueryResult",
 	"playlists_detail.json":               "BaseItemDto",
 	"playback_info.json":                  "PlaybackInfoResponse",
 	"playback_info_codec_conditions.json": "PlaybackInfoResponse",

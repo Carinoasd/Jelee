@@ -108,9 +108,11 @@ LIMIT 1`, pgx.NamedArgs{"user": userID, "id": id, "library": domain.BrowseKindLi
 
 // Browse scopes, chosen after the parent was resolved. Children share their
 // parent's library (enforced by item_parent_links), and the library grant is
-// still checked on every returned row.
+// still checked on every returned row. browseScopeIDs lists known items
+// (BrowseQuery.IDs, BrowseAll only) by primary key.
 const (
 	browseScopeAll         = `true`
+	browseScopeIDs         = `i.id=ANY(@ids::uuid[])`
 	browseScopeLibraryTop  = `i.library_id=@parent::uuid AND NOT EXISTS(SELECT 1 FROM item_parent_links l WHERE l.item_id=i.id)`
 	browseScopeLibraryAll  = `i.library_id=@parent::uuid`
 	browseScopeChildren    = `i.id IN (SELECT l.item_id FROM item_parent_links l WHERE l.parent_id=@parent::uuid)`
@@ -206,6 +208,10 @@ func browseItems(ctx context.Context, tx pgx.Tx, userID string, q domain.BrowseQ
 		args["search"] = "%" + escapeLike(q.SearchTerm) + "%"
 	}
 	scope := browseScopeAll
+	if len(q.IDs) > 0 {
+		// ValidBrowseQuery allows IDs with BrowseAll only.
+		scope, args["ids"] = browseScopeIDs, q.IDs
+	}
 	if q.Scope != domain.BrowseAll {
 		var kind string
 		err := tx.QueryRow(ctx, browsePrincipalSQL+`

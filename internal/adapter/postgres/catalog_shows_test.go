@@ -2,6 +2,7 @@ package postgres
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -371,6 +372,39 @@ func TestBrowseShowNumbersPostgres(t *testing.T) {
 	second, err := f.s.GetBrowseItem(f.ctx, f.second, f.e07)
 	if err != nil || showText(second) != fmt.Sprintf("S01E07 index=7 end=- parent=1 season=%s/Season 1 series=%s/Show", f.season1, f.series) {
 		t.Fatalf("another user's view: %s %v", showText(second), err)
+	}
+}
+
+// TestBrowseItemsByIDsPostgres checks the listing of known items (IDs),
+// such as one page of playlist entries: only the named items the reader
+// can see, with the numbering and show members of every listing and the
+// kind filter; a hidden item, one of an ungranted library and a missing
+// one are left out alike, and a repeated identifier lists its item once.
+func TestBrowseItemsByIDsPostgres(t *testing.T) {
+	f := newShowsFixture(t)
+	missing := "00000000-0000-4000-8000-0000000000a1"
+	ids := []string{f.e0304, f.e06, f.hiddenEpisode, f.movieNew, f.season1, missing, f.e0304}
+	listed := func(user string, kinds ...string) (map[string]string, int) {
+		t.Helper()
+		page, err := f.s.BrowseItems(f.ctx, user, domain.BrowseQuery{IDs: ids, Kinds: kinds, Limit: len(ids)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]string{}
+		for _, item := range page.Items {
+			out[item.ID] = showText(item)
+		}
+		return out, page.Total
+	}
+	episode := fmt.Sprintf("S01E03-E04 index=3 end=4 parent=1 season=%s/Season 1 series=%s/Show", f.season1, f.series)
+	season := fmt.Sprintf("Season 1 index=1 end=- parent=- season=/ series=%s/Show", f.series)
+	if got, total := listed(f.viewer, "Season", "Episode"); !maps.Equal(got, map[string]string{f.e0304: episode, f.season1: season}) || total != 2 {
+		t.Fatalf("viewer's seasons and episodes: %v (%d)", got, total)
+	}
+	want := map[string]string{f.e0304: episode, f.season1: season, f.movieNew: "Movie New index=- end=- parent=- season=/ series=/",
+		f.e06: fmt.Sprintf("S01E06 hidden index=6 end=- parent=1 season=%s/Season 1 series=%s/Show", f.season1, f.series)}
+	if got, total := listed(f.second); !maps.Equal(got, want) || total != 4 {
+		t.Fatalf("second user's items: %v (%d)", got, total)
 	}
 }
 

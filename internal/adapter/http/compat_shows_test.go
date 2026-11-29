@@ -131,6 +131,22 @@ func TestCompatShowsPostgres(t *testing.T) {
 	if len(detail) != 1 || detail[0].DateCreated != "2026-02-01T08:30:00.0000000Z" || number(detail[0].IndexNumber) != 2 {
 		t.Fatalf("listed episode: %+v", detail)
 	}
+	// Playlist entries carry the members too, read for the page through
+	// the browse model as B.
+	created := httptest.NewRecorder()
+	handler.ServeHTTP(created, compatUserRequest(http.MethodPost, "/compat/Playlists?name=Binge&ids="+leakWire(second)+","+leakWire(special), "", compatTokenAuth(f.tokenB)))
+	var playlist struct {
+		ID string `json:"Id"`
+	}
+	if created.Code != http.StatusOK || json.Unmarshal(created.Body.Bytes(), &playlist) != nil {
+		t.Fatalf("create playlist: %d %q", created.Code, created.Body.String())
+	}
+	entries := decode("/compat/Playlists/"+playlist.ID+"/Items", f.tokenB)
+	if len(entries) != 2 || entries[0].Name != "Second Zq9" || number(entries[0].IndexNumber) != 2 || number(entries[0].ParentIndexNumber) != 1 || entries[0].SeasonID != season ||
+		entries[0].SeasonName != "Season 1" || entries[0].SeriesID != series || entries[0].SeriesName != "Secret Series Zq9" ||
+		entries[1].Name != "Special Zq9" || number(entries[1].IndexNumber) != 1 || number(entries[1].ParentIndexNumber) != 0 || entries[1].SeasonID != "" || entries[1].SeriesID != series {
+		t.Fatalf("playlist entries: %+v", entries)
+	}
 
 	// Next up follows B's state: the pilot is played, the special does not count.
 	next := decode("/compat/Shows/NextUp", f.tokenB)
@@ -203,5 +219,11 @@ func TestCompatShowsPostgres(t *testing.T) {
 	latest = decode("/compat/Items/Latest", f.tokenB)
 	if len(latest) != 1 || latest[0].Name != "Second Zq9" || latest[0].SeriesID != "" || latest[0].SeriesName != "" || latest[0].SeasonID != "" || latest[0].SeasonName != "" {
 		t.Fatalf("latest with the series hidden: %+v", latest)
+	}
+	// So is the playlist entry; the hidden special is no entry at all.
+	entries = decode("/compat/Playlists/"+playlist.ID+"/Items", f.tokenB)
+	if len(entries) != 1 || entries[0].Name != "Second Zq9" || number(entries[0].IndexNumber) != 2 || entries[0].SeriesID != "" || entries[0].SeriesName != "" ||
+		entries[0].SeasonID != "" || entries[0].SeasonName != "" {
+		t.Fatalf("playlist with the series hidden: %+v", entries)
 	}
 }

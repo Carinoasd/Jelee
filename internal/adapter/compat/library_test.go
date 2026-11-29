@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -85,13 +86,25 @@ func (f *fakeCatalog) LibraryViews(_ context.Context, userID string) ([]domain.L
 	return f.libraries(userID), nil
 }
 
+// Browse answers page, or for a listing of known items (IDs) the visible
+// fakeItems among them of the asked kinds, once each in catalog order.
 func (f *fakeCatalog) Browse(_ context.Context, userID string, q domain.BrowseQuery) (domain.BrowsePage, error) {
 	f.users = append(f.users, userID)
 	f.queries = append(f.queries, q)
 	if f.err != nil {
 		return domain.BrowsePage{}, f.err
 	}
-	return f.page, nil
+	if len(q.IDs) == 0 {
+		return f.page, nil
+	}
+	page := domain.BrowsePage{Items: []domain.BrowseItem{}}
+	for _, item := range fakeItems {
+		if _, ok := f.find(userID, item.ID); ok && slices.Contains(q.IDs, item.ID) && (len(q.Kinds) == 0 || slices.Contains(q.Kinds, item.Kind)) {
+			page.Items = append(page.Items, item)
+		}
+	}
+	page.Total = len(page.Items)
+	return page, nil
 }
 
 func (f *fakeCatalog) BrowseItem(_ context.Context, userID, id string) (domain.BrowseItem, error) {
@@ -100,17 +113,25 @@ func (f *fakeCatalog) BrowseItem(_ context.Context, userID, id string) (domain.B
 	if f.err != nil {
 		return domain.BrowseItem{}, f.err
 	}
+	if item, ok := f.find(userID, id); ok {
+		return item, nil
+	}
+	return domain.BrowseItem{}, domain.ErrNotFound
+}
+
+// find is the library or catalog item id as userID sees it.
+func (f *fakeCatalog) find(userID, id string) (domain.BrowseItem, bool) {
 	for _, lib := range f.libraries(userID) {
 		if lib.ID == id {
-			return domain.BrowseItem{ID: lib.ID, LibraryID: lib.ID, Kind: domain.BrowseKindLibrary, Title: lib.Name, ContentKinds: lib.ContentKinds}, nil
+			return domain.BrowseItem{ID: lib.ID, LibraryID: lib.ID, Kind: domain.BrowseKindLibrary, Title: lib.Name, ContentKinds: lib.ContentKinds}, true
 		}
 		for _, item := range fakeItems {
 			if item.ID == id && item.LibraryID == lib.ID {
-				return item, nil
+				return item, true
 			}
 		}
 	}
-	return domain.BrowseItem{}, domain.ErrNotFound
+	return domain.BrowseItem{}, false
 }
 
 func (f *fakeCatalog) Episodes(_ context.Context, userID string, q domain.EpisodeQuery) (domain.BrowsePage, error) {
